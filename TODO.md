@@ -189,3 +189,4 @@ Proposed homes in brackets; move them and delete this section.
 - **Editing any `.github/workflows/*` file through the API needs the token's `workflow` OAuth
   scope.** `repo` alone 404s, which looks like a missing file. Fix: `gh auth refresh -s workflow`.
   [docs/PLATFORM.md]
+- actions/rotate-external-secret/action.yml:159 still pins create-github-app-token 64ab729a (v3.3.0); not covered by the release-flow mint test, bump separately
