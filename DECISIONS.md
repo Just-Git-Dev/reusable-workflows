@@ -281,6 +281,7 @@
 **check-release-gate.** `git diff v3.7.0 v6.4.1 -- actions/check-release-gate` is empty (action.yml and check.sh unchanged), so the input contract is the same and the caller's `with:` needed no edit. No documented reason to hold the old pin was found.
 
 **Verification.** actionlint exit 0; `make release-flow` 622 tests, 0 failures.
+
 ## 2026-11-24 — A GoFr service mounts the bundle where GoFr reads it natively (configs/.<APP_ENV>.env)
 
 **What.** `docs/runtime-config.md` recommends that a GoFr service mount its secrets bundle as `<workdir>/configs/.<APP_ENV>.env` (the `mount_path` input of the bundle writers), and move its baked `configs/.env` settings into image environment variables first.
