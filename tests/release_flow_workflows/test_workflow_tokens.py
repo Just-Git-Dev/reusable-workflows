@@ -75,7 +75,7 @@ class KeyConfinementTests(unittest.TestCase):
 
     def test_the_mint_action_is_pinned_to_the_proven_sha(self):
         for n, jn, _, st in wf.mint_steps():
-            self.assertEqual(st["uses"], "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510",
+            self.assertEqual(st["uses"], "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
                              f"{n}:{jn}")
 
     def test_every_minting_job_runs_in_the_input_environment(self):

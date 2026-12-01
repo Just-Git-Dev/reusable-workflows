@@ -220,7 +220,7 @@ class PlanTests(unittest.TestCase):
         steps = self.jobs["service-gates"]["steps"]
         gate = steps[-1]
         self.assertEqual(gate["uses"], "Just-Git-Dev/reusable-workflows/actions/check-release-gate"
-                                       "@14620ac3d914d99b55eb90a92495a147f29a0337")
+                                       "@e13d4ab30592f37219951b73c1ca68477976006b")
         self.assertEqual(gate["with"]["services"], "${{ steps.s.outputs.services }}")
         self.assertEqual(gate["with"]["token"], "${{ steps.app.outputs.token || secrets.github-token }}")
         _, s = wf.step_by_id(self.jobs["service-gates"], "s")

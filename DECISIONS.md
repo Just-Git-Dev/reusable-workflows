@@ -4,6 +4,7 @@
 
 154 entries total — 144 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-01` — [Land Dependabot #201 (mint action 3.4.0, check-release-gate 6.4.1, setup-go, setup-helm)](#2026-12-01--land-dependabot-201-mint-action-340-check-release-gate-641-setup-go-setup-helm)
 - `2026-11-24` — [A GoFr service mounts the bundle where GoFr reads it natively (configs/.<APP_ENV>.env)](#2026-11-24--a-gofr-service-mounts-the-bundle-where-gofr-reads-it-natively-configsapp_envenv)
 - `2026-11-23` — [A laptop pre-push check refuses consumer names](#2026-11-23--a-laptop-pre-push-check-refuses-consumer-names)
 - `2026-11-20` — [image-identity record: create the output directory; accept locally built images (repo_digest "") (v6.4.1)](#2026-11-20--image-identity-record-create-the-output-directory-accept-locally-built-images-repo_digest--v641)
@@ -270,6 +271,16 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-01 — Land Dependabot #201 (mint action 3.4.0, check-release-gate 6.4.1, setup-go, setup-helm)
+
+**Decision.** Landed Dependabot #201: actions/setup-go 7.0.0 to 7.1.0, azure/setup-helm 5.0.1 to 5.1.0, actions/create-github-app-token 3.3.0 to 3.4.0 (19 uses, mints credentials), and our own check-release-gate pin 3.7.0 to 6.4.1. The two release-flow tests that pin the mint SHA and the gate SHA, and the pin in docs/check-release-gate.md, were moved with it.
+
+**Proof for the mint action.** Tag v3.4.0 resolves (annotated-tag deref checked) to f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc, the SHA in the PR. The 3.3.0 to 3.4.0 compare touches only CI workflows, package files, tests and the rebuilt dist; the release notes list an undici security bump and CI action bumps. No token scope, permissions, owner or repositories handling changed. The other bumped SHAs were verified the same way.
+
+**check-release-gate.** `git diff v3.7.0 v6.4.1 -- actions/check-release-gate` is empty (action.yml and check.sh unchanged), so the input contract is the same and the caller's `with:` needed no edit. No documented reason to hold the old pin was found.
+
+**Verification.** actionlint exit 0; `make release-flow` 622 tests, 0 failures.
 
 ## 2026-11-24 — A GoFr service mounts the bundle where GoFr reads it natively (configs/.<APP_ENV>.env)
 
