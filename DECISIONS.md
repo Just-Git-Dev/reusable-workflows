@@ -2,8 +2,9 @@
 
 ## Index
 
-156 entries total — 146 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+157 entries total — 147 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-03` — [One secret-looking rule for the PR-time env lint and the deploy render; a `*_URL` name alone is plain config](#2026-12-03--one-secret-looking-rule-for-the-pr-time-env-lint-and-the-deploy-render-a-_url-name-alone-is-plain-config)
 - `2026-12-03` — [release-flow merge guard tolerates GitHub's merge-commit link lag](#2026-12-03--release-flow-merge-guard-tolerates-githubs-merge-commit-link-lag)
 - `2026-12-01` — [Land Dependabot #201 (mint action 3.4.0, check-release-gate 6.4.1, setup-go, setup-helm)](#2026-12-01--land-dependabot-201-mint-action-340-check-release-gate-641-setup-go-setup-helm)
 - `2026-11-24` — [A GoFr service mounts the bundle where GoFr reads it natively (configs/.<APP_ENV>.env)](#2026-11-24--a-gofr-service-mounts-the-bundle-where-gofr-reads-it-natively-configsapp_envenv)
@@ -272,6 +273,19 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-03 — One secret-looking rule for the PR-time env lint and the deploy render; a `*_URL` name alone is plain config
+
+**Decision (owner ruling 2026-12-03).** The "secret-looking plain-env entry" rule now lives once, in `scripts/env_secret_rule.py`. `deploy-env-lint` (rule 7) and the "Render env file" step of `deploy-cloud-run` and `cloud-run-update` all run that file at the same `WORKFLOW_VERSION`. Each deploy workflow does a sparse checkout of `scripts/`, as the lint already did. An entry is secret-looking when its key contains `PASSWORD`, `SECRET` or `TOKEN`, or when it is a connection-string key (`REDIS_URL`, `DATABASE_URL`, `DB_URL`, `*_DSN`), or when its value holds a URL with userinfo (`scheme://user@` / `scheme://user:pass@`). The blanket "any key ending in `_URL`" name rule is gone. Spec: docs/deploy-env-lint.md rule 7; deploy-cloud-run.md#render and cloud-run-update.md now point to it.
+
+**RCA.**
+- Symptom: a consumer added `APP_BASE_URL` (its public web origin, not a secret) to `deploy/env.<stage>.yaml`. Every PR's `deploy-env-lint` passed. The next release's deploy then failed three times with "secret-looking key(s) in the plain env file: APP_BASE_URL", and the release burned its versions.
+- Root cause: the rule had two independent copies that disagreed. The deploy render (since v4.0.0, plus a third copy in `cloud-run-update`) refused `PASSWORD|SECRET|TOKEN` anywhere in a name and any `*_URL`. The lint refused only `*_PASSWORD` and four connection-string names. The spec described the render as "repeating the deploy-env-lint rule", which it never did, so the spec was wrong as well.
+- Why it wasn't caught: each copy had its own test with its own example keys. No test put the same entries through both, and nothing stopped a fourth copy.
+- Fix: the shared module above. One verdict table, `tests/fixtures/env_secret_cases.yaml` (14 entries: refused, allowed, and values that must never be printed), drives the lint, deploy and update suites. The render tests also assert that the step holds no inline copy of the rule. Red first: 6 + 6 + 6 failures on the old code (APP_BASE_URL refused at render; SECRET/TOKEN/userinfo missed by the lint). `make ci` then passed: 31 of 31 checks, lint 50, deploy 116, update 68 cases.
+- Prevention: one implementation, plus one shared table every consumer is tested against. A rule enforced at two stages (PR and deploy) must be a single file at a single version, never two copies.
+
+**Why narrower, not "copy the deploy rule into the lint".** A `*_URL` name is not evidence of a secret. Public origins (`APP_BASE_URL`, `PUBLIC_API_URL`) are plain config, and banning them pushes non-secrets into the bundle. The real leak, credentials inside a URL, is now caught by value whatever the key is called, which the old name rule missed (for example `SENTRY_ENDPOINT: https://user:pw@…`). The deploys only get looser, so no consumer's deploy can newly fail. The lint gets stricter (SECRET/TOKEN names, userinfo values), but only on entries the deploy already refused or that hold credentials.
 
 ## 2026-12-03 — release-flow merge guard tolerates GitHub's merge-commit link lag
 

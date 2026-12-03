@@ -73,7 +73,8 @@ workflow behaves as before.
 `env_file` is the path, in the checkout, of a committed YAML env file (for example
 `deploy/env.stage.yaml`). It is rendered and deployed exactly as in
 [deploy-cloud-run](deploy-cloud-run.md#runtime-config-v4): the same merge with `generated_env`,
-the same refusal of secret-looking keys, and the file is passed to gcloud with
+the same refusal of secret-looking entries ([deploy-env-lint rule 7](deploy-env-lint.md#what-it-refuses),
+run from the same `scripts/env_secret_rule.py`), and the file is passed to gcloud with
 `--env-vars-file`. The update stamps the same revision labels (`jgd_env_version`, `jgd_env_sha`,
 `jgd_run`) and writes the same `config-manifest.json` artifact, so a config-only change is as
 traceable as a deploy.

@@ -91,7 +91,8 @@ def run_body(body, env, *, gcloud="", gh=""):
         e["PATH"] = f"{stub}:{e['PATH']}"
         e.update(RUNNER_TEMP=str(rt), GITHUB_OUTPUT=str(tmp / "out"),
                  GITHUB_STEP_SUMMARY=str(tmp / "summary"), SERVICE="svc", PROJECT="p",
-                 REGION="r", GITHUB_WORKSPACE=str(tmp))
+                 REGION="r", GITHUB_WORKSPACE=str(tmp),
+                 ENV_SECRET_RULE_DIR=str(ROOT / "scripts"))
         e.update(env)
         proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
                               capture_output=True, text=True, env=e, cwd=tmp)
@@ -103,6 +104,23 @@ def run_body(body, env, *, gcloud="", gh=""):
                 "calls": read(calls), "outputs": outs,
                 "rendered": read(rt / "env.rendered.yaml"),
                 "manifest": read(rt / "config-manifest.json")}
+
+
+SECRET_CASES = yaml.safe_load((ROOT / "tests" / "fixtures" / "env_secret_cases.yaml").read_text())
+
+
+def secret_table_cases(label, go, body, check=check):
+    """docs/deploy-env-lint.md rule 7 via the shared table: the render must reach the lint's verdict
+    on every entry, never print a value, and carry no inline copy of the rule."""
+    check(f"{label}: runs scripts/env_secret_rule.py (no inline copy of the rule)",
+          "env_secret_rule" in body and not re.search(r"PASSWORD\|SECRET\|TOKEN", body), body[-300:])
+    for c in SECRET_CASES:
+        r = go(file=yaml.safe_dump({c["key"]: c["value"]}))
+        verdict = "refused" if c["refused"] else "allowed"
+        ok = (r["rc"] != 0 and c["key"] in r["out"]) if c["refused"] else r["rc"] == 0
+        check(f"{label}: {c['key']}={c['value']!r} is {verdict}", ok, r["out"])
+        if c.get("leak"):
+            check(f"{label}: {c['key']}'s value is never printed", c["leak"] not in r["out"], r["out"])
 
 
 def step_or_red(label, step):
@@ -146,12 +164,7 @@ def render_cases():
     r = go(gen="LOG_LEVEL=debug\n")
     check("render refuses a key present in both, naming the key",
           r["rc"] != 0 and "LOG_LEVEL" in r["out"], r["out"])
-    for bad in ("DB_PASSWORD", "API_SECRET", "GITHUB_TOKEN", "REDIS_URL"):
-        r = go(file=f"{bad}: x\n")
-        check(f"render refuses secret-looking key {bad}, never echoing a value",
-              r["rc"] != 0 and bad in r["out"], r["out"])
-    r = go(file="REDIS_URLISH: x\nURL_BASE: y\n")
-    check("only a trailing _URL is refused (REDIS_URLISH, URL_BASE pass)", r["rc"] == 0, r["out"])
+    secret_table_cases("render", go, body)
     a, b = go(), go()
     want = hashlib.sha256(a["rendered"].encode()).hexdigest()[:8] if a["rendered"] else None
     check("env_sha is the first 8 hex of the rendered file's sha256",

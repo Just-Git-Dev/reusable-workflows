@@ -143,6 +143,38 @@ finding("rule6_db_ssl_mode_unset_on_remote_host_is_refused", variant(drop_both=(
 # rule 7: password in plain config
 finding("rule7_password_key_in_env_file_is_refused", variant(both={"DB_PASSWORD": "hunter2"}), "DB_PASSWORD")
 finding("rule7_any_star_password_key_is_refused", variant(both={"SMTP_PASSWORD": "hunter2"}), "SMTP_PASSWORD")
+
+
+# rule 7, the shared secret-looking table (same verdicts as the deploy render; see the fixture)
+SECRET_CASES = yaml.safe_load((ROOT / "tests" / "fixtures" / "env_secret_cases.yaml").read_text())
+
+
+def _secret_case(c):
+    def fn():
+        rc, out = lint(variant(both={c["key"]: c["value"]}))
+        if c["refused"]:
+            assert rc == 1 and c["key"] in out, "want %s refused: rc=%s %s" % (c["key"], rc, out[-300:])
+        else:
+            assert rc == 0, "want %s=%r allowed: rc=%s %s" % (c["key"], c["value"], rc, out[-300:])
+        if c.get("leak"):
+            assert c["leak"] not in out, "value of %s printed: %s" % (c["key"], out[-300:])
+    fn.__name__ = "rule7_table_%s_%s" % (c["key"], "refused" if c["refused"] else "allowed")
+    CASES.append(fn)
+
+
+for _c in SECRET_CASES:
+    _secret_case(_c)
+
+
+@case
+def rule7_lint_uses_the_shared_rule_module():
+    src = LINT.read_text()
+    assert "env_secret_rule" in src, "deploy_env_lint.py does not import scripts/env_secret_rule.py"
+
+
+@case
+def workflow_checks_out_scripts_dir_holding_the_shared_rule():
+    assert (ROOT / "scripts" / "env_secret_rule.py").is_file(), "scripts/env_secret_rule.py missing"
 # rule 8: pool size unset where DB_HOST is set
 finding("rule8_db_max_open_connection_unset_is_refused", variant(drop_both=("DB_MAX_OPEN_CONNECTION",)),
         "DB_MAX_OPEN_CONNECTION")
