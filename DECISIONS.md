@@ -2,8 +2,9 @@
 
 ## Index
 
-154 entries total — 144 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+156 entries total — 146 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-03` — [release-flow merge guard tolerates GitHub's merge-commit link lag](#2026-12-03--release-flow-merge-guard-tolerates-githubs-merge-commit-link-lag)
 - `2026-12-01` — [Land Dependabot #201 (mint action 3.4.0, check-release-gate 6.4.1, setup-go, setup-helm)](#2026-12-01--land-dependabot-201-mint-action-340-check-release-gate-641-setup-go-setup-helm)
 - `2026-11-24` — [A GoFr service mounts the bundle where GoFr reads it natively (configs/.<APP_ENV>.env)](#2026-11-24--a-gofr-service-mounts-the-bundle-where-gofr-reads-it-natively-configsapp_envenv)
 - `2026-11-23` — [A laptop pre-push check refuses consumer names](#2026-11-23--a-laptop-pre-push-check-refuses-consumer-names)
@@ -271,6 +272,19 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-03 — release-flow merge guard tolerates GitHub's merge-commit link lag
+
+**Decision (owner ruling 2026-12-03).** When `commits/{sha}/pulls` returns `[]`, `guard.check_merge` no longer fails at once. It first takes the one merged PR into the base branch whose `merge_commit_sha` is the pushed commit, from one page of the 100 most recently updated closed PRs. If neither lookup finds a PR, it repeats both every 30 s for up to 10 min, then fails as a direct push. Two or more PRs still fails at once, and a PR found either way passes every other guard check unchanged. Spec: docs/release-flow.md, Stages step 2, "Link lag".
+
+**RCA.**
+- Symptom: a consumer's release run failed in its plan job with "commit … belongs to 0 PRs, want exactly 1 (a direct push to the base branch must not release)" for a commit that was a real PR merge. The failed run burned three service versions, which had to be re-tagged.
+- Root cause: GitHub links a merge commit to its PR asynchronously. During the 2026-12-02 webhooks/Actions incident, `commits/{sha}/pulls` returned `[]` for 8+ minutes, and the guard read the first `[]` as a final verdict.
+- Why it wasn't caught: the spec said only "exactly one merged PR", and the fake GitHub links every commit at once, so no test modelled a delay.
+- Fix: the fallback lookup plus a bounded retry, with injectable `sleep`/`clock`. `test_guard.py` covers both paths. Proven by mutation: removing the fallback, the retry, or the merge-sha match each turns the suite red, and an unchanged copy stays green. Full suite: 542 tests OK.
+- Prevention: any GitHub read the release flow takes as a verdict on something that just happened (a link, a check run, a label) is checked for eventual consistency before it is trusted. The fake can now serve closed PRs, so a delay is testable.
+
+**Why the fallback is safe at the security boundary.** `merge_commit_sha` is set only on a merged PR, and `merged_at` is required. A direct push cannot create a merged PR whose merge commit is the pushed sha. The check-run, base-branch and workflow-path checks still run on the PR found.
 
 ## 2026-12-01 — Land Dependabot #201 (mint action 3.4.0, check-release-gate 6.4.1, setup-go, setup-helm)
 

@@ -480,7 +480,9 @@ class GuardTests(unittest.TestCase):
             self.merge(f)
 
     def merge(self, f):
-        return guard.check_merge(gh.Reader(f), self.ROOT, SHA_A, "release-pr")
+        clock = FakeClock()  # a direct push waits out the link-lag window; not for real
+        return guard.check_merge(gh.Reader(f), self.ROOT, SHA_A, "release-pr",
+                                 sleep=clock.sleep, clock=clock)
 
     def test_ok(self):
         f, _ = self.good()

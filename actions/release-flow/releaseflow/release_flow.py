@@ -492,7 +492,9 @@ def run(args, env, deps):
         reader = gh.Reader(transport(_token(env, "RELEASE_FLOW_READ_TOKEN")))
         try:
             pr = guard.check_merge(reader, _root(env), args.sha, args.check_name,
-                                   cfg.base_branch, args.workflow_path)
+                                   cfg.base_branch, args.workflow_path,
+                                   sleep=deps.get("sleep") or time.sleep,
+                                   clock=deps.get("clock") or time.monotonic)
         except guard.GuardError as ex:
             _err(f"FAIL: {ex}")
             return 1
