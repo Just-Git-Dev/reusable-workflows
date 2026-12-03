@@ -482,11 +482,26 @@ jobs:
             echo "::error::mode=to_revision requires bundle_secret (the <deployable>-env secret): the pinned-version refusal is not opt-in. Nothing was changed." >&2
             exit 2
           fi
-          # A secret volume item (or env secretKeyRef) carries the mounted version.
-          PIN="$(printf '%s' "$REV_JSON" | jq -r --arg s "$BUNDLE_SECRET" '
-            [ (.spec.volumes[]?.secret | select(.secretName == $s) | .items[]? | (.key // .version)),
-              (.spec.containers[]?.env[]?.valueFrom.secretKeyRef | select(.name == $s) | .key)
-            ] | first // empty')"
+          # A MOUNTED secret volume item (its name is in a container's volumeMounts) or an env
+          # secretKeyRef carries the version (docs/rollback-service.md). A bundle volume with no
+          # mount is ignored with a warning; two different pins refuse (fail closed). Same jq as
+          # deploy-cloud-run and cloud-run-update (tests/fixtures/bundle_pin_cases.yaml).
+          # shellcheck disable=SC2016
+          PIN_JQ='. as $r | [$r.containers[]?.volumeMounts[]?.name] as $m
+            | [$r.volumes[]? | select(.secret.secretName == $s)] as $v
+            | { pins: ([ ($v[] | select(.name as $n | $m | index($n) != null) | .secret.items[]? | (.key // .version)),
+                         ($r.containers[]?.env[]?.valueFrom.secretKeyRef? | select(.name == $s) | .key) ]
+                       | map(select(. != null) | tostring) | unique),
+                orphans: [$v[] | select(.name as $n | $m | index($n) == null) | .name] }'
+          PINS="$(printf '%s' "$REV_JSON" | jq -c --arg s "$BUNDLE_SECRET" ".spec // {} | ${PIN_JQ}")"
+          for o in $(printf '%s' "$PINS" | jq -r '.orphans[]'); do
+            echo "::warning::revision ${REVISION} has volume '${o}' on ${BUNDLE_SECRET} that nothing mounts; it is ignored for the pin check. Remove it from the service: gcloud run services update ${RUN_SERVICE} --region=${RUN_REGION} --remove-volume=${o}" >&2
+          done
+          if [ "$(printf '%s' "$PINS" | jq '.pins | length')" -gt 1 ]; then
+            echo "::error::rollback refused: revision ${REVISION} mounts ${BUNDLE_SECRET} at more than one version ($(printf '%s' "$PINS" | jq -r --arg s "$BUNDLE_SECRET" '.pins | map("\($s):\(.)") | join(", ")')); refusing to guess which to check. Nothing was changed." >&2
+            exit 1
+          fi
+          PIN="$(printf '%s' "$PINS" | jq -r '.pins[0] // empty')"
           if [ -z "$PIN" ]; then
             echo "::notice::revision $REVISION mounts no version of $BUNDLE_SECRET; the pinned-version check is skipped."
             exit 0

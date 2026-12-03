@@ -28,7 +28,13 @@ version's state. If it is not ENABLED the job fails and changes nothing:
 To roll that far back, re-enable the version by hand
 (`gcloud secrets versions enable N --secret <d>-env`) and re-run. `mode=to_revision` with an empty
 `bundle_secret` is refused (exit 2, "Nothing was changed"). The check is skipped, with a notice, only
-when the target revision mounts no version of the given secret. A manual `update-traffic` in the Cloud
+when the target revision mounts no version of the given secret.
+
+"Mounted" follows [deploy-cloud-run § Pinning the bundle](deploy-cloud-run.md#pinning-the-bundle):
+only a volume named in a container's `volumeMounts`, or an env `secretKeyRef`, carries the version.
+A volume on `bundle_secret` with no mount is ignored with a `::warning::` naming it and the
+`--remove-volume` fix, so the check never reads a stale version. If the revision mounts two
+different versions, the rollback is refused, naming both, and nothing is changed. A manual `update-traffic` in the Cloud
 Console cannot be guarded by any workflow.
 
 ## When to use it

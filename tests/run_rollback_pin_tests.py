@@ -25,7 +25,10 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bundle_pin_table as T  # noqa: E402
+
+ROOT =Path(__file__).resolve().parent.parent
 WF = ROOT / ".github" / "workflows" / "rollback-service.yml"
 
 RESOLVE_STEP = "Resolve rollback target"
@@ -65,7 +68,8 @@ def extract_step(step_name):
 
 def revision_json(version, secret="app-env"):
     return json.dumps({"spec": {
-        "containers": [{"image": "gar/app@sha256:old"}],
+        "containers": [{"image": "gar/app@sha256:old",
+                        "volumeMounts": [{"name": "env", "mountPath": "/secrets"}]}],
         "volumes": [{"name": "env", "secret": {"secretName": secret,
                      "items": [{"key": version, "path": "app.env"}]}}]}})
 
@@ -155,6 +159,26 @@ def guard_cases():
     check("version 'latest' is resolved, not mis-reported", r["rc"] == 0, r["out"])
 
 
+def table_cases():
+    """tests/fixtures/bundle_pin_cases.yaml: the revision's pin is read from MOUNTED volumes (or an
+    env secretKeyRef) only; two disagreeing pins refuse; an unmounted bundle volume warns."""
+    print("\nrollback-service · bundle pin table (mounted volumes only)")
+    body = extract_step(GUARD_STEP)
+    for c in T.CASES:
+        r = run_body(body, {}, rev=json.dumps({"spec": T.pod_spec(c, "app-env")}), state="ENABLED")
+        if c["expect"] == "error":
+            ok = (r["rc"] != 0 and "::error::" in r["out"] and "versions describe" not in r["calls"]
+                  and all(f"app-env:{v}" in r["out"] for v in c["versions"]))
+        elif c["expect"] == "none":
+            ok = r["rc"] == 0 and "versions describe" not in r["calls"]
+        else:
+            ok = r["rc"] == 0 and f"versions describe {c['expect']} " in r["calls"]
+        check(f"rollback-service: table {c['id']} -> {c['expect']}", ok, r["out"] + r["calls"])
+        if c.get("warn"):
+            check(f"rollback-service: table {c['id']} warns naming {c['warn']} and the --remove-volume fix",
+                  T.warn_ok(c, r["out"]), r["out"])
+
+
 def shift_cases():
     print("\nrollback-service · to_revision shift")
     body = extract_step(SHIFT_STEP)
@@ -207,7 +231,7 @@ def mode_cases():
 
 
 def main():
-    for fn in (input_cases, guard_cases, shift_cases, mode_cases):
+    for fn in (input_cases, guard_cases, table_cases, shift_cases, mode_cases):
         fn()
     print(f"\n{CASES} cases ran, {len(FAILURES)} failed")
     return 1 if FAILURES else 0

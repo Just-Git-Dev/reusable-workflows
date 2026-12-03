@@ -416,17 +416,33 @@ jobs:
             echo "::error::env_mount_path is required with env_secret" >&2
             exit 1
           fi
-          # The version the live service mounts the bundle at (empty if no service yet): a volume
-          # item OR an env var secretKeyRef, as rollback-service and cleanup-secret-versions read it.
+          # The version the live service mounts the bundle at (empty if no service yet): a MOUNTED
+          # volume item (its name is in a container's volumeMounts) OR an env var secretKeyRef
+          # (docs/deploy-cloud-run.md "Pinning the bundle"). A bundle volume with no mount is
+          # ignored with a warning: `--remove-secrets` drops the mount but leaves the volume, and
+          # its stale version must not be re-pinned. Two different mounted pins refuse (fail
+          # closed). Same jq as deploy-cloud-run and rollback-service (tests/fixtures/bundle_pin_cases.yaml).
           # Only NOT_FOUND means "no current pin"; any other describe error refuses (fail closed),
           # else a 403 would read as "not mounted yet" and move a live pin.
           CUR=""
           if gcloud --project="$PROJECT" run services describe "$SERVICE" --region="$REGION" --format=json \
                > "${RUNNER_TEMP}/cur.json" 2> "${RUNNER_TEMP}/cur.err"; then
-            CUR="$(jq -r --arg s "$ENV_SECRET" \
-                    '[(.spec.template.spec.volumes[]? | select(.secret.secretName == $s) | .secret.items[]? | (.key // .version)),
-                      (.spec.template.spec.containers[]?.env[]?.valueFrom.secretKeyRef? | select(.name == $s) | .key)]
-                     | map(select(. != null) | tostring) | .[0] // ""' "${RUNNER_TEMP}/cur.json")"
+            # shellcheck disable=SC2016
+            PIN_JQ='. as $r | [$r.containers[]?.volumeMounts[]?.name] as $m
+              | [$r.volumes[]? | select(.secret.secretName == $s)] as $v
+              | { pins: ([ ($v[] | select(.name as $n | $m | index($n) != null) | .secret.items[]? | (.key // .version)),
+                           ($r.containers[]?.env[]?.valueFrom.secretKeyRef? | select(.name == $s) | .key) ]
+                         | map(select(. != null) | tostring) | unique),
+                  orphans: [$v[] | select(.name as $n | $m | index($n) == null) | .name] }'
+            jq -c --arg s "$ENV_SECRET" ".spec.template.spec // {} | ${PIN_JQ}" "${RUNNER_TEMP}/cur.json" > "${RUNNER_TEMP}/pins.json"
+            for o in $(jq -r '.orphans[]' "${RUNNER_TEMP}/pins.json"); do
+              echo "::warning::volume '${o}' carries ${ENV_SECRET} but nothing mounts it; it is ignored for the pin. Remove it: gcloud run services update ${SERVICE} --region=${REGION} --remove-volume=${o}" >&2
+            done
+            if [ "$(jq '.pins | length' "${RUNNER_TEMP}/pins.json")" -gt 1 ]; then
+              echo "::error::the live service mounts ${ENV_SECRET} at more than one version ($(jq -r --arg s "$ENV_SECRET" '.pins | map("\($s):\(.)") | join(", ")' "${RUNNER_TEMP}/pins.json")); refusing to guess which is current. Remove the stale mount, then re-run." >&2
+              exit 1
+            fi
+            CUR="$(jq -r '.pins[0] // ""' "${RUNNER_TEMP}/pins.json")"
           elif ! grep -qiE 'NOT_FOUND|cannot find|not found' "${RUNNER_TEMP}/cur.err"; then
             echo "::error::could not read the live service to find its current bundle pin (refusing; fail closed): $(head -c 300 "${RUNNER_TEMP}/cur.err")" >&2
             exit 1
