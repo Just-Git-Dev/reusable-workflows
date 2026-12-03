@@ -55,7 +55,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/service-alerts.yml@v6.4.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/service-alerts.yml@v6.4.2
     with:
       gcp_project: my-project
       wif_provider: projects/123456789/locations/global/workloadIdentityPools/github/providers/github
