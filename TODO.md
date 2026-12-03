@@ -52,6 +52,19 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 
 ## Ready — secrets and access workflows
 
+- [ ] `.github/workflows/deploy-cloud-run.yml` "Pin env bundle" — current-pin lookup can read an
+      ORPHANED volume and silently revert a rotation (consumer report 2026-12-03; recorded, not built).
+      Lines ~594-597 take `.[0]` over EVERY volume on `env_secret`, mounted or not, and a numeric pin
+      is kept as-is (line ~603). `gcloud run deploy --remove-secrets=<path>` drops the mount but keeps
+      the volume, so a revision can carry two volumes on one bundle (one unmounted). After a rotation
+      moves only the mounted volume to v2, a stale first-listed volume still says v1 and the next
+      deploy re-pins v1. Verified in code; the revert itself is inferred, not reproduced. Same `.[0]`
+      in `cloud-run-update.yml` ~427-429; check `rollback-service.yml` ~487 too. Fix: resolve from
+      the MOUNTED volume (join `volumeMounts`→`volumes`, as `rotate-signing-keypair.yml` ~360 already
+      does), fail closed on two mounted volumes with different versions, and consider dropping the
+      orphaned volume on the remove path. Red test: a fixture with an unmounted v1 volume listed
+      before a mounted v2 one. Size S-M.
+
 - [ ] `.github/workflows/repos-secrets.yml` — IAM conditions: the fetch step and `live_lines`
       (`scripts/repos_secrets_plan.py`) drop `condition`, and gcloud add/remove run without
       `--condition`, so a conditional `<d>-run` line would read in-sync in F8 while the engine's
