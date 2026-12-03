@@ -52,6 +52,16 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 
 ## Ready — secrets and access workflows
 
+- [ ] `scripts/deploy_env_lint.py` — rule-7 lint/deploy parity is partial: the PR lint reads only
+      `deploy/env.*.yaml` + `secret-keys.txt`, but the deploy render (`deploy-cloud-run.yml` /
+      `cloud-run-update.yml` "Render env file") applies `secret_looking_keys` to env_file MERGED
+      with `generated_env` (caller-built, often from `${{ vars.* }}`). A `FOO_DSN=…` added via
+      `generated_env`, or a var holding `https://u@host`, passes the PR lint and is refused at
+      deploy. Also `scripts/env_secret_rule.py` docstring (line ~6, "a key that passes the PR lint
+      is never refused at deploy") overclaims: true for the env file only. Fix options: narrow the
+      docstring; and/or let the lint take the caller's `generated_env` key names (values unknown at
+      PR time). Consumer report 2026-12-03, verified in code at v6.5.1; recorded, not built. Size S-M.
+
 - [ ] `.github/workflows/repos-secrets.yml` — IAM conditions: the fetch step and `live_lines`
       (`scripts/repos_secrets_plan.py`) drop `condition`, and gcloud add/remove run without
       `--condition`, so a conditional `<d>-run` line would read in-sync in F8 while the engine's
