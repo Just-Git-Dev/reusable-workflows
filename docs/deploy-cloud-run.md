@@ -311,6 +311,19 @@ secret version it was deployed with. The pin step reads the service's currently 
 - a number: **keep it**. A deploy never moves the pin; only the bundle writers
   ([sync-bundle-key](sync-bundle-key.md) and the two rotators) do.
 
+**Which version counts as "currently mounted" (v6.5.1).** The current pin is read from a volume on
+`env_secret` that is MOUNTED (its name appears in a container's `volumeMounts`), or from an env
+`secretKeyRef` on `env_secret`. A volume on the bundle secret with no mount is ignored: the run
+prints a `::warning::` naming that volume and the fix
+(`gcloud run services update <svc> --region=<r> --remove-volume=<name>`), and never deletes it.
+Such a volume is left behind by `--remove-secrets=<path>`, which drops the mount but keeps the
+volume; its version is stale after a rotation, and re-pinning it would silently undo the rotation.
+Two mounted pins that disagree (two volumes, or a volume and an env ref) are an error naming every
+version: the deploy refuses rather than guess. With no mounted pin at all, the deploy resolves the
+newest ENABLED version, as for a new service. The same rule, with the same jq, runs in
+[cloud-run-update](cloud-run-update.md) and [rollback-service](rollback-service.md); one fixture
+table (`tests/fixtures/bundle_pin_cases.yaml`) drives all three.
+
 The same pin step runs when `env_secret` is empty and then only refuses: the deploy fails when the
 live template mounts a `*-env` secret at `:latest` (as a volume item or an env `secretKeyRef`), or
 when `deploy_flags` / `extra_deploy_flags` mount one at `:latest` in a `--set/--update/--add-secrets`

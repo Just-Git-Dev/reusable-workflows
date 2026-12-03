@@ -2,8 +2,9 @@
 
 ## Index
 
-157 entries total — 147 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+158 entries total — 148 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-03` — [Bundle pin reads only the MOUNTED volume; an orphaned volume no longer reverts a rotation (v6.5.1)](#2026-12-03--bundle-pin-reads-only-the-mounted-volume-an-orphaned-volume-no-longer-reverts-a-rotation-v651)
 - `2026-12-03` — [One secret-looking rule for the PR-time env lint and the deploy render; a `*_URL` name alone is plain config](#2026-12-03--one-secret-looking-rule-for-the-pr-time-env-lint-and-the-deploy-render-a-_url-name-alone-is-plain-config)
 - `2026-12-03` — [release-flow merge guard tolerates GitHub's merge-commit link lag](#2026-12-03--release-flow-merge-guard-tolerates-githubs-merge-commit-link-lag)
 - `2026-12-01` — [Land Dependabot #201 (mint action 3.4.0, check-release-gate 6.4.1, setup-go, setup-helm)](#2026-12-01--land-dependabot-201-mint-action-340-check-release-gate-641-setup-go-setup-helm)
@@ -273,6 +274,40 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-03 — Bundle pin reads only the MOUNTED volume; an orphaned volume no longer reverts a rotation (v6.5.1)
+
+**What:** the current bundle pin is read only from a volume that is MOUNTED (named in a container's
+`volumeMounts`) or an env `secretKeyRef`, in `deploy-cloud-run`, `cloud-run-update` and
+`rollback-service`. A bundle volume with no mount is ignored with a `::warning::` naming it and the
+`--remove-volume` fix; two different mounted pins refuse, naming both. Patch release v6.5.1 (no input
+change). Spec: `docs/deploy-cloud-run.md` § Pinning the bundle; plan
+`plans/2026-12-03-bundle-pin-mounted-volume.md`.
+
+**Owner rulings (2026-12-03):** Q1 copies of the jq in the three workflows plus ONE shared fixture
+table (`tests/fixtures/bundle_pin_cases.yaml`) that all three suites run, so the copies cannot drift.
+No `scripts/` checkout, because the pin step runs even without `env_file`, where that checkout is
+absent. Q2 two disagreeing mounted pins fail closed: a wrong guess silently reverts a rotation. Q3 an
+unmounted volume is warned about, never deleted by the run.
+
+**RCA**
+- *Symptom:* a consumer whose deploys pass `--remove-secrets=<path>` had revisions with two volumes on
+  the bundle secret, one unmounted (report 2026-12-03). The deploy could re-pin the stale version.
+- *Root cause:* the three lookups took the FIRST item over every volume on the bundle secret, mounted
+  or not (`.[0]` / `first`), and a numeric pin is kept as-is. `--remove-secrets` drops the mount but
+  keeps the volume, so a stale, first-listed orphan won after a rotation moved only the mounted volume.
+  The revert is inferred from the code, not reproduced live.
+- *Why it wasn't caught:* every test fixture had exactly one volume, and no fixture carried a
+  `volumeMounts` list at all, so "mounted" was never a tested property. `rotate-signing-keypair`
+  already did the join; the deploy-side lookups were written separately.
+- *Fix:* the mounted-join jq (same shape as `rotate-signing-keypair`'s `pins($s)`) plus a
+  "more than one distinct pin → error" check, in all three workflows. Fixtures now include mounts.
+- *Prevention:* the shared 8-case table (orphan before mounted, only-orphan, two mounted disagree or
+  agree, env ref only, mounted latest, volume vs env ref disagree) runs through all three workflows.
+  Red before the fix: 6 failures in each suite (126/78/41 cases), green after.
+
+`cleanup-secret-versions` still counts orphans as pins: that keeps MORE versions enabled, the safe
+direction, so it is unchanged.
 
 ## 2026-12-03 — One secret-looking rule for the PR-time env lint and the deploy render; a `*_URL` name alone is plain config
 

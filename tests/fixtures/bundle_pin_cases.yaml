@@ -1,0 +1,46 @@
+# One table, three readers: deploy-cloud-run, cloud-run-update and rollback-service each run every
+# case through their own copy of the mounted-join jq (docs/deploy-cloud-run.md "Pinning the
+# bundle"), so the three copies cannot drift.
+#
+# volumes: secret volumes on the bundle secret. `mounted: true` = a container's volumeMounts names it.
+# env:     version held by an env var's valueFrom.secretKeyRef on the bundle secret (optional).
+# expect:  "<N>"   the current pin is N
+#          latest  a mounted :latest (deploy/update resolve the newest ENABLED; rollback resolves it)
+#          none    no pin (deploy/update resolve the newest ENABLED; rollback skips its check)
+#          error   refused, naming every version in `versions`
+# warn:    volumes that must be named in a ::warning:: (bundle volume with no mount)
+- id: a-one-mounted
+  volumes: [{name: env, version: "5", mounted: true}]
+  expect: "5"
+- id: b-orphan-listed-before-mounted
+  volumes:
+    - {name: env-old, version: "1", mounted: false}
+    - {name: env, version: "2", mounted: true}
+  expect: "2"
+  warn: [env-old]
+- id: c-only-an-unmounted-volume
+  volumes: [{name: env-old, version: "3", mounted: false}]
+  expect: none
+  warn: [env-old]
+- id: d-two-mounted-volumes-disagree
+  volumes:
+    - {name: env-a, version: "3", mounted: true}
+    - {name: env-b, version: "4", mounted: true}
+  expect: error
+  versions: ["3", "4"]
+- id: e-env-secretkeyref-only
+  env: "7"
+  expect: "7"
+- id: f-mounted-latest
+  volumes: [{name: env, version: latest, mounted: true}]
+  expect: latest
+- id: g-two-mounted-volumes-agree
+  volumes:
+    - {name: env-a, version: "4", mounted: true}
+    - {name: env-b, version: "4", mounted: true}
+  expect: "4"
+- id: h-mounted-volume-and-env-ref-disagree
+  volumes: [{name: env, version: "5", mounted: true}]
+  env: "6"
+  expect: error
+  versions: ["5", "6"]

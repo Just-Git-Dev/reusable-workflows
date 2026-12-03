@@ -36,6 +36,9 @@ from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bundle_pin_table as T  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / ".github" / "workflows" / "deploy-cloud-run.yml"
 
@@ -178,8 +181,35 @@ def render_cases():
 
 
 def svc_json(version):
-    return json.dumps({"spec": {"template": {"spec": {"volumes": [{"name": "env", "secret": {
-        "secretName": "svc-env", "items": [{"key": version, "path": "app.env"}]}}]}}}})
+    """Live template mounting the bundle volume (volume + its volumeMount) at `version`."""
+    return json.dumps({"spec": {"template": {"spec": {
+        "containers": [{"volumeMounts": [{"name": "env", "mountPath": "/secrets"}]}],
+        "volumes": [{"name": "env", "secret": {
+            "secretName": "svc-env", "items": [{"key": version, "path": "app.env"}]}}]}}}})
+
+
+def pin_table_cases(body, run, check_fn, label):
+    """tests/fixtures/bundle_pin_cases.yaml: the current pin is read from MOUNTED volumes (or an
+    env secretKeyRef) only; two disagreeing pins refuse; an unmounted bundle volume warns."""
+    print(f"\n{label} · bundle pin table (mounted volumes only)")
+    env = {"ENV_SECRET": "svc-env", "ENV_MOUNT_PATH": "/secrets/app.env", "PIN_ENV": "true"}
+    for c in T.CASES:
+        js = json.dumps({"spec": {"template": {"spec": T.pod_spec(c, "svc-env")}}})
+        g = (f'if [ "$3" = "services" ] && [ "$4" = "describe" ]; then\n  cat <<\'J\'\n{js}\nJ\n  exit 0\nfi\n'
+             'if [ "$2" = "versions" ] && [ "$3" = "list" ]; then\n'
+             '  echo projects/1/secrets/svc-env/versions/9; exit 0\nfi')
+        r = run(body, dict(env), gcloud=g)
+        got = r["outputs"].get("env_version")
+        if c["expect"] == "error":
+            ok = (r["rc"] != 0 and got is None and "::error::" in r["out"]
+                  and all(f"svc-env:{v}" in r["out"] for v in c["versions"]))
+        else:
+            want = "9" if c["expect"] in ("latest", "none") else c["expect"]
+            ok = r["rc"] == 0 and got == want
+        check_fn(f"{label}: table {c['id']} -> {c['expect']}", ok, f"{r['out']} {r['outputs']}")
+        if c.get("warn"):
+            check_fn(f"{label}: table {c['id']} warns naming {c['warn']} and the --remove-volume fix",
+                     T.warn_ok(c, r["out"]), r["out"])
 
 
 def svc_env_json(version):
@@ -535,6 +565,7 @@ def main():
     pin = extract_step(PIN)
     if pin is not None:
         guard_cases(pin, run_body, check, ("DEPLOY_FLAGS", "EXTRA"), "deploy-cloud-run")
+        pin_table_cases(pin, run_body, check, "deploy-cloud-run")
     print(f"\n{CASES} cases ran, {len(FAILURES)} failed")
     return 1 if FAILURES else 0
 

@@ -197,6 +197,7 @@ def main():
     pin = step_body("Pin env bundle")
     if pin is not None:
         D.guard_cases(pin, D.run_body, check, ("EXTRA", "SECRETS"), "cloud-run-update")
+        D.pin_table_cases(pin, D.run_body, check, "cloud-run-update")
         env = {"ENV_SECRET": "svc-env", "ENV_MOUNT_PATH": "/secrets/app.env", "PIN_ENV": "true"}
         gc = ('if [ "$3" = "services" ] && [ "$4" = "describe" ]; then\n'
               f"  cat <<'J'\n{D.svc_env_json('5')}\nJ\n  exit 0\nfi\n"
