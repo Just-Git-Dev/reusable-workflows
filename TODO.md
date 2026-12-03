@@ -89,6 +89,15 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
       arguably belongs with `manage-config-secrets`.
       (c) a version awaiting destruction is `DISABLED`, so the sweep would re-select it next run:
       no-op, error, or does it reset the clock?
+- [ ] `.github/workflows/deploy-cloud-run.yml` — every deploy of a file-mounted bundle secret
+      (`env_secret` + `env_mount_path`) leaves the previous Cloud Run secret volume behind,
+      unmounted. Reported 2026-12-03 by consumer B on v6.5.1 (`services describe` before/after two
+      deploys: one orphan per deploy, both key 1; removing its own `--remove-secrets` flag did not
+      stop it). No stale version is served, since v6.5.1 pins only from MOUNTED volumes and warns
+      about the orphan, but orphans pile up until someone runs `--remove-volume`. Likely mechanism
+      (unverified): `--update-secrets=<file path>=<secret>:<N>` makes gcloud create a fresh
+      auto-named volume each time. Fix options: reuse the mounted volume's name, or remove
+      unmounted volumes of that secret after the deploy. Probably every file-mount caller.
 
 ## Ready — workflow security (zizmor ignores)
 
