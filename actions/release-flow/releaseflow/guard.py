@@ -8,6 +8,9 @@ loudly instead means a queued release is never dropped without anyone noticing.
 
 from __future__ import annotations
 
+import sys
+import time
+
 import gh
 import waiver
 
@@ -19,16 +22,51 @@ class GuardError(Exception):
     pass
 
 
-def check_merge(reader, root, sha, check_name, base_branch="main",
-                workflow_path=WORKFLOW_PATH):
-    """-> PR number. root is 'owner/repo'."""
+def _fallback(reader, root, sha, base_branch):
+    """PRs GitHub has not linked to `sha` yet: of the one page of most recently updated closed
+    PRs into the base branch, those merged with merge commit `sha`."""
     try:
-        prs = reader.get_ok(f"repos/{root}/commits/{sha}/pulls")
+        closed = reader.get_ok(f"repos/{root}/pulls?state=closed&base={base_branch}"
+                               "&sort=updated&direction=desc&per_page=100")
     except gh.GitHubError as ex:
-        raise GuardError(f"cannot list PRs for {sha}: {ex}") from ex
-    if len(prs) != 1:
-        raise GuardError(f"commit {sha} belongs to {len(prs)} PRs, want exactly 1 "
-                         "(a direct push to the base branch must not release)")
+        raise GuardError(f"cannot list closed PRs for {sha}: {ex}") from ex
+    return [p for p in closed if p.get("merged_at") and p.get("merge_commit_sha") == sha]
+
+
+def check_merge(reader, root, sha, check_name, base_branch="main",
+                workflow_path=WORKFLOW_PATH, *, sleep=time.sleep, clock=time.monotonic,
+                wait_s=600, every_s=30):
+    """-> PR number. root is 'owner/repo'.
+
+    Link lag: GitHub can take minutes to link a merge commit to its PR, so `[]` from
+    commits/{sha}/pulls is not a verdict. Both lookups repeat every `every_s` for up to `wait_s`
+    before the commit is called a direct push."""
+    start = clock()
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            prs = reader.get_ok(f"repos/{root}/commits/{sha}/pulls")
+        except gh.GitHubError as ex:
+            raise GuardError(f"cannot list PRs for {sha}: {ex}") from ex
+        if len(prs) > 1:
+            raise GuardError(f"commit {sha} belongs to {len(prs)} PRs, want exactly 1 "
+                             "(a direct push to the base branch must not release)")
+        if not prs:
+            prs = _fallback(reader, root, sha, base_branch)
+            if len(prs) > 1:
+                raise GuardError(f"{len(prs)} merged PRs have merge commit {sha}, "
+                                 "want exactly 1")
+        if prs:
+            break
+        waited = clock() - start
+        if waited + every_s > wait_s:
+            raise GuardError(f"commit {sha} belongs to 0 PRs, want exactly 1 "
+                             "(a direct push to the base branch must not release); "
+                             f"looked {attempt} times over {waited:.0f}s")
+        print(f"guard: commit {sha} has no PR yet (attempt {attempt}); retrying in {every_s}s",
+              file=sys.stderr)
+        sleep(every_s)
     pr = prs[0]
     if not pr.get("merged_at"):
         raise GuardError(f"PR #{pr.get('number')} is not merged")

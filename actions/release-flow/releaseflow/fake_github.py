@@ -42,7 +42,8 @@ class Repo:
         self.files = {}          # (repo path, ref) -> text, served by contents/<path>?ref=
         self.live_runs = None   # deploy-workflow runs for status=success queries (None = none)
         self.pulls = {}          # commit sha -> [PR dicts]   (root repo)
-        self.git_trees = {}      # commit sha -> git tree sha, served by git/commits/<sha>
+        self.closed_pulls = []   # PR dicts served by pulls?state=closed&base=<branch> (link-lag fallback)
+        self.git_trees = {}     # commit sha -> git tree sha, served by git/commits/<sha>
         self.check_runs = {}     # head sha -> [check-run dicts]
         self.pr_objects = {}     # PR number -> PR dict (pulls/{n}; open ones also by head ref)
         self.issue_events = {}   # PR number -> [issue events] (issues/{n}/events)
@@ -186,6 +187,9 @@ class FakeGitHub:
             if m:
                 pr = repo.pr_objects.get(int(m.group(1)))
                 return (200, pr) if pr else nf
+            if rest == "pulls" and q.get("state") == "closed" and not q.get("head"):
+                return 200, [pr for pr in repo.closed_pulls
+                             if (pr.get("base") or {}).get("ref") == q.get("base")]
             if rest == "pulls" and q.get("head"):
                 return 200, [pr for pr in repo.pr_objects.values()
                              if pr.get("state") == q.get("state", "open")

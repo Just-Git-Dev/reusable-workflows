@@ -192,7 +192,14 @@ merge ──► plan ──► [caller: contracts, images…] ──► drafts �
    - *guard*: the pushed commit belongs to exactly one **merged** PR into `base_branch`, whose
      `pr-check-name` check run came from GitHub Actions **and** from the workflow file
      `pr-check-workflow`; the newest such run on the PR head must be a success. A direct push
-     releases nothing. No other run of the release workflow
+     releases nothing.
+     *Link lag* (owner ruling 2026-12-03): GitHub can take minutes to link a new merge commit to its PR, and until then `commits/{sha}/pulls` returns `[]`.
+     So a `[]` answer is not yet a verdict.
+     The guard then lists the most recently updated closed PRs into `base_branch` (one page of 100) and takes the one PR whose `merged_at` is set and whose `merge_commit_sha` equals the pushed commit.
+     If neither lookup finds a PR, it repeats both every 30 s for up to 10 min, printing one line per attempt, and only then fails as a direct push.
+     Two or more PRs fails at once, with no retry. A PR found either way then passes every other check above.
+     Why (a consumer, 2026-12-02): a merge commit stayed unlinked for 8+ minutes during a GitHub webhook incident, and the failed run burned three versions.
+     No other run of the release workflow
      may be queued or running. A re-run attempt is refused.
    - *self-test*: the CLI's own unit tests run first (`python3 -P`, so nothing in the caller's
      checkout can be imported); a red or skipped test stops the release.

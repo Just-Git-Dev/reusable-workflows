@@ -401,8 +401,9 @@ class ReleaseFlowTests(unittest.TestCase):
         env = {"RELEASE_FLOW_READ_TOKEN": "r", "GITHUB_REPOSITORY": "consumer-a-org/project"}
         with tmpdir() as d:
             cfg = ["--config", cfg_file(d)]
+            clock = FakeClock()  # the link-lag wait must not be real time
             rc, _, err = call(["check-merge", "--sha", SHA_A, "--check-name", "release-pr", *cfg],
-                              env, {"transport": f})
+                              env, {"transport": f, "clock": clock, "sleep": clock.sleep})
         self.assertEqual(rc, 1)  # direct push: no PR
         p.wf_runs = [{"id": 1, "status": "in_progress"}, {"id": 2, "status": "queued"}]
         rc, _, _ = call(["concurrent", "--workflow", "release.yml", "--run-id", "1"], env,
