@@ -12,8 +12,8 @@ uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-env-lint.yml@v6.4
 
 It is a standalone reusable workflow, not a step inside the deploy workflows, so a repo can run
 it on every pull request that touches `deploy/` without building or deploying anything. (The
-deploy workflows repeat the secret-looking-key refusal as defence in depth; see
-[deploy-cloud-run](deploy-cloud-run.md#render).)
+deploy workflows repeat rule 7, the secret-looking refusal, as defence in depth, with the same
+code; see [deploy-cloud-run](deploy-cloud-run.md#render).)
 
 ## What it reads
 
@@ -42,7 +42,16 @@ shown only for non-secret rules where the value is the problem.
 6. **Unencrypted datastore transport** for any host that is not `localhost`, `127.0.0.1`, `redis`
    or `postgres`: `REDIS_TLS_ENABLED` other than `true`; `DB_SSL_MODE` unset, `disable`, `allow`
    or `prefer`.
-7. **A password in plain config:** any `*_PASSWORD` key in an env file.
+7. **A secret in plain config** — an entry is *secret-looking* when any of these holds:
+   - its key name, upper-cased, contains `PASSWORD`, `SECRET` or `TOKEN`;
+   - its key is a connection-string key from rule 3;
+   - its value contains a URL with userinfo (`scheme://user@…` or `scheme://user:pass@…`).
+
+   A key name ending in `_URL` is **not** by itself secret-looking: `APP_BASE_URL:
+   https://app.example.com` is plain config. The finding names the key and never prints the value.
+   This one rule is implemented once, in `scripts/env_secret_rule.py`, and the deploy workflows'
+   render step runs the same file at the same version, so a key that passes this lint cannot be
+   refused at deploy for being secret-looking.
 8. **`DB_MAX_OPEN_CONNECTION` unset** where `DB_HOST` is set.
 9. **Datastore keys present on one database-using service and missing on another** (a repo with
    several services is checked service against service).

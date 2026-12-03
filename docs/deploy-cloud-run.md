@@ -285,9 +285,11 @@ v3 caller must change.
 ### Render
 
 A pure step merges `env_file` and `generated_env` into `$RUNNER_TEMP/env.rendered.yaml`. It
-**refuses**: a key present in both inputs, and any key whose name matches `PASSWORD`, `SECRET`,
-`TOKEN` or ends in `_URL` (secrets belong in the bundle, never in the plain file; this repeats the
-[deploy-env-lint](deploy-env-lint.md) rule as defence in depth). `jgd_env_sha` is the first 8
+**refuses**: a key present in both inputs, and any secret-looking entry as defined by
+[deploy-env-lint rule 7](deploy-env-lint.md#what-it-refuses) (secrets belong in the bundle, never
+in the plain file). The step checks out `scripts/env_secret_rule.py` from this repository at the
+workflow's own version and runs it, so the deploy and the PR-time lint cannot disagree; the
+refusal names keys only, never values. `jgd_env_sha` is the first 8
 hex characters of the sha256 of the rendered file.
 
 ### Deploy step

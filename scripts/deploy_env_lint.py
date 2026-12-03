@@ -19,8 +19,9 @@ from pathlib import Path
 
 import yaml
 
+from env_secret_rule import CONN_STRING, is_secret_looking  # rule 7, shared with the deploy render
+
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "redis", "postgres"}
-CONN_STRING = re.compile(r"^(REDIS_URL|DATABASE_URL|DB_URL|.*_DSN)$")
 TUNING = {"REDIS_POOL_SIZE", "DB_MAX_OPEN_CONN", "DB_MAX_IDLE_CONN", "DB_MAX_CONN_LIFETIME_MIN"}
 STAGE_HOST = re.compile(r"(^|[.\-_])stag(e|ing)([.\-_]|$)", re.I)
 BAD_SSL = {"", "disable", "allow", "prefer"}
@@ -51,8 +52,9 @@ def lint_file(name, env, is_prod):
             out.append("%s: %s: connection-string key is refused (use the discrete host/port keys)" % (name, k))
         if k in TUNING:
             out.append("%s: %s: pool/lifetime tuning key is refused" % (name, k))
-        if k.endswith("_PASSWORD"):
-            out.append("%s: %s: a password in plain config is refused (it belongs in the bundle secret)" % (name, k))
+        if not CONN_STRING.match(k) and is_secret_looking(k, env[k]):  # rule 3 already named those
+            out.append("%s: %s: secret-looking entry in plain config is refused (it belongs in the bundle "
+                       "secret; rule 7)" % (name, k))
         if is_prod and k.endswith("_HOST") and STAGE_HOST.search(env[k]):
             out.append("%s: %s: stage-pattern host %r in the prod file" % (name, k, env[k]))
     redis_host = env.get("REDIS_HOST", "")

@@ -101,8 +101,7 @@ def render_cases():
     check("render emits env_sha (8 hex)", len(r["outputs"].get("env_sha", "")) == 8, str(r["outputs"]))
     r = go(gen="LOG_LEVEL=debug\n")
     check("a key in both is refused, naming the key", r["rc"] != 0 and "LOG_LEVEL" in r["out"], r["out"])
-    r = go(f={"deploy/env.stage.yaml": "DB_PASSWORD: x\n"})
-    check("a secret-looking key is refused", r["rc"] != 0 and "DB_PASSWORD" in r["out"], r["out"])
+    D.secret_table_cases("render", lambda file: go(f={"deploy/env.stage.yaml": file}), body, check=check)
 
 
 def pin_cases():

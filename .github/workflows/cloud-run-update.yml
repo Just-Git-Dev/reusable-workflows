@@ -288,18 +288,33 @@ jobs:
         with:
           persist-credentials: false
 
+      # The secret-looking rule is the PR-time lint's own file at this workflow's version
+      # (docs/deploy-env-lint.md rule 7), so the lint and the update cannot disagree.
+      - name: Checkout the env secret rule at this workflow's version
+        if: ${{ inputs.env_file != '' || inputs.generated_env != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Just-Git-Dev/reusable-workflows
+          ref: ${{ env.WORKFLOW_VERSION }}
+          path: .rw-env-secret-rule
+          sparse-checkout: scripts
+          persist-credentials: false
+
       - name: Render env file
         id: render
         if: ${{ inputs.env_file != '' || inputs.generated_env != '' }}
         env:
           ENV_FILE: ${{ inputs.env_file }}
           GENERATED_ENV: ${{ inputs.generated_env }}
+          ENV_SECRET_RULE_DIR: ${{ github.workspace }}/.rw-env-secret-rule/scripts
         run: |
           # Pure merge of env_file + generated_env into one flat YAML for --env-vars-file.
-          # Secret-looking keys are refused (names only, never values).
+          # Secret-looking entries are refused (names only, never values).
           python3 - <<'PY'
-          import hashlib, os, re, sys
+          import hashlib, os, sys
           import yaml
+          sys.path.insert(0, os.environ["ENV_SECRET_RULE_DIR"])
+          from env_secret_rule import secret_looking_keys
 
           out = os.path.join(os.environ["RUNNER_TEMP"], "env.rendered.yaml")
           merged = {}
@@ -322,10 +337,10 @@ jobs:
           if dup:
               sys.exit(f"::error::key(s) in both env_file and generated_env: {', '.join(dup)}")
           merged.update(gen)
-          bad = sorted(k for k in merged
-                       if re.search(r"PASSWORD|SECRET|TOKEN", k.upper()) or k.upper().endswith("_URL"))
+          bad = secret_looking_keys(merged)
           if bad:
-              sys.exit(f"::error::secret-looking key(s) in the plain env file (put them in the bundle): {', '.join(bad)}")
+              sys.exit(f"::error::secret-looking key(s) in the plain env file (put them in the bundle; "
+                       f"deploy-env-lint rule 7): {', '.join(bad)}")
 
           def text(v):
               if isinstance(v, bool):
