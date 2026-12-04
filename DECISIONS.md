@@ -2,8 +2,9 @@
 
 ## Index
 
-158 entries total — 148 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+159 entries total — 149 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-04` — [sync-bundle-key tells PERMISSION_DENIED from NOT_FOUND on the bundle describe](#2026-12-04--sync-bundle-key-tells-permission_denied-from-not_found-on-the-bundle-describe)
 - `2026-12-03` — [Bundle pin reads only the MOUNTED volume; an orphaned volume no longer reverts a rotation (v6.5.1)](#2026-12-03--bundle-pin-reads-only-the-mounted-volume-an-orphaned-volume-no-longer-reverts-a-rotation-v651)
 - `2026-12-03` — [One secret-looking rule for the PR-time env lint and the deploy render; a `*_URL` name alone is plain config](#2026-12-03--one-secret-looking-rule-for-the-pr-time-env-lint-and-the-deploy-render-a-_url-name-alone-is-plain-config)
 - `2026-12-03` — [release-flow merge guard tolerates GitHub's merge-commit link lag](#2026-12-03--release-flow-merge-guard-tolerates-githubs-merge-commit-link-lag)
@@ -274,6 +275,17 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-04 — sync-bundle-key tells PERMISSION_DENIED from NOT_FOUND on the bundle describe
+
+**Decision.** `actions/sync-bundle-key/read-current-bundle.sh` now classifies a failed `gcloud secrets describe` from its stderr instead of treating every failure as "does not exist". PERMISSION_DENIED (or "Permission denied" / 403) prints an error naming the secret, the active account, "permission denied" and the hint that the bundle's IAM is granted by the repos-secrets workflow (F8, `docs/repos-secrets.md`), and exits non-zero. NOT_FOUND keeps the existing "does not exist" message. Any other error prints gcloud's stderr verbatim and exits non-zero. stdout is discarded and stderr is read only to classify.
+
+**RCA.**
+- Symptom: a consumer's stage sync failed with "Secret <d>-env does not exist", and they went looking for a missing secret. The secret existed; the caller SA had no access.
+- Root cause: the first describe ran with `>/dev/null 2>&1` and the `if !` branch assumed every failure meant absence. Stage `<d>-env` secrets are born with empty IAM until repos-secrets (F8) grants the `<d>-deployer` SA access, so PERMISSION_DENIED was the common case.
+- Why it wasn't caught: the step tests stubbed describe as success or as a bare failure, so no test distinguished the failure kinds. The script was moved verbatim into the action, which kept the shortcut.
+- Fix: stderr captured to a temp file and classified into permission denied, not found and other, per the spec above. `tests/run_sync_bundle_key_tests.py` (17 cases, wired into `make step-bodies`) was red first: 7 failed against the old script.
+- Prevention: a probe whose failure picks the message must be tested with each failure class (permission, absent, other). Never collapse an error into one cause with `2>&1 >/dev/null`.
 
 ## 2026-12-03 — Bundle pin reads only the MOUNTED volume; an orphaned volume no longer reverts a rotation (v6.5.1)
 
