@@ -18,7 +18,7 @@ here. Nothing on this page is implemented until that page exists.
 3. [Schema `schemas/repos.v1.json`, in words](#3-schema-schemasreposv1json-in-words)
 4. [Report vs enforce](#4-report-vs-enforce)
 5. [The NEVER list](#5-the-never-list)
-6. [Features F1-F9 (adopt any one alone)](#6-features-f1-f9-adopt-any-one-alone)
+6. [Features F1-F9 (each works alone)](#6-features-f1-f9-each-works-alone)
 7. [Planner / workflow split](#7-planner--workflow-split)
 8. [The planner action list — the contract](#8-the-planner-action-list--the-contract)
 9. [The `repo-admin` environment](#9-the-repo-admin-environment)
@@ -28,7 +28,9 @@ here. Nothing on this page is implemented until that page exists.
 ## 1. The design in five lines
 
 - **One register per project**, in the project's own root repo — never in a central repo.
-- **One reusable workflow per feature.** A project calls only the ones it adopted, in any order.
+- **One reusable workflow per feature.** A project calls only the ones it adopted. Each feature
+  works alone, but bringing up an environment uses one fixed order
+  ([§6, "Environment bring-up order"](#environment-bring-up-order)).
 - **Each feature reads only its own keys** and ignores every other key, so no feature requires
   another, and a later feature adds a key without touching the rest.
 - **Report first.** A repo starts in `mode: report` (differences listed, nothing changed) until
@@ -90,7 +92,7 @@ repos:
 | `repos[].deploys` | F7 deploy scope | Cloud Run entries; a GKE entry is reported `unsupported` |
 | `repos[].deploys[].public` | F7 deploy scope | `true` = anyone may call this Cloud Run service (`allUsers` holds `roles/run.invoker` on it); absent = private; any other value is an error |
 | `repos[].deploys[].env_secret` | F8 secrets | `true` = this Cloud Run entry gets the secret `<cloud_run>-env`; any other value is an error (the name is derived, never chosen) |
-| `repos[].environments` | F9 environments | GitHub deployment environments of this repo and their branch/tag policy ([§6](#6-features-f1-f9-adopt-any-one-alone)); no secrets, no reviewers |
+| `repos[].environments` | F9 environments | GitHub deployment environments of this repo and their branch/tag policy ([§6](#6-features-f1-f9-each-works-alone)); no secrets, no reviewers |
 | `repos[].kind` | nobody yet | inventory only |
 
 **Unknown keys are ignored by every feature** — at any level, including inside a repo entry. A
@@ -146,7 +148,7 @@ F1 validates against it; every planner validates the parts it reads before plann
       appear under different repos;
     - `gke` (object, all required: `cluster` as `<location>/<name>`, `namespace`, `workload`). The
       schema accepts it so a register can record intent, but F7 does not act on it
-      ([§6](#6-features-f1-f9-adopt-any-one-alone)).
+      ([§6](#6-features-f1-f9-each-works-alone)).
   - **Names that reach a command line** (`cloud_run`, `region`, `image_repository`, every repo
     name and `rename_from`, `default_branch`, SA names, the `gke` fields) are checked against
     patterns and may never start with `-`, so no register value can turn into a flag: Cloud Run
@@ -187,7 +189,7 @@ No feature, in any mode, ever:
 2. **archives** a repository;
 3. **makes a repository public** (`visibility` is checked; `visibility: public` is invalid in the
    register). A Cloud Run service is a different thing: F7 lets anyone call one only when its
-   `deploys` entry says `public: true` ([§6](#6-features-f1-f9-adopt-any-one-alone));
+   `deploys` entry says `public: true` ([§6](#6-features-f1-f9-each-works-alone));
 4. **renames** a repository unless that repo's entry says `rename_from:` explicitly;
 5. **creates a service-account key** (deploys are keyless, WIF only);
 6. **deletes a service account**;
@@ -222,9 +224,14 @@ register that would need one (a `public` visibility, a `rename_from` that collid
 existing repo) is refused with an error, not planned around. The workflow checks every action
 name against the same allow-list before applying it — defence in depth, not the primary control.
 
-## 6. Features F1-F9 (adopt any one alone)
+<a id="6-features-f1-f9-adopt-any-one-alone"></a>
 
-No feature requires another. Each row lists what you must have to adopt that feature by itself.
+## 6. Features F1-F9 (each works alone)
+
+Each feature works alone: no feature reads another's keys, and each row lists what you must have
+to adopt that feature by itself. **But bringing up an environment uses one order**, because some
+features act on what an earlier one created
+([Environment bring-up order](#environment-bring-up-order), below the feature list).
 
 | # | Workflow | Reads | Credential | Writes |
 |---|---|---|---|---|
@@ -371,6 +378,39 @@ list is `unmanaged-environment` (report only, in both modes). **F9 never** delet
 ([§5](#5-the-never-list) item 11), writes a secret or variable into one, sets required reviewers
 or wait timers, or touches a repo that is not in the register. It runs from the project repo
 against the project's service repos; a service repo never calls it.
+
+### Environment bring-up order
+
+Each feature works alone, but environment bring-up (a new GCP project for `stage`, say) uses this
+order: **F9 → F6 → F5 → F7 → F8**. [env-up](env-up.md) runs it in one call, after a read-only
+doctor. The same register serves every environment; what changes per call is the project
+(`project_id`, `project_number`, `pool`) and that project's `repo-admin` identity.
+
+Before F9, the access-provisioning side has already created, in the new project: the API list,
+`repo-admin` and its role, every runtime account `<d>-run` (with `act_as: repo-admin` on it while
+its service is still to be created) and the WIF pool. None of F5-F9 creates any of those.
+
+| Step | Feature | Needs, from an earlier step | Why it must wait (what happens if it runs early) |
+|---|---|---|---|
+| 1 | F9 environments | nothing from F5-F8 | First because it needs nothing, and everything after the chain runs inside the Environment it creates: the owner's secret values are pasted into Environment `<env>`, Turnstile writes into it, and the app's sync and deploy jobs run in it. |
+| 2 | F6 service accounts | `repo-admin` (access side) | Creates the `<d>-deployer` accounts that steps 3-5 name. |
+| 3 | F5 WIF link | F6's `<d>-deployer` | F5 binds each repo's principalSet on its deployer's policy, and "a missing SA is an error" ([repos-wif-link.md](repos-wif-link.md)). |
+| 4 | F7 deploy scope | F6's `<d>-deployer`; `<d>-run` and its `act_as: repo-admin` (access side) | F7 grants `roles/run.developer` on the service to `<d>-deployer` (a binding to an account that does not exist fails at apply), and creates a new service only once `repo-admin` may act as `<d>-run` (`scripts/repos_deploy_plan.py`, `ready`). It also makes a `public: true` service public. |
+| 5 | F8 secrets | F6's `<d>-deployer`; `<d>-run` (access side) | A missing deployer is an error, exit `1`, nothing planned for any repo ([repos-secrets.md](repos-secrets.md)); a missing runtime account is a `needs-jgd`. |
+
+The hard dependencies are F6 → {F5, F7, F8}; F9 depends on nothing, and F5, F7 and F8 do not
+depend on each other. The order between those is fixed anyway, so every bring-up reads the same
+way and stops in the same place.
+
+**After step 5, one access-side re-run.** The runtime account's `deployed_by: <d>-deployer` line
+(the deployer's `roles/iam.serviceAccountUser` on `<d>-run`) is written only by the access side,
+and it can be granted only once F6 has created the deployer. F7 reports it as `needs-jgd` until
+then. So a new environment's first bring-up ends with "re-run the access-side Provision"; the next
+bring-up run finds everything `in-sync` and writes nothing.
+
+**Report vs enforce is not part of the order.** Each feature runs in the register's mode
+([§4](#4-report-vs-enforce)). A project switches a repo to `enforce` once, by a reviewed register
+change after reading a report run; every environment brought up after that is born in `enforce`.
 
 ## 7. Planner / workflow split
 

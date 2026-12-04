@@ -75,6 +75,31 @@ digest with `promote-image`, with no rebuild. A schedule is kept for work no eve
 Full release model (trunk-based, build-once, promote-by-retag, forward-only, rollback fenced
 out-of-band): **[release-process.md](release-process.md)**.
 
+### A new environment
+
+Adding an environment (a `stage` GCP project next to prod, say) is one ordered runbook, held by
+your org's access-provisioning repo: its `docs/SETUP.md`, "Stand up a new environment" (private).
+In short: the owner creates the project, links billing and sets the budget; the access side's
+Provision run creates the project baseline (APIs, KMS), the service accounts, their roles and the
+WIF pool; the access side's DNS zone file adds the records; then your root repo calls
+**[`env-up`](env-up.md) `env=<name>`** (*spec, not yet released*). `env-up` checks every
+prerequisite first and stops at the first missing one, naming the fix; then it runs F9
+environments → F6 service accounts → F5 WIF link → F7 deploy scope → F8 secrets → domain mappings →
+Turnstile, each safe to re-run. Why that order: [repos-register.md, "Environment bring-up
+order"](repos-register.md#environment-bring-up-order). The owner's hand steps (the sign-in client,
+third-party secret values) and the first deploy come after it.
+
+**A new environment is born in the end state (ruling 24).** Each service's runtime config lives in
+one Secret Manager secret, `<d>-env` (a "bundle"). On a new environment those bundles are written
+only by the **per-service deployer path**: F6 creates the service's own deployer account
+`<d>-deployer`, F5 lets only that service's repo act as it, and F8 creates `<d>-env` with a policy
+that lets exactly that deployer add versions (and the runtime account `<d>-run` read them). Your
+app's secret sync for the new environment then runs **as `<d>-deployer`**
+([sync-bundle-key](sync-bundle-key.md)), never as a shared, project-wide rotator account such as
+`github-rotator`. A shared rotator could write every service's bundle; a deployer can write only its
+own. Prod may still carry rotator grants from before this rule; they are frozen pending migration,
+and a new environment never copies them.
+
 ---
 
 ## 3. "I want to…" → use this
