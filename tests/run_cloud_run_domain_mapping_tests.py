@@ -29,11 +29,11 @@ echo "gcloud $*" >> "$STUB_DIR/log"
 case "$*" in
   "auth print-access-token"*) echo tok; exit 0 ;;
   "run services describe "*)
-    svc=$3
+    svc=$4
     if [ -f "$STUB_DIR/svc-$svc.err" ]; then cat "$STUB_DIR/svc-$svc.err" >&2; exit 1; fi
     echo '{}'; exit 0 ;;
   "beta run domain-mappings describe "*)
-    d=${4#--domain=}
+    d=${5#--domain=}
     if [ -f "$STUB_DIR/map-$d.json" ]; then cat "$STUB_DIR/map-$d.json"; exit 0; fi
     echo "ERROR: (gcloud.beta.run.domain-mappings.describe) NOT_FOUND: Domain mapping not found" >&2; exit 1 ;;
   "beta run domain-mappings create "*) exit 0 ;;

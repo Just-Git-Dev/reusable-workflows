@@ -1,0 +1,128 @@
+# cloud-run-domain-mapping.yml — create the Cloud Run domain mappings an environment needs.
+#
+# For each `<domain> <service> <region>` line: check the domain is not an apex, the caller SA is a
+# verified owner of a covering domain, the service exists, and the CNAME already points at
+# ghs.googlehosted.com; then create the mapping if it is missing. It NEVER writes DNS (the zone's
+# one writer is the access-provisioning repo's DNS engine), never re-targets and never deletes.
+# It declares no Cloudflare credential at all, so "never writes DNS" holds by construction.
+# All checks for all mappings run before the first create.
+#
+# Runs only in the `repo-admin` Environment on `main`, as the project's `domain-mapper` SA
+# (role domainMapper), not repo-admin. Step logic lives in actions/cloud-run-domain-mapping/*.sh.
+# Spec: docs/cloud-run-domain-mapping.md.
+#
+# Usage:
+#   jobs:
+#     mappings:
+#       uses: Just-Git-Dev/reusable-workflows/.github/workflows/cloud-run-domain-mapping.yml@vX.Y.Z
+#       with:
+#         workload_identity_provider: projects/123/locations/global/workloadIdentityPools/p/providers/g
+#         service_account: domain-mapper@example-proj.iam.gserviceaccount.com
+#         project_id: example-proj
+#         mappings: |
+#           app.stage.example.dev  example-api  us-central1
+permissions:
+  contents: read
+
+env:
+  # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
+  # the tag. A called workflow cannot discover its own ref at runtime.
+  WORKFLOW_VERSION: v6.5.1
+
+defaults:
+  run:
+    shell: bash
+
+on:
+  workflow_call:
+    inputs:
+      workload_identity_provider:
+        description: 'WIF provider the project domain-mapper SA is bound through.'
+        required: true
+        type: string
+      service_account:
+        description: 'The project domain-mapper SA email, never repo-admin.'
+        required: true
+        type: string
+      project_id:
+        description: 'The GCP project.'
+        required: true
+        type: string
+      mappings:
+        description: 'One mapping per line: "<domain> <service> <region>". Blank and # lines are skipped; any other shape refuses the run.'
+        required: true
+        type: string
+      dns_resolver:
+        description: 'Resolver the CNAME check asks.'
+        required: false
+        type: string
+        default: '1.1.1.1'
+      stuck_after_hours:
+        description: 'Age in hours after which a mapping with no certificate is an error.'
+        required: false
+        type: string
+        default: '24'
+      dry_run:
+        description: 'Run every check, print what would be created, create nothing.'
+        required: false
+        type: boolean
+        default: false
+      environment:
+        description: 'The caller environment; the run refuses unless it is repo-admin on main.'
+        required: false
+        type: string
+        default: 'repo-admin'
+
+jobs:
+  map-domains:
+    name: map-domains
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout the step scripts at this workflow's version
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Just-Git-Dev/reusable-workflows
+          ref: ${{ env.WORKFLOW_VERSION }}
+          path: .mapping-src
+          persist-credentials: false
+
+      - name: Guard
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          REF: ${{ github.ref }}
+        run: bash .mapping-src/actions/cloud-run-domain-mapping/guard.sh
+
+      - name: Authenticate to GCP via WIF
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ inputs.workload_identity_provider }}
+          service_account: ${{ inputs.service_account }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          # `run domain-mappings` is still beta for fully-managed Cloud Run.
+          install_components: 'beta'
+
+      - name: Ensure dig is available
+        run: command -v dig >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq dnsutils; }
+
+      - name: Check every mapping
+        env:
+          MAPPINGS: ${{ inputs.mappings }}
+          PROJECT: ${{ inputs.project_id }}
+          SA: ${{ inputs.service_account }}
+          DNS_RESOLVER: ${{ inputs.dns_resolver }}
+          STUCK_AFTER_HOURS: ${{ inputs.stuck_after_hours }}
+        run: bash .mapping-src/actions/cloud-run-domain-mapping/check.sh
+
+      - name: Create the missing mappings
+        env:
+          PROJECT: ${{ inputs.project_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: bash .mapping-src/actions/cloud-run-domain-mapping/create.sh
