@@ -47,8 +47,9 @@ with open(os.environ["STUB_LOG"], "a") as f:
     f.write(tool + " " + " ".join(shown) + "\n")
     if body:
         f.write("body " + body + "\n")
+line = tool + " " + " ".join(shown)
 for e in json.load(open(os.environ["STUB_TABLE"])):
-    if e["m"] in line:
+    if e["m"] in line or (e["m"] == "testIamPermissions" and "testIamPermissions" in " ".join(args)):
         out = e.get("out", "")
         if out.startswith("@ALLOW"):
             asked = json.loads(body)["permissions"]
@@ -84,12 +85,12 @@ def check(name, ok, detail=""):
 def register(**kw):
     reg = {"version": 1, "org": "Example-Org", "defaults": {"mode": "enforce"},
            "repos": [
-               {"name": "root", "environments": [{"name": "stage"}]},
-               {"name": "api", "environments": [{"name": "stage"}],
+               {"name": "root", "environments": [{"name": "stage", "branches": ["main"]}]},
+               {"name": "api", "environments": [{"name": "stage", "branches": ["main"]}],
                 "deploys": [{"cloud_run": "api", "region": "europe-west1", "env_secret": True,
                              "runtime_service_account": "api-run"}]},
-               {"name": "ui", "environments": [{"name": "stage"}],
-                "deploys": [{"cloud_run": "issuer", "region": "europe-west1", "env_secret": False,
+               {"name": "ui", "environments": [{"name": "stage", "branches": ["main"]}],
+                "deploys": [{"cloud_run": "issuer", "region": "europe-west1",
                              "runtime_service_account": "issuer-run"}]}]}
     for k, v in kw.items():
         reg[k] = v
@@ -138,7 +139,7 @@ def run(script, env, overrides=(), reg=None, raw_register=None):
             (tmp / "repos.yaml").write_text(json.dumps(reg or register()))
         elif raw_register is not False:
             (tmp / "repos.yaml").write_text(raw_register)
-        e = dict(os.environ, PATH=f"{tmp}/bin:{os.environ['PATH']}", STUB_LOG=str(tmp / "log"),
+        e = dict(os.environ, PATH=f"{tmp}/bin:{Path(sys.executable).parent}:{os.environ['PATH']}", STUB_LOG=str(tmp / "log"),
                  STUB_TABLE=str(tmp / "table.json"), GITHUB_STEP_SUMMARY=str(tmp / "summary"))
         e.update(env)
         s = ACT / script
@@ -231,18 +232,18 @@ def doctor_cases():
     fails("2 A4 register missing", gh(raw_register=False), "A4", "fix `repos.yaml`")
     fails("2 A4 register invalid", gh(reg=register(version=2)), "A4", "fix `repos.yaml`")
     reg = register()
-    reg["repos"][2]["environments"] = [{"name": "prod"}]
+    reg["repos"][2]["environments"] = [{"name": "prod", "branches": ["main"]}]
     fails("2 A5 no repo lists env", gh(reg=dict(reg, repos=[reg["repos"][2]])), "A5", "add `stage` to `environments`")
     reg = register(defaults={"mode": "report"})
     reg["repos"][0]["mode"] = "enforce"
     e = fails("5 A5 deploys repo in report (inherited)", gh(reg=reg), "A5", "register PR")
     check("5 A5 names the repo", e and "api" in e[0], e)
     reg = register()
-    reg["repos"].append({"name": "docs", "environments": [{"name": "stage"}], "mode": "report"})
+    reg["repos"].append({"name": "docs", "environments": [{"name": "stage", "branches": ["main"]}], "mode": "report"})
     e = fails("5 A5 env-listing repo without deploys in report", gh(reg=reg), "A5", "register PR")
     check("5 A5 names docs", e and "docs" in e[0], e)
     reg = register()
-    reg["repos"][2]["environments"] = [{"name": "prod"}]
+    reg["repos"][2]["environments"] = [{"name": "prod", "branches": ["main"]}]
     e = fails("5 A5 sitekey repo lacks env", gh(reg=reg), "A5", "add `stage` to `environments`")
     check("5 A5 names ui", e and "ui" in e[0], e)
     reg = register(defaults={"mode": "report"})
@@ -330,7 +331,7 @@ def doctor_cases():
                                 "run.authorizeddomains.list", "run.services.get"]), b8)
     check("11a B4 uses SA's token, B8 DM's", "Bearer SA-TOKEN" in lines[posts[0]] and "Bearer DM-TOKEN" in lines[posts[1]],
           lines[posts[0]] + lines[posts[1]])
-    ad = [l for l in lines if "authorizeddomains" in l]
+    ad = [l for l in lines if l.startswith("curl") and "authorizeddomains" in l]
     check("11a B9 GET carries DM's token", ad and all("Bearer DM-TOKEN" in l for l in ad), ad)
 
     marker = "MARKER-s3cr3t-value"
