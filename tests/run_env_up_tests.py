@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""env-up (docs/env-up.md "Test cases"): the doctor scripts, the verdict script and the workflow
+structure.
+
+The check logic lives in scripts under actions/env-up/ (doctor-github.sh, doctor-gcp.sh,
+verdict.sh, register_facts.py). Each test runs a script under `bash -eo pipefail` with stub
+`gcloud`, `gh`, `curl` and `dig` on PATH. A stub logs every call to a file and answers from a
+per-test table (first matching entry wins); tests prepend overrides to a table in which every
+prerequisite is present.
+
+Usage:  python3 tests/run_env_up_tests.py
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+ACT = ROOT / "actions" / "env-up"
+WORKFLOW = ROOT / ".github" / "workflows" / "env-up.yml"
+CASES = 0
+FAILURES = []
+
+STUB = r'''#!__PY__
+import json, os, sys
+tool = os.path.basename(sys.argv[0])
+args = sys.argv[1:]
+line = tool + " " + " ".join(args)
+body = ""
+shown = []
+i = 0
+while i < len(args):
+    if args[i] == "-d" and i + 1 < len(args):
+        body = args[i + 1]
+        i += 2
+        continue
+    shown.append(args[i])
+    i += 1
+with open(os.environ["STUB_LOG"], "a") as f:
+    f.write(tool + " " + " ".join(shown) + "\n")
+    if body:
+        f.write("body " + body + "\n")
+for e in json.load(open(os.environ["STUB_TABLE"])):
+    if e["m"] in line:
+        out = e.get("out", "")
+        if out.startswith("@ALLOW"):
+            asked = json.loads(body)["permissions"]
+            drop = out.split("-MINUS:")[1].split(",") if "-MINUS:" in out else []
+            out = json.dumps({"permissions": [p for p in asked if p not in drop]})
+        sys.stdout.write(out)
+        if tool == "curl" and "-w" in args:
+            sys.stdout.write("\n%s" % e.get("http", 200))
+        sys.stderr.write(e.get("err", ""))
+        sys.exit(e.get("rc", 0))
+sys.exit(0)
+'''
+
+SA = "repo-admin@proj.iam.gserviceaccount.com"
+DM = "domain-mapper@proj.iam.gserviceaccount.com"
+PERMS_B4 = ("iam.serviceAccounts.create", "run.operations.get")
+POLICY = json.dumps({"bindings": [{"role": "roles/iam.serviceAccountUser", "members": [
+    "serviceAccount:" + SA,
+    "serviceAccount:api-deployer@proj.iam.gserviceaccount.com",
+    "serviceAccount:issuer-deployer@proj.iam.gserviceaccount.com"]}]})
+MAPPINGS = "auth.stage.example.dev issuer europe-west1\n\n# comment\napi.stage.example.dev api europe-west1\n"
+
+
+def check(name, ok, detail=""):
+    global CASES
+    CASES += 1
+    print(f"  {'ok  ' if ok else 'FAIL'} {name}")
+    if not ok:
+        FAILURES.append(name)
+        print(f"       {str(detail)[:600]}")
+
+
+def register(**kw):
+    reg = {"version": 1, "org": "Example-Org", "defaults": {"mode": "enforce"},
+           "repos": [
+               {"name": "root", "environments": [{"name": "stage"}]},
+               {"name": "api", "environments": [{"name": "stage"}],
+                "deploys": [{"cloud_run": "api", "region": "europe-west1", "env_secret": True,
+                             "runtime_service_account": "api-run"}]},
+               {"name": "ui", "environments": [{"name": "stage"}],
+                "deploys": [{"cloud_run": "issuer", "region": "europe-west1", "env_secret": False,
+                             "runtime_service_account": "issuer-run"}]}]}
+    for k, v in kw.items():
+        reg[k] = v
+    return reg
+
+
+BASE_TABLE = [
+    {"m": "gcloud auth print-access-token", "out": "SA-TOKEN\n"},
+    {"m": "get-iam-policy", "out": POLICY},
+    {"m": "testIamPermissions", "out": "@ALLOW"},
+    {"m": "authorizeddomains", "out": json.dumps({"domains": [{"id": "example.dev"}]})},
+    {"m": "-t CNAME", "out": "ghs.googlehosted.com.\n"},
+    {"m": "deployment-branch-policies", "out": '["main:branch"]\n'},
+]
+
+GH_ENV = {
+    "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": "Example-Org/root", "ENV_NAME": "stage",
+    "CALLER_ENV": "repo-admin", "PROJECT_NUMBER": "123456789012", "POOL": "github",
+    "DOMAIN_MAPPINGS": MAPPINGS, "DM_SA": DM, "CLIENT_ID": "Iv1.abc", "CRED_GITHUB_TOKEN": "",
+    "TS_NAME": "login-stage", "TS_DOMAINS": "stage.example.dev", "TS_SECRET_REPO": "api",
+    "TS_SITEKEY_REPO": "ui", "TS_SITEKEY_VAR": "STAGE_SITE_KEY", "TS_ACCOUNT": "acct1",
+    "REGISTER": "repos.yaml", "REPOS_SRC": str(ROOT),
+}
+GCP_ENV = {
+    "PROJECT_ID": "proj", "SA": SA, "DM_SA": DM, "ENV_NAME": "stage", "REGISTER": "repos.yaml",
+    "WIF_OUTCOME": "success", "DM_WIF_OUTCOME": "success", "DM_TOKEN": "DM-TOKEN",
+    "POOL": "github", "PROJECT_NUMBER": "123456789012", "DOMAIN_MAPPINGS": MAPPINGS,
+    "DNS_RESOLVER": "1.1.1.1", "CLIENT_ID": "Iv1.abc", "APP_KEY": "k", "CRED_GITHUB_TOKEN": "",
+    "TS_NAME": "login-stage", "CF_TURNSTILE_TOKEN": "t", "TS_ACCOUNT": "acct1",
+}
+VERDICT_ENV = {"PROJECT_ID": "proj", "REGISTER": "repos.yaml", "ENV_NAME": "stage"}
+
+
+def run(script, env, overrides=(), reg=None, raw_register=None):
+    """Run actions/env-up/<script> with stubs. Returns dict(rc, out, err, log)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "bin").mkdir()
+        py = sys.executable
+        for tool in ("gcloud", "gh", "curl", "dig"):
+            p = tmp / "bin" / tool
+            p.write_text(STUB.replace("__PY__", py))
+            p.chmod(0o755)
+        (tmp / "table.json").write_text(json.dumps(list(overrides) + BASE_TABLE))
+        if raw_register is None:
+            (tmp / "repos.yaml").write_text(json.dumps(reg or register()))
+        elif raw_register is not False:
+            (tmp / "repos.yaml").write_text(raw_register)
+        e = dict(os.environ, PATH=f"{tmp}/bin:{os.environ['PATH']}", STUB_LOG=str(tmp / "log"),
+                 STUB_TABLE=str(tmp / "table.json"), GITHUB_STEP_SUMMARY=str(tmp / "summary"))
+        e.update(env)
+        s = ACT / script
+        if not s.exists():
+            return {"rc": 99, "out": "", "err": f"missing {s}", "log": "", "summary": ""}
+        p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(s)],
+                           capture_output=True, text=True, env=e, cwd=tmp)
+        log = (tmp / "log").read_text() if (tmp / "log").exists() else ""
+        summ = (tmp / "summary").read_text() if (tmp / "summary").exists() else ""
+        return {"rc": p.returncode, "out": p.stdout, "err": p.stderr, "log": log, "summary": summ}
+
+
+def gh(overrides=(), env=None, **kw):
+    return run("doctor-github.sh", dict(GH_ENV, **(env or {})), overrides, **kw)
+
+
+def gcp(overrides=(), env=None, **kw):
+    return run("doctor-gcp.sh", dict(GCP_ENV, **(env or {})), overrides, **kw)
+
+
+def verdict(overrides=(), env=None, **kw):
+    return run("verdict.sh", dict(VERDICT_ENV, **(env or {})), overrides, **kw)
+
+
+def errors(r):
+    return [l for l in (r["out"] + r["err"]).splitlines() if l.startswith("::error::")]
+
+
+def fails(name, r, check_id, fragment):
+    errs = errors(r)
+    ok = (r["rc"] == 1 and len(errs) == 1 and f"{check_id} " in errs[0] and fragment in errs[0])
+    check(f"{name}: {check_id} fails once with its fix", ok, f"rc={r['rc']} errs={errs} err={r['err']}")
+    return errs
+
+
+def no_writes(log):
+    body_less = [l for l in log.splitlines() if not l.startswith("body ")]
+    bad = [l for l in body_less
+           if re.search(r"\b(create|add-iam-policy-binding|set-iam-policy|set|-X PUT)\b", l)
+           or ("-X POST" in l and "testIamPermissions" not in l)]
+    return not bad, bad
+
+
+def nf(n):
+    return re.search(r"doctor: (\d+) checks passed", n)
+
+
+def not_called(log, fragment):
+    return fragment not in log
+
+
+def doctor_cases():
+    print("doctor: all present")
+    r = gh()
+    m = nf(r["out"])
+    check("1a doctor-github all present: rc 0, 'doctor: 5 checks passed'",
+          r["rc"] == 0 and m and m.group(1) == "5", f"rc={r['rc']} {r['out']} {r['err']}")
+    check("1b doctor-github writes nothing", no_writes(r["log"])[0], no_writes(r["log"])[1])
+    r = gcp()
+    m = nf(r["out"])
+    check("1c doctor-gcp all present: rc 0, 'doctor: 11 checks passed'",
+          r["rc"] == 0 and m and m.group(1) == "11", f"rc={r['rc']} {r['out']} {r['err']}")
+    check("1d doctor-gcp writes nothing (only testIamPermissions POSTs)", no_writes(r["log"])[0],
+          no_writes(r["log"])[1])
+
+    print("doctor: one prerequisite missing per check")
+    fails("2", gh(env={"GITHUB_REF": "refs/heads/x"}), "A1", "dispatch env-up from `main`")
+    for label, env in (("env=repo-admin", {"ENV_NAME": "repo-admin"}),
+                       ("env=release", {"ENV_NAME": "release"}),
+                       ("env bad chars", {"ENV_NAME": "Stage_1"}),
+                       ("project_number letters", {"PROJECT_NUMBER": "12a"}),
+                       ("pool too short", {"POOL": "ab"}),
+                       ("mapping line with 2 fields", {"DOMAIN_MAPPINGS": "a.example.dev issuer"}),
+                       ("mappings without DM", {"DM_SA": ""}),
+                       ("DM without mappings", {"DOMAIN_MAPPINGS": ""}),
+                       ("half the turnstile inputs", {"TS_DOMAINS": ""}),
+                       ("caller environment not repo-admin", {"CALLER_ENV": "prod"}),
+                       ("both credential modes", {"CRED_GITHUB_TOKEN": "tok"}),
+                       ("no credential mode", {"CLIENT_ID": ""})):
+        fails("2/11 A2 " + label, gh(env=env), "A2", "fix input `")
+    fails("2 A3 missing", gh([{"m": "environments/repo-admin", "rc": 1, "err": "gh: Not Found (HTTP 404)"}]),
+          "A3", "RELEASE_APP_KEY")
+    errs = fails("4 A3 two policies", gh([{"m": "deployment-branch-policies",
+                                           "out": '["main:branch","release/*:branch"]\n'}]),
+                 "A3", "RELEASE_APP_KEY")
+    r = gh([{"m": "environments/repo-admin", "rc": 1, "err": "HTTP 403: Resource not accessible"}])
+    check("A3 a 403 is CANNOT-VERIFY, never 'missing'",
+          r["rc"] == 1 and "CANNOT-VERIFY" in (r["out"] + r["err"]) and "does not exist" not in (r["out"] + r["err"]),
+          r["out"] + r["err"])
+    fails("2 A4 register missing", gh(raw_register=False), "A4", "fix `repos.yaml`")
+    fails("2 A4 register invalid", gh(reg=register(version=2)), "A4", "fix `repos.yaml`")
+    reg = register()
+    reg["repos"][2]["environments"] = [{"name": "prod"}]
+    fails("2 A5 no repo lists env", gh(reg=dict(reg, repos=[reg["repos"][2]])), "A5", "add `stage` to `environments`")
+    reg = register(defaults={"mode": "report"})
+    reg["repos"][0]["mode"] = "enforce"
+    e = fails("5 A5 deploys repo in report (inherited)", gh(reg=reg), "A5", "register PR")
+    check("5 A5 names the repo", e and "api" in e[0], e)
+    reg = register()
+    reg["repos"].append({"name": "docs", "environments": [{"name": "stage"}], "mode": "report"})
+    e = fails("5 A5 env-listing repo without deploys in report", gh(reg=reg), "A5", "register PR")
+    check("5 A5 names docs", e and "docs" in e[0], e)
+    reg = register()
+    reg["repos"][2]["environments"] = [{"name": "prod"}]
+    e = fails("5 A5 sitekey repo lacks env", gh(reg=reg), "A5", "add `stage` to `environments`")
+    check("5 A5 names ui", e and "ui" in e[0], e)
+    reg = register(defaults={"mode": "report"})
+    for rp in reg["repos"]:
+        rp["mode"] = "enforce"
+    fails("5 A5 F6 unit (defaults.mode) in report", gh(reg=reg), "A5", "register PR")
+
+    fails("2 B1 app_key empty", gcp(env={"APP_KEY": ""}), "B1", "app_key")
+    fails("2 B1 both modes", gcp(env={"CRED_GITHUB_TOKEN": "tok"}), "B1", "app_key")
+    fails("2 B2", gcp(env={"WIF_OUTCOME": "failure"}), "B2", "Provision")
+    fails("2 B2 empty token", gcp([{"m": "gcloud auth print-access-token", "out": ""}]), "B2", "Provision")
+    r = gcp([{"m": "run services describe api", "rc": 1, "err": "ERROR: SERVICE_DISABLED run.googleapis.com"}])
+    fails("6 B3", r, "B3", "baseline.apis")
+    check("6 B3 ran its three probes, no testIamPermissions",
+          "iam service-accounts describe api-run@" in r["log"] and "run services describe api" in r["log"]
+          and "secrets describe api-env" in r["log"] and "testIamPermissions" not in r["log"], r["log"])
+    r = gcp([{"m": "secrets describe api-env", "rc": 1,
+              "err": "Secret Manager API has not been used in project 1 before"}])
+    fails("6 B3 'has not been used'", r, "B3", "baseline.apis")
+    r = gcp([{"m": "run services describe api", "rc": 1, "err": "NOT_FOUND"}])
+    check("B3 NOT_FOUND on a probe is not an API failure", "B3" not in " ".join(errors(r)), errors(r))
+    r = gcp([{"m": "testIamPermissions", "out": "@ALLOW-MINUS:run.operations.get"}])
+    fails("2 B4", r, "B4", "repoAdmin")
+    check("B4 names the missing permission", "run.operations.get" in " ".join(errors(r)), errors(r))
+    fails("2 B5", gcp([{"m": "service-accounts describe issuer-run", "rc": 1, "err": "NOT_FOUND"}]),
+          "B5", "declare `issuer-run`")
+    r = gcp([{"m": "service-accounts describe issuer-run", "rc": 1, "err": "PERMISSION_DENIED: no"}])
+    fails("7 B5 denied", r, "B5", "")
+    check("7 B5 denied is CANNOT-VERIFY, never 'does not exist'",
+          "CANNOT-VERIFY" in " ".join(errors(r)) and "does not exist" not in " ".join(errors(r)), errors(r))
+    nf_svc = {"m": "run services describe issuer", "rc": 1, "err": "NOT_FOUND"}
+    lacking = {"m": "get-iam-policy issuer-run", "out": '{"bindings":[]}'}
+    fails("2/8 B6 service missing, policy lacks SA", gcp([nf_svc, lacking]), "B6", "act_as: repo-admin")
+    r = gcp([lacking])
+    check("8 B6 service present, policy lacks SA -> passes", r["rc"] == 0, r["out"] + r["err"])
+    r = gcp([nf_svc])
+    check("8 B6 service missing, policy has SA -> passes", r["rc"] == 0, r["out"] + r["err"])
+    fails("2 B7", gcp([{"m": "workload-identity-pools describe", "rc": 1, "err": "NOT_FOUND"}]), "B7", "`wif`")
+    r = gcp([{"m": "workload-identity-pools describe", "rc": 1, "err": "PERMISSION_DENIED"}])
+    check("9 B7 PERMISSION_DENIED warns and exits 0",
+          r["rc"] == 0 and "CANNOT-VERIFY pool" in r["out"] + r["err"] and not errors(r), r["out"] + r["err"])
+    fails("2 B8 login", gcp(env={"DM_WIF_OUTCOME": "failure"}), "B8", "domainMapper")
+    fails("2 B8 permissions", gcp_dm_perm(), "B8", "domainMapper")
+    fails("2 B9", gcp([{"m": "authorizeddomains", "out": '{"domains":[{"id":"other.dev"}]}'}]), "B9", "Search Console")
+    fails("2 B10", gcp([{"m": "-t CNAME", "out": "other.example.net.\n"}]), "B10", "ghs.googlehosted.com")
+    r = gcp([{"m": "-t CNAME", "out": "other.example.net.\n"}])
+    check("10 B10 names the wrong host", "other.example.net" in " ".join(errors(r)), errors(r))
+    r = gcp([{"m": "-t CNAME", "out": "GHS.GoogleHosted.com.\n"}])
+    check("10 B10 case and dot normalised", r["rc"] == 0, r["out"] + r["err"])
+    r = gcp([{"m": "-t CNAME", "out": ""}, {"m": "-t A", "out": "104.1.1.1\n"}])
+    fails("10 B10 A records only", r, "B10", "proxied")
+    fails("2 B11 token", gcp(env={"CF_TURNSTILE_TOKEN": ""}), "B11", "Turnstile token profile")
+    fails("2 B11 account", gcp(env={"TS_ACCOUNT": ""}), "B11", "Turnstile token profile")
+
+    print("doctor: ordering, optional steps, secrets")
+    r = gcp([{"m": "service-accounts describe issuer-run", "rc": 1, "err": "NOT_FOUND"},
+             {"m": "-t CNAME", "out": "other.example.net.\n"}])
+    errs = errors(r)
+    check("3 B5 and B10 missing -> B5 only", len(errs) == 1 and "B5 " in errs[0], errs)
+    check("3 no check after B5 was called", "workload-identity-pools" not in r["log"] and "dig" not in r["log"], r["log"])
+    r = gcp(env={"DOMAIN_MAPPINGS": "", "DM_SA": ""})
+    check("11 no mappings: B8-B10 skipped and listed, B8-B10 never called",
+          r["rc"] == 0 and "skipped" in r["out"] and all(x in r["out"] for x in ("B8", "B9", "B10"))
+          and "dig" not in r["log"] and "authorizeddomains" not in r["log"] and nf(r["out"]).group(1) == "8",
+          r["out"] + r["err"])
+    r = gcp(env={"TS_NAME": "", "CF_TURNSTILE_TOKEN": "", "TS_ACCOUNT": ""})
+    check("11 no widget: B11 skipped and listed", r["rc"] == 0 and "B11" in r["out"] and "skipped" in r["out"]
+          and nf(r["out"]).group(1) == "10", r["out"] + r["err"])
+    r = gh(env={"DOMAIN_MAPPINGS": "", "DM_SA": "", "TS_NAME": "", "TS_DOMAINS": "", "TS_SECRET_REPO": "",
+                "TS_SITEKEY_REPO": "", "TS_SITEKEY_VAR": "", "TS_ACCOUNT": ""})
+    check("11 doctor-github with both optional steps off passes", r["rc"] == 0, r["out"] + r["err"])
+
+    r = gcp([{"m": "testIamPermissions", "out": "@ALLOW"}])
+    bodies = [l for l in r["log"].splitlines() if l.startswith("body ")]
+    posts = [i for i, l in enumerate(r["log"].splitlines()) if "testIamPermissions" in l]
+    lines = r["log"].splitlines()
+    if len(posts) < 2:
+        check("11a two testIamPermissions calls (B4, B8)", False, r["log"])
+        return
+    b4 = json.loads(lines[posts[0] + 1][5:])["permissions"]
+    b8 = json.loads(lines[posts[1] + 1][5:])["permissions"]
+    check("11a B4 asks no run.domainmappings.*", not any("domainmappings" in p for p in b4), b4)
+    check("11a B8 asks exactly the four mapping permissions",
+          sorted(b8) == sorted(["run.domainmappings.create", "run.domainmappings.get",
+                                "run.authorizeddomains.list", "run.services.get"]), b8)
+    check("11a B4 uses SA's token, B8 DM's", "Bearer SA-TOKEN" in lines[posts[0]] and "Bearer DM-TOKEN" in lines[posts[1]],
+          lines[posts[0]] + lines[posts[1]])
+    ad = [l for l in lines if "authorizeddomains" in l]
+    check("11a B9 GET carries DM's token", ad and all("Bearer DM-TOKEN" in l for l in ad), ad)
+
+    marker = "MARKER-s3cr3t-value"
+    out = ""
+    for r in (gcp(env={"APP_KEY": marker, "CF_TURNSTILE_TOKEN": marker}),
+              gh(env={"CRED_GITHUB_TOKEN": "", "CLIENT_ID": "Iv1.abc"}),
+              gcp([{"m": "-t CNAME", "out": "x.\n"}], env={"APP_KEY": marker, "CF_TURNSTILE_TOKEN": marker})):
+        out += r["out"] + r["err"] + r["log"]
+    check("12 no secret value reaches stdout, stderr or the stub log", marker not in out, out[:300])
+
+
+def gcp_dm_perm():
+    """B8 permission check: a DM-token call lacking a mapping permission. The stub answers by
+    request body, so drop the permission for every testIamPermissions call; B4 passes because
+    B4 does not ask for it."""
+    return gcp([{"m": "testIamPermissions", "out": "@ALLOW-MINUS:run.domainmappings.create"}])
+
+
+def verdict_cases():
+    print("verdict")
+    r = verdict()
+    check("13 verdict all present: rc 0, no write", r["rc"] == 0 and no_writes(r["log"])[0], r["out"] + r["err"])
+    check("13 verdict summary says what is next", "sign-in" in r["summary"] + r["out"], r["summary"] + r["out"])
+    r = verdict([{"m": "get-iam-policy issuer-run", "out": '{"bindings":[]}'}])
+    errs = errors(r)
+    check("14 deployed_by missing -> V2 with the re-run Provision fix",
+          r["rc"] == 1 and len(errs) == 1 and "V2 " in errs[0] and "Provision for `proj`" in errs[0], errs)
+    r = verdict([{"m": "service-accounts describe api-deployer", "rc": 1, "err": "NOT_FOUND"}])
+    errs = errors(r)
+    check("V1 deployer missing", r["rc"] == 1 and len(errs) == 1 and "V1 " in errs[0] and "f6 job log" in errs[0], errs)
+    r = verdict([{"m": "run services describe issuer", "rc": 1, "err": "NOT_FOUND"}])
+    errs = errors(r)
+    check("V3 service missing", r["rc"] == 1 and "V3 " in errs[0] and "F7" in errs[0], errs)
+    r = verdict([{"m": "secrets describe api-env", "rc": 1, "err": "NOT_FOUND"}])
+    errs = errors(r)
+    check("V4 secret missing", r["rc"] == 1 and "V4 " in errs[0] and "f8 job log" in errs[0], errs)
+    r = verdict([{"m": "secrets describe issuer-env", "rc": 1, "err": "NOT_FOUND"}])
+    check("V4 skips a deploy without env_secret", r["rc"] == 0, r["out"] + r["err"])
+
+
+def structure_cases():
+    print("structure")
+    if not WORKFLOW.exists():
+        check("env-up.yml exists", False, str(WORKFLOW))
+        return
+    text = WORKFLOW.read_text()
+    doc = yaml.safe_load(text)
+    jobs = doc["jobs"]
+    on = doc.get("on", doc.get(True))
+    wc = on["workflow_call"]
+    order = ["doctor-github", "doctor-gcp", "f9-environments", "f6-service-accounts", "f5-wif-link",
+             "f7-deploy-scope", "f8-secrets", "domain-mappings", "turnstile", "verdict"]
+    need = lambda j: jobs[j].get("needs") if isinstance(jobs[j].get("needs"), list) else [jobs[j].get("needs")]
+    check("15 jobs are exactly the spec's ten", list(jobs) == order, list(jobs))
+    check("15 needs chain follows the order",
+          all(need(order[i]) == [order[i - 1]] for i in range(1, len(order))) and "needs" not in jobs[order[0]],
+          {j: jobs[j].get("needs") for j in jobs})
+    uses = {j: v["uses"] for j, v in jobs.items() if "uses" in v}
+    import stamp_version
+    ver = re.search(r"WORKFLOW_VERSION:\s*(v\d+\.\d+\.\d+)", text).group(1)
+    pat = re.compile(r"^Just-Git-Dev/reusable-workflows/\.github/workflows/[A-Za-z0-9._-]+\.yml@(v\d+\.\d+\.\d+)$")
+    want = {"f9-environments": "repos-environments", "f6-service-accounts": "repos-service-accounts",
+            "f5-wif-link": "repos-wif-link", "f7-deploy-scope": "repos-deploy-scope", "f8-secrets": "repos-secrets",
+            "domain-mappings": "cloud-run-domain-mapping", "turnstile": "ensure-turnstile"}
+    check("16 seven nested uses: of the right workflows", set(uses) == set(want)
+          and all(f"/{want[j]}.yml@" in u for j, u in uses.items()), uses)
+    check("16 each nested pin matches the stamp and stamp_version.PIN_RE",
+          all(pat.match(u).group(1) == ver and stamp_version.PIN_RE.search(u) for u in uses.values()), (ver, uses))
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "stamp_version.py"), "--check"],
+                       capture_output=True, text=True, cwd=ROOT)
+    check("16 stamp_version.py --check passes", r.returncode == 0, r.stdout + r.stderr)
+    check("17 no secrets: inherit", not re.search(r"secrets:\s*inherit", text))
+    check("17 F8 prune false or omitted", jobs["f8-secrets"].get("with", {}).get("prune", False) is False)
+    check("17 no input named mode/prune/dry_run", not {"mode", "prune", "dry_run"} & set(wc["inputs"]), list(wc["inputs"]))
+    check("17 mapping and turnstile pass dry_run: false literally",
+          all(jobs[j]["with"].get("dry_run") is False for j in ("domain-mappings", "turnstile")))
+    check("17 mappings authenticate as the domain-mapper SA",
+          jobs["domain-mappings"]["with"]["service_account"] == "${{ inputs.domain_mapper_service_account }}"
+          and "inputs.service_account" not in json.dumps(jobs["domain-mappings"]["with"]).replace(
+              "domain_mapper_service_account", ""))
+    check("18 doctor-github has no environment", "environment" not in jobs["doctor-github"])
+    check("18 doctor-gcp and verdict use the environment input",
+          all(jobs[j].get("environment") == "${{ inputs.environment }}" for j in ("doctor-gcp", "verdict")))
+    check("18 uses: jobs have no environment key and pass the input",
+          all("environment" not in jobs[j] and jobs[j]["with"].get("environment") == "${{ inputs.environment }}"
+              for j in uses))
+    base = "!failure() && !cancelled()"
+    check("18a if: of domain-mappings, turnstile, verdict",
+          jobs["domain-mappings"]["if"] == "${{ %s && inputs.domain_mappings != '' }}" % base
+          and jobs["turnstile"]["if"] == "${{ %s && inputs.turnstile_widget_name != '' }}" % base
+          and jobs["verdict"]["if"] == "${{ %s }}" % base,
+          {j: jobs[j].get("if") for j in ("domain-mappings", "turnstile", "verdict")})
+    check("19 no cloudflare.com and no DNS secret",
+          "cloudflare.com" not in text and not re.search(r"secrets\.\w*dns", text, re.I))
+    check("concurrency group env-up-<env>, no cancel",
+          doc.get("concurrency", {}).get("cancel-in-progress") is False
+          and "env-up-" in str(doc.get("concurrency", {}).get("group")), doc.get("concurrency"))
+    runs = [s for j in jobs.values() for s in j.get("steps", []) if "run" in s]
+    check("every run: body takes values through env:, never ${{ }}",
+          all("${{" not in s["run"] for s in runs), [s["run"] for s in runs if "${{" in s["run"]])
+
+
+def main():
+    doctor_cases()
+    verdict_cases()
+    structure_cases()
+    print(f"\n{CASES} checks, {len(FAILURES)} failed")
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
