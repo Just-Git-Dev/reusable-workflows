@@ -20,7 +20,7 @@ knows no app, domain, repo or widget name.
 | State found | `dry_run: false` | `dry_run: true` |
 |---|---|---|
 | no widget named `<widget_name>` | **create** it (`mode`, `domains`), write the secret and the site key | `would create`, nothing written |
-| widget exists, `rotate_secret: false`, `<secret_name>` present in Environment `<env>` | secret left alone; site key written **only if** the live variable differs or is missing | `would write site key` or `unchanged` |
+| widget exists, `rotate_secret: false`, `<secret_name>` present in Environment `<env>` | secret left alone; site key written **only if** the live variable differs or is missing | `would write site key` or `unchanged` (read with the dry run's read-only token, see "Secrets") |
 | widget exists, `rotate_secret: false`, `<secret_name>` **absent** in Environment `<env>` | refuse, exit 1: "Cloudflare returns a widget secret only at create and rotate: re-run with `rotate_secret: true`" | same refusal |
 | widget exists, `rotate_secret: true` | **rotate** (`invalidate_immediately: false`, old secret valid 2 h), write the new secret, site key as above | `would rotate` |
 | more than one widget named `<widget_name>` | refuse, exit 1: "delete the duplicates in the Cloudflare dashboard" | same |
@@ -49,12 +49,28 @@ pick up prod's site key, which is why the consumer's stage key has a stage-only 
 generalised rule: before any write, the workflow refuses (exit 1) when `<secret_name>` exists as a
 **repo-level** secret on `<secret_repo>`, or `<sitekey_variable>` exists as a **repo-level** variable
 on `<sitekey_repo>`: "a repo-level `<name>` exists; a job in `<env>` that lacks it would read that
-value: choose a name used only in Environments". The caller picks the name; the workflow only
-proves no fallback exists. No naming convention is introduced.
+value: choose a name used only in Environments". An **organization-level** secret or variable of
+the same name that is visible to that repo is the same silent fallback (precedence is Environment,
+then repository, then organization; GitHub's documented order, not re-fetched here), so it is
+refused the same way: read with `GET /repos/{o}/{r}/actions/organization-secrets` and
+`GET /repos/{o}/{r}/actions/organization-variables` (the org-level names that repo can see). The
+caller picks the name; the workflow only proves no fallback exists. No naming convention is
+introduced.
+
+This departs from the plan of record's test wording, "writes only to Environment `stage`, under
+the stage-only secret names": the guarantee those names were for (a stage job can never read
+prod's value) is proved here directly, by the no-fallback check, so one name such as
+`TURNSTILE_SECRET` may be used in every Environment.
 
 **T3. It never creates an Environment.** F9 ([repos-environments](repos-environments.md)) is the
 one writer of Environments. A missing Environment `<env>` on either repo is a refusal naming F9.
-So the App token needs no `environments: write`, unlike the app-local version.
+The App token still carries `environments: write`: that permission is what writes a secret or
+variable **inside** an existing Environment. This repo's own
+[distribute-env-secrets](distribute-env-secrets.md) writes Environment secrets with a token minted
+with exactly `permission-environments: write` (plus read-only `actions` and `metadata`;
+`distribute-env-secrets.yml`, "Mint App token"), and its doc states the token "needs
+`Environments: write`". The workflow never calls the create-environment endpoint, which is the
+T3 guarantee; a test asserts that (case 7).
 
 **T4. Compare before write.** The app-local version rewrites the site key on every run. This one
 reads it first (`gh variable get <name> --env <env> --repo <o>/<sitekey_repo>`) and writes only on a
@@ -79,7 +95,7 @@ A failed write right after a create names the recovery: re-run with `rotate_secr
 | `sitekey_variable` | yes | | its variable name (T2 applies; no default, the caller chooses) |
 | `cloudflare_account_id` | yes | | Cloudflare account id (not secret) |
 | `rotate_secret` | no | `false` | rotate an existing widget's secret and rewrite it |
-| `dry_run` | no | `true` | list and print the plan; no App token is minted, nothing is written |
+| `dry_run` | no | `true` | list and print the plan, running every read and preflight (T2, T3, T4) with a **read-only** App token; nothing is written. [env-up](env-up.md) always passes `dry_run: false` |
 | `client_id` | no | `''` | automation App client id (App mode) |
 | `environment` | no | `repo-admin` | the caller environment holding the App key; the write refuses unless on `main` |
 
@@ -91,9 +107,26 @@ A failed write right after a create names the recovery: re-run with `rotate_secr
 | `app_key` | with `client_id` | the App's private key, passed by name |
 | `github-token` | instead of the App | a token instead of the App; exactly one credential mode, as F9 |
 
-The App token is minted only when `dry_run` is false, with `owner: <caller's org>`,
-`repositories: <secret_repo>,<sitekey_repo>`, `permission-secrets: write`,
-`permission-actions-variables: write`, and nothing else.
+One App token is minted per run, with `owner: <caller's org>` and
+`repositories: <secret_repo>,<sitekey_repo>`, and nothing else beyond these permissions:
+
+| Run | Permissions | Used for |
+|---|---|---|
+| `dry_run: false` | `environments: write`, `secrets: read`, `actions-variables: read` | Environment secret and variable writes (T3); repo- and org-level name listing (T2); reading the live site key (T4) |
+| `dry_run: true` | `environments: read`, `secrets: read`, `actions-variables: read` | the same reads, so the dry-run column of "What it does" is real; no write is possible |
+
+The dry run mints a read token for the same reason F9's `report` mode does
+([repos-register.md §9](repos-register.md#f9-environments-credential)): `GITHUB_TOKEN` reaches only
+the calling repo, and the preflights read two other repos.
+
+**App prerequisite (INFERRED, the builder confirms).** The token can carry only permissions the
+installed App holds. The org's automation App holds `Environments: write` by ruling Q2
+([distribute-env-secrets](distribute-env-secrets.md#credential)). Whether it also holds
+`Secrets: read` and `Variables: read` is not recorded in this repo. Which permissions GitHub
+requires for each endpoint (environment secret/variable write, the repo-level and org-level
+listings) is taken from the distribute-env-secrets precedent and GitHub's permission tables from
+memory, not re-fetched. If the App lacks one, the mint step fails before any read or write; adding
+it is an owner-side App settings change (UI only), as for Q1/Q2.
 
 ## After a secret write
 
@@ -120,14 +153,18 @@ answers environment, list and get calls). Each case is first seen failing.
 5. `rotate_secret: true` → one `POST .../rotate_secret` with `invalidate_immediately: false`, one
    `gh secret set ... --env stage`.
 6. A repo-level secret `<secret_name>` exists on `<secret_repo>` → exit 1 (T2) before any Cloudflare
-   call; same for a repo-level `<sitekey_variable>` on `<sitekey_repo>`.
-7. Environment `stage` missing on either repo → exit 1 naming F9; no Cloudflare `POST`.
+   call; same for a repo-level `<sitekey_variable>` on `<sitekey_repo>`; same again for an
+   org-level secret or variable of that name visible to the repo.
+7. Environment `stage` missing on either repo → exit 1 naming F9; no Cloudflare `POST`; no `gh`
+   call to the create-environment endpoint (`-X PUT .../environments/<name>`) in any case.
 8. Two widgets with `<widget_name>` → exit 1 "delete the duplicates"; no write.
-9. `dry_run: true` → no App token step runs (structural: the mint step has `if: !inputs.dry_run`),
-   no `POST`, no `gh ... set`; summary `would ...`.
+9. `dry_run: true` → the preflights (T2, T3) and the site-key read run and can refuse exactly as
+   in cases 4, 6 and 7; no Cloudflare `POST`, no `gh ... set`; summary `would ...`. Structural: the
+   dry-run mint requests only `read` permissions and the write mint runs only when `dry_run` is
+   false.
 10. The secret value (a marker string in the stub's create answer) never appears in stdout, stderr,
     the summary file or any `gh`/`curl` argv; it reaches `gh secret set` on stdin only.
 11. Pagination: 50 widgets on page 1 and the match on page 2 → found, no create.
 12. Cloudflare answers HTTP 200 with `success: false` → exit 1 with the error list, not the body.
-13. Structural: the file names no repo, domain, widget or org literal; no `environments` permission
-    is requested from the App.
+13. Structural: the file names no repo, domain, widget or org literal; the App token requests
+    exactly the permissions of the table in "Secrets" (no `administration`, no `secrets: write`).

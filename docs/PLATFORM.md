@@ -78,15 +78,17 @@ out-of-band): **[release-process.md](release-process.md)**.
 ### A new environment
 
 Adding an environment (a `stage` GCP project next to prod, say) is one ordered runbook, held by
-your org's access-provisioning repo: its `docs/SETUP.md`, "Stand up a new environment" (private).
-In short: the owner creates the project, links billing and sets the budget; the access side's
-Provision run creates the project baseline (APIs, KMS), the service accounts, their roles and the
-WIF pool; the access side's DNS zone file adds the records; then your root repo calls
+your org's access-provisioning repo: its `docs/SETUP.md`, "Stand up a staging project (a copy of
+prod)" (private). In short: the owner creates the project, links billing and sets the budget; the
+access side's Provision run creates the service accounts, their roles and the WIF pool (and, once
+that repo's *project baseline* engine work ships, also the project's APIs and KMS keys; designed,
+not yet released); the access side's DNS zone file adds the records; then your root repo calls
 **[`env-up`](env-up.md) `env=<name>`** (*spec, not yet released*). `env-up` checks every
 prerequisite first and stops at the first missing one, naming the fix; then it runs F9
 environments → F6 service accounts → F5 WIF link → F7 deploy scope → F8 secrets → domain mappings →
 Turnstile, each safe to re-run. Why that order: [repos-register.md, "Environment bring-up
 order"](repos-register.md#environment-bring-up-order). The owner's hand steps (the sign-in client,
+which has no secret: its public client id goes into Environment `<env>` as a variable; then the
 third-party secret values) and the first deploy come after it.
 
 **A new environment is born in the end state (ruling 24).** Each service's runtime config lives in

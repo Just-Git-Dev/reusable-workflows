@@ -350,7 +350,8 @@ a service name like `--ingress=all` never reaches `gcloud`). Then, per `deploys:
   entry travels in the `details` of every `run.service` binding, so the workflow needs no
   `run.services.list` permission, for new and existing services alike.
 - **No legacy-grant scan.** F7 does not read project-level IAM. The scan only ever looked at the
-  new `<deployable>-deployer` accounts, which never held project roles, so it could not report the
+  new `<deployable>-deployer` accounts, which hold no project-level write role (only the read-only
+  listing role for sync-bundle-key, [repos-deploy-scope.md](repos-deploy-scope.md#what-it-reads)), so it could not report the
   shared accounts it was meant to migrate; moving a project off a shared account's project-level
   roles is a human change in the access-provisioning config.
 
@@ -386,9 +387,12 @@ order: **F9 → F6 → F5 → F7 → F8**. [env-up](env-up.md) runs it in one ca
 doctor. The same register serves every environment; what changes per call is the project
 (`project_id`, `project_number`, `pool`) and that project's `repo-admin` identity.
 
-Before F9, the access-provisioning side has already created, in the new project: the API list,
-`repo-admin` and its role, every runtime account `<d>-run` (with `act_as: repo-admin` on it while
-its service is still to be created) and the WIF pool. None of F5-F9 creates any of those.
+Before F9, the access-provisioning side has already created, in the new project: `repo-admin` and
+its role, every runtime account `<d>-run` (with `act_as: repo-admin` on it while its service is
+still to be created), the WIF pool, and, when the environment maps custom domains, the
+`domain-mapper` account that [cloud-run-domain-mapping](cloud-run-domain-mapping.md) runs as. The
+project's API list joins that set once the access side's project-baseline engine work ships
+(designed, not yet released). None of F5-F9 creates any of those.
 
 | Step | Feature | Needs, from an earlier step | Why it must wait (what happens if it runs early) |
 |---|---|---|---|
@@ -405,7 +409,9 @@ way and stops in the same place.
 **After step 5, one access-side re-run.** The runtime account's `deployed_by: <d>-deployer` line
 (the deployer's `roles/iam.serviceAccountUser` on `<d>-run`) is written only by the access side,
 and it can be granted only once F6 has created the deployer. F7 reports it as `needs-jgd` until
-then. So a new environment's first bring-up ends with "re-run the access-side Provision"; the next
+then. The same re-run gives the deployer its read-only project-level listing role for
+[sync-bundle-key](sync-bundle-key.md#required-iam) (granted to every SA named in a `deployed_by`
+line; designed, not yet released on the access side). So a new environment's first bring-up ends with "re-run the access-side Provision"; the next
 bring-up run finds everything `in-sync` and writes nothing.
 
 **Report vs enforce is not part of the order.** Each feature runs in the register's mode

@@ -2,8 +2,9 @@
 
 ## Index
 
-159 entries total — 149 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+160 entries total — 150 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-04` — [env-up, cloud-run-domain-mapping and ensure-turnstile specs: nested-uses chaining, register-held modes, two passes, Environment-only Turnstile, domain-mapper identity](#2026-12-04--env-up-cloud-run-domain-mapping-and-ensure-turnstile-specs-nested-uses-chaining-register-held-modes-two-passes-environment-only-turnstile-domain-mapper-identity)
 - `2026-12-04` — [sync-bundle-key tells PERMISSION_DENIED from NOT_FOUND on the bundle describe](#2026-12-04--sync-bundle-key-tells-permission_denied-from-not_found-on-the-bundle-describe)
 - `2026-12-03` — [Bundle pin reads only the MOUNTED volume; an orphaned volume no longer reverts a rotation (v6.5.1)](#2026-12-03--bundle-pin-reads-only-the-mounted-volume-an-orphaned-volume-no-longer-reverts-a-rotation-v651)
 - `2026-12-03` — [One secret-looking rule for the PR-time env lint and the deploy render; a `*_URL` name alone is plain config](#2026-12-03--one-secret-looking-rule-for-the-pr-time-env-lint-and-the-deploy-render-a-_url-name-alone-is-plain-config)
@@ -275,6 +276,24 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-04 — env-up, cloud-run-domain-mapping and ensure-turnstile specs: nested-uses chaining, register-held modes, two passes, Environment-only Turnstile, domain-mapper identity
+
+Specs of record for three unreleased workflows: `docs/env-up.md`, `docs/cloud-run-domain-mapping.md`, `docs/ensure-turnstile.md` (commit a369daa, amended after a doc-review pass the same day). The `.yml` files land in a later PR; until then `scripts/check_docs_coverage.py` fails on these three pages, accepted because the workflows ship in the same PR as the specs reach `main`.
+
+**Chaining by nested `uses:` at the release tag (env-up D1).** Each chain step is a job `uses: Just-Git-Dev/reusable-workflows/.github/workflows/<x>.yml@vX.Y.Z` at env-up's own stamped version. Not design B (running copied bodies, as `service-alerts` does): F5-F9 are whole jobs with their own WIF login, planner checkout, environment gate and main-only refusal, and a second copy would drift. `service-alerts` chose B because "B is correct whichever way 0c comes out" (the unrun `./` spike); a remote tag reference does not depend on how `./` resolves, so that reason does not carry over. `scripts/stamp_version.py` already sweeps nested workflow pins, so no new release machinery. Cost accepted: a branch build of env-up calls the nested workflows at the tag.
+
+**F8 `enforce` and F7 `public` stay register keys (env-up D2, D3).** The plan's "F8 report then enforce" is read as the project's one-time adoption step (a register PR after a report run), not an env-up input: no F-workflow has a mode input and "a repo moves to `enforce` only by a reviewed register change" (repos-register §4). env-up has no `mode`, `prune` or `dry_run` input; its doctor (A5) refuses a register that would make the chain a no-op, including any repo that lists the env but is in `report`. `public: true` stays a key on a `deploys` entry. Nothing is superseded.
+
+**Two env-up passes on a new environment (D6).** A runtime account's `deployed_by: <d>-deployer` line can be granted by the access side only after F6 created the deployer, so the first env-up on a new environment ends red at the verdict naming the access-side Provision re-run, and the second ends green with zero writes. Ending green earlier would report an environment as up while no deployer can deploy.
+
+**Turnstile writes only Environment `<env>` (ensure-turnstile T1-T3).** No repo-level write for any env, prod included (a deliberate change from the consumer's app-local version). Instead of stage-only names, the workflow proves no fallback exists: it refuses when the name exists as a repo-level or org-level secret/variable visible to the repo. It never creates an Environment (F9 is the one writer); its token carries `environments: write` to write inside one, after the doc-review found the original "no environments permission" contradicted this repo's own distribute-env-secrets. A dry run mints a read-only token so its preflights are real, as F9's report mode does. env-up passes `dry_run: false` explicitly to the Turnstile and mapping jobs (their defaults differ).
+
+**Domain mappings run as a `domain-mapper` identity, not `repo-admin` (owner ruling 2026-12-04).** The first draft widened `repoAdmin` with `run.domainmappings.*`; that reversed, unnamed, the earlier owner ruling that created the least-privilege `domainMapper` custom role "instead of widening repo-admin". Ruling: reuse it. Each env project gets a `domain-mapper` SA holding `domainMapper`, WIF-bound to the root repo's `repo-admin` Environment; env-up takes `domain_mapper_service_account`, the doctor checks that identity separately (B8 permissions, B9 Search Console ownership), and `repoAdmin` is unchanged. Roles are applied by the access side's `manage-roles.sh`, never its anchor.
+
+**Deployers' read-only listing role (owner ruling 2026-12-04).** sync-bundle-key's keep-set lists every service, job and revision in the project; a deployer bound only on its own service gets a 403 there. The access side grants every SA named in a `deployed_by` line a project-level custom role with exactly `run.services.list`, `run.jobs.list`, `run.jobs.get`, `run.revisions.list`, `run.revisions.get` (not `roles/run.viewer`, and not a narrowed keep-set, which would lose the safety net for an unlisted job mounting the bundle). This amends the repos-deploy-scope line "deployers hold no project roles" to "no project-level write role".
+
+Open, for the builder (env-up "Open points"): which copy of `RELEASE_APP_KEY` a `uses:` caller job reads; whether the org automation App holds `Secrets: read` and `Variables: read` for ensure-turnstile's preflights.
 
 ## 2026-12-04 — sync-bundle-key tells PERMISSION_DENIED from NOT_FOUND on the bundle describe
 
