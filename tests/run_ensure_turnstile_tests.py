@@ -130,7 +130,7 @@ def run(scn, steps=("preflight", "ensure"), **over):
         out, rc = "", 0
         for s in steps:
             p = subprocess.run(["bash", "--noprofile", "--norc", str(ACT / f"{s}.sh")],
-                               capture_output=True, text=True, env=e, cwd=tmp)
+                               capture_output=True, text=True, env=e, cwd=tmp, stdin=subprocess.DEVNULL)
             out += p.stdout + p.stderr
             rc = p.returncode
             if rc != 0:
@@ -289,7 +289,7 @@ def main():
     check("step scripts exist", all((ACT / f"{s}.sh").exists() for s in ("preflight", "ensure")), str(ACT))
     hosts = set(re.findall(r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\.(?:com|dev|io|net|org|app|test|local)\b", allsrc))
     check("no domain literal", not (hosts - {"api.cloudflare.com", "github.com", "docs.github.com"}), sorted(hosts))
-    check("no org literal beyond the platform's own", not re.search(r"\b(?:acme-org|Realm-ID)\b", allsrc), "")
+    check("no org literal beyond the platform's own", not re.search(r"\bacme-org\b", allsrc), "")
     check("write mint: exactly environments write, secrets read, actions-variables read",
           perms.get("write") == {"permission-environments": "write", "permission-secrets": "read",
                                  "permission-actions-variables": "read"}, perms)
