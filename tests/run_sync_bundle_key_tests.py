@@ -83,6 +83,11 @@ def main():
           "Secret stage-env does not exist in proj. Create it first." in r["out"], r["out"])
     check("NOT_FOUND: not called permission denied", "permission denied" not in r["out"].lower(), r["out"])
 
+    # A project NUMBER containing "403" must not read as an HTTP 403.
+    r = run('echo "ERROR: (gcloud.secrets.describe) NOT_FOUND: Secret [projects/814031/secrets/x] not found" >&2; exit 1')
+    check("NOT_FOUND with 403 in project number: 'does not exist'",
+          "does not exist" in r["out"] and "permission denied" not in r["out"].lower(), r["out"])
+
     r = run('echo "ERROR: (gcloud.secrets.describe) UNAVAILABLE: backend flake" >&2; exit 1')
     check("other error: non-zero", r["rc"] != 0, r["out"])
     check("other error: stderr verbatim", "UNAVAILABLE: backend flake" in r["out"], r["out"])

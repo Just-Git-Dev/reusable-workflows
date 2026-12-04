@@ -9,7 +9,8 @@ set -eo pipefail
 # missing secret.
 DESCRIBE_ERR=$(mktemp)
 if ! gcloud secrets describe "$BUNDLE_SECRET" --project="$GCP_PROJECT" >/dev/null 2>"$DESCRIBE_ERR"; then
-  if grep -qiE 'PERMISSION_DENIED|Permission denied|403' "$DESCRIBE_ERR"; then
+  # `HTTP 403`, not a bare 403: a project number in a NOT_FOUND message can contain "403".
+  if grep -qiE 'PERMISSION_DENIED|Permission denied|HTTP 403' "$DESCRIBE_ERR"; then
     ACTIVE=$(gcloud config get-value account 2>/dev/null || true)
     echo "::error::Permission denied reading secret $BUNDLE_SECRET in $GCP_PROJECT as ${ACTIVE:-<unknown account>}. The secret may exist; this account lacks access. The bundle's IAM is granted by the repos-secrets workflow (F8, docs/repos-secrets.md): run it to grant the deployer SA access."
     cat "$DESCRIBE_ERR" >&2
