@@ -65,6 +65,85 @@
       "runs": "composite",
       "uses": "Just-Git-Dev/reusable-workflows/actions/ci-verdict"
     },
+    "ensure-turnstile": {
+      "action": "actions/ensure-turnstile",
+      "inputs": {
+        "cf_turnstile_token": {
+          "default": null,
+          "description": "Cloudflare token with Turnstile Sites Write only.",
+          "required": true
+        },
+        "cloudflare_account_id": {
+          "default": null,
+          "description": "Cloudflare account id (not secret).",
+          "required": true
+        },
+        "domains": {
+          "default": null,
+          "description": "Space-separated hostnames the widget serves.",
+          "required": true
+        },
+        "dry_run": {
+          "default": "true",
+          "description": "'true' = run every read and preflight, write nothing.",
+          "required": false
+        },
+        "env": {
+          "default": null,
+          "description": "The GitHub Environment written to, on both repos.",
+          "required": true
+        },
+        "github_token": {
+          "default": null,
+          "description": "The GitHub token (App installation token or the caller's token).",
+          "required": true
+        },
+        "org": {
+          "default": null,
+          "description": "The org that owns both repos.",
+          "required": true
+        },
+        "rotate_secret": {
+          "default": "false",
+          "description": "'true' = rotate an existing widget's secret and rewrite it.",
+          "required": false
+        },
+        "secret_name": {
+          "default": "TURNSTILE_SECRET",
+          "description": "Secret name in that Environment.",
+          "required": false
+        },
+        "secret_repo": {
+          "default": null,
+          "description": "Repo whose Environment gets the widget secret.",
+          "required": true
+        },
+        "sitekey_repo": {
+          "default": null,
+          "description": "Repo whose Environment gets the public site key.",
+          "required": true
+        },
+        "sitekey_variable": {
+          "default": null,
+          "description": "Variable name in that Environment.",
+          "required": true
+        },
+        "widget_mode": {
+          "default": "managed",
+          "description": "Turnstile widget mode on create.",
+          "required": false
+        },
+        "widget_name": {
+          "default": null,
+          "description": "The widget's unique name in the Cloudflare account.",
+          "required": true
+        }
+      },
+      "name": "Ensure Turnstile widget",
+      "outputs": {},
+      "runs": "composite",
+      "uses": "Just-Git-Dev/reusable-workflows/actions/ensure-turnstile"
+    },
     "image-identity": {
       "action": "actions/image-identity",
       "inputs": {
@@ -1538,6 +1617,72 @@
       "secrets": {},
       "workflow": "cleanup-secret-versions.yml"
     },
+    "cloud-run-domain-mapping": {
+      "inputs": {
+        "dns_resolver": {
+          "default": "1.1.1.1",
+          "description": "Resolver the CNAME check asks.",
+          "required": false,
+          "type": "string"
+        },
+        "dry_run": {
+          "default": false,
+          "description": "Run every check, print what would be created, create nothing.",
+          "required": false,
+          "type": "boolean"
+        },
+        "environment": {
+          "default": "repo-admin",
+          "description": "The caller environment; the run refuses unless it is repo-admin on main.",
+          "required": false,
+          "type": "string"
+        },
+        "mappings": {
+          "default": null,
+          "description": "One mapping per line: \"<domain> <service> <region>\". Blank and # lines are skipped; any other shape refuses the run.",
+          "required": true,
+          "type": "string"
+        },
+        "project_id": {
+          "default": null,
+          "description": "The GCP project.",
+          "required": true,
+          "type": "string"
+        },
+        "service_account": {
+          "default": null,
+          "description": "The project domain-mapper SA email, never repo-admin.",
+          "required": true,
+          "type": "string"
+        },
+        "stuck_after_hours": {
+          "default": "24",
+          "description": "Age in hours after which a mapping with no certificate is an error.",
+          "required": false,
+          "type": "string"
+        },
+        "workload_identity_provider": {
+          "default": null,
+          "description": "WIF provider the project domain-mapper SA is bound through.",
+          "required": true,
+          "type": "string"
+        }
+      },
+      "jobs": {
+        "map-domains": {
+          "conditional": false,
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          }
+        }
+      },
+      "name": "cloud-run-domain-mapping",
+      "outputs": {},
+      "path": ".github/workflows/cloud-run-domain-mapping.yml",
+      "secrets": {},
+      "workflow": "cloud-run-domain-mapping.yml"
+    },
     "cloud-run-update": {
       "inputs": {
         "clear_env_vars": {
@@ -2778,6 +2923,311 @@
         }
       },
       "workflow": "distribute-env-secrets.yml"
+    },
+    "ensure-turnstile": {
+      "inputs": {
+        "client_id": {
+          "default": "",
+          "description": "Client id of the automation GitHub App (App mode). Empty when github-token is used.",
+          "required": false,
+          "type": "string"
+        },
+        "cloudflare_account_id": {
+          "default": null,
+          "description": "Cloudflare account id (not secret).",
+          "required": true,
+          "type": "string"
+        },
+        "domains": {
+          "default": null,
+          "description": "Space-separated hostnames the widget serves.",
+          "required": true,
+          "type": "string"
+        },
+        "dry_run": {
+          "default": true,
+          "description": "Run every read and preflight with a read-only token; write nothing.",
+          "required": false,
+          "type": "boolean"
+        },
+        "env": {
+          "default": null,
+          "description": "The GitHub Environment written to, on both repos.",
+          "required": true,
+          "type": "string"
+        },
+        "environment": {
+          "default": "repo-admin",
+          "description": "The calling repo's environment the job runs in (holds the App key); a write runs from main only.",
+          "required": false,
+          "type": "string"
+        },
+        "rotate_secret": {
+          "default": false,
+          "description": "Rotate an existing widget's secret and rewrite it.",
+          "required": false,
+          "type": "boolean"
+        },
+        "secret_name": {
+          "default": "TURNSTILE_SECRET",
+          "description": "Secret name in that Environment. Must not exist at repo or org level.",
+          "required": false,
+          "type": "string"
+        },
+        "secret_repo": {
+          "default": null,
+          "description": "Repo (in the caller's org) whose Environment gets the secret.",
+          "required": true,
+          "type": "string"
+        },
+        "sitekey_repo": {
+          "default": null,
+          "description": "Repo whose Environment gets the public site key.",
+          "required": true,
+          "type": "string"
+        },
+        "sitekey_variable": {
+          "default": null,
+          "description": "Variable name in that Environment. Must not exist at repo or org level.",
+          "required": true,
+          "type": "string"
+        },
+        "widget_mode": {
+          "default": "managed",
+          "description": "Turnstile widget mode on create.",
+          "required": false,
+          "type": "string"
+        },
+        "widget_name": {
+          "default": null,
+          "description": "The widget's unique name in the Cloudflare account.",
+          "required": true,
+          "type": "string"
+        }
+      },
+      "jobs": {
+        "ensure": {
+          "conditional": false,
+          "declared_permissions": "inherits-caller"
+        }
+      },
+      "name": "ensure-turnstile",
+      "outputs": {},
+      "path": ".github/workflows/ensure-turnstile.yml",
+      "secrets": {
+        "app_key": {
+          "description": "The GitHub App private key. Empty when github-token is used.",
+          "required": false
+        },
+        "cf_turnstile_token": {
+          "description": "Cloudflare token with Turnstile Sites Write only.",
+          "required": true
+        },
+        "github-token": {
+          "description": "A token to use instead of the App (exactly one credential mode).",
+          "required": false
+        }
+      },
+      "workflow": "ensure-turnstile.yml"
+    },
+    "env-up": {
+      "inputs": {
+        "client_id": {
+          "default": "",
+          "description": "The automation App client id (App mode)",
+          "required": false,
+          "type": "string"
+        },
+        "cloudflare_account_id": {
+          "default": "",
+          "description": "Cloudflare account of the widget (not secret)",
+          "required": false,
+          "type": "string"
+        },
+        "dns_resolver": {
+          "default": "1.1.1.1",
+          "description": "Resolver the CNAME check asks",
+          "required": false,
+          "type": "string"
+        },
+        "domain_mapper_service_account": {
+          "default": "",
+          "description": "This environment's domain-mapper SA email; set exactly when domain_mappings is",
+          "required": false,
+          "type": "string"
+        },
+        "domain_mappings": {
+          "default": "",
+          "description": "One mapping per line: <domain> <service> <region>; empty skips the mapping step",
+          "required": false,
+          "type": "string"
+        },
+        "env": {
+          "default": null,
+          "description": "Environment name, ^[a-z][a-z0-9-]{0,29}$; repo-admin and release are refused",
+          "required": true,
+          "type": "string"
+        },
+        "environment": {
+          "default": "repo-admin",
+          "description": "The caller environment; must be repo-admin",
+          "required": false,
+          "type": "string"
+        },
+        "placeholder_image": {
+          "default": "us-docker.pkg.dev/cloudrun/container/hello",
+          "description": "Image a new Cloud Run service is first created with (F7)",
+          "required": false,
+          "type": "string"
+        },
+        "pool": {
+          "default": null,
+          "description": "Id of the pool the repo principalSets live in",
+          "required": true,
+          "type": "string"
+        },
+        "project_id": {
+          "default": null,
+          "description": "This environment's GCP project id",
+          "required": true,
+          "type": "string"
+        },
+        "project_number": {
+          "default": null,
+          "description": "GCP project number (digits only)",
+          "required": true,
+          "type": "string"
+        },
+        "register_path": {
+          "default": "repos.yaml",
+          "description": "Path of the register in the caller repo",
+          "required": false,
+          "type": "string"
+        },
+        "replication": {
+          "default": "automatic",
+          "description": "Replication of a newly created <d>-env secret (F8): 'automatic' or one region",
+          "required": false,
+          "type": "string"
+        },
+        "service_account": {
+          "default": null,
+          "description": "This environment's repo-admin service account email",
+          "required": true,
+          "type": "string"
+        },
+        "turnstile_domains": {
+          "default": "",
+          "description": "Space-separated hostnames of the widget",
+          "required": false,
+          "type": "string"
+        },
+        "turnstile_secret_name": {
+          "default": "TURNSTILE_SECRET",
+          "description": "Its secret name",
+          "required": false,
+          "type": "string"
+        },
+        "turnstile_secret_repo": {
+          "default": "",
+          "description": "Repo (in this org) whose Environment <env> gets the widget secret",
+          "required": false,
+          "type": "string"
+        },
+        "turnstile_sitekey_repo": {
+          "default": "",
+          "description": "Repo whose Environment <env> gets the site key",
+          "required": false,
+          "type": "string"
+        },
+        "turnstile_sitekey_variable": {
+          "default": "",
+          "description": "Its variable name",
+          "required": false,
+          "type": "string"
+        },
+        "turnstile_widget_name": {
+          "default": "",
+          "description": "Turnstile widget name; empty skips the Turnstile step",
+          "required": false,
+          "type": "string"
+        },
+        "workload_identity_provider": {
+          "default": null,
+          "description": "WIF provider of this environment project; repo-admin and domain-mapper are both bound through it",
+          "required": true,
+          "type": "string"
+        }
+      },
+      "jobs": {
+        "doctor-gcp": {
+          "conditional": false,
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          }
+        },
+        "doctor-github": {
+          "conditional": false,
+          "declared_permissions": {
+            "actions": "read",
+            "contents": "read"
+          }
+        },
+        "domain-mappings": {
+          "conditional": true,
+          "declared_permissions": "inherits-caller"
+        },
+        "f5-wif-link": {
+          "conditional": false,
+          "declared_permissions": "inherits-caller"
+        },
+        "f6-service-accounts": {
+          "conditional": false,
+          "declared_permissions": "inherits-caller"
+        },
+        "f7-deploy-scope": {
+          "conditional": false,
+          "declared_permissions": "inherits-caller"
+        },
+        "f8-secrets": {
+          "conditional": false,
+          "declared_permissions": "inherits-caller"
+        },
+        "f9-environments": {
+          "conditional": false,
+          "declared_permissions": "inherits-caller"
+        },
+        "turnstile": {
+          "conditional": true,
+          "declared_permissions": "inherits-caller"
+        },
+        "verdict": {
+          "conditional": true,
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          }
+        }
+      },
+      "name": "env-up (reusable)",
+      "outputs": {},
+      "path": ".github/workflows/env-up.yml",
+      "secrets": {
+        "app_key": {
+          "description": "The automation App private key; required with client_id. Passed by name",
+          "required": false
+        },
+        "cf_turnstile_token": {
+          "description": "The Turnstile-only Cloudflare token; required when Turnstile runs",
+          "required": false
+        },
+        "github-token": {
+          "description": "A token instead of the App (exactly one credential mode)",
+          "required": false
+        }
+      },
+      "workflow": "env-up.yml"
     },
     "manage-config-secrets": {
       "inputs": {

@@ -2,8 +2,9 @@
 
 ## Index
 
-160 entries total — 150 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+161 entries total — 151 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-05` — [RW fix pass after the staging-by-code doc review (R13 amended, R15, R16)](#2026-12-05--rw-fix-pass-after-the-staging-by-code-doc-review-r13-amended-r15-r16)
 - `2026-12-04` — [env-up, cloud-run-domain-mapping and ensure-turnstile specs: nested-uses chaining, register-held modes, two passes, Environment-only Turnstile, domain-mapper identity](#2026-12-04--env-up-cloud-run-domain-mapping-and-ensure-turnstile-specs-nested-uses-chaining-register-held-modes-two-passes-environment-only-turnstile-domain-mapper-identity)
 - `2026-12-04` — [sync-bundle-key tells PERMISSION_DENIED from NOT_FOUND on the bundle describe](#2026-12-04--sync-bundle-key-tells-permission_denied-from-not_found-on-the-bundle-describe)
 - `2026-12-03` — [Bundle pin reads only the MOUNTED volume; an orphaned volume no longer reverts a rotation (v6.5.1)](#2026-12-03--bundle-pin-reads-only-the-mounted-volume-an-orphaned-volume-no-longer-reverts-a-rotation-v651)
@@ -276,6 +277,18 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-05 — RW fix pass after the staging-by-code doc review (R13 amended, R15, R16)
+
+**RW fix pass after the staging-by-code doc review (owner rulings R13 amended, R15, R16; 2026-12-05).**
+
+- R13 amended: the deployer listing role has six read-only permissions; `run.services.get` is added because the keep-set runs `gcloud run services describe` on every service, and `run.developer` covers only the caller's own. Written into sync-bundle-key, repos-deploy-scope, repos-register, MIGRATION-v4 and rotate-signing-keypair.
+- R15: `scripts/check_pinned_actions.py` accepts this repo's own reusable workflows pinned at an exact `vX.Y.Z` (as its own actions already were). Why: env-up chains seven of them and a commit SHA cannot work, because the release stamp rewrites the tag in the same commit. A branch, a partial tag, a pre-release tag and a non-`.yml` path still fail (tests added).
+- ensure-turnstile keeps its token without `actions: read`: GitHub's permission table for "Get an environment" lists both Environments and Actions as sufficient, so T3's read works with `environments: read|write`. Confirm on the first live run; add `actions: read` only if it answers 403.
+- R16 (spec only so far): env-up's F9 step covers ALL Environments of the register; the verdict summary will list every change made outside the target environment. The code (an F9 output plus a verdict-job summary) is still to do.
+- Doc corrections: the Search Console fix reads "merging applies it"; B3 skip and all-three-probes behaviour stated; the domain-mapper fix row says when it fires (new test 15c); the WIF provider wording cites the access-side config.
+- Wired env-up, cloud-run-domain-mapping and ensure-turnstile tests into `make step-bodies`.
+- Review finding 3 (a stage run touching prod Environments) is settled by R16, not re-opened.
 
 ## 2026-12-04 — env-up, cloud-run-domain-mapping and ensure-turnstile specs: nested-uses chaining, register-held modes, two passes, Environment-only Turnstile, domain-mapper identity
 
