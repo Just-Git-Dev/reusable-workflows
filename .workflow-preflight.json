@@ -5,6 +5,11 @@
   },
   "local_gate": "make ci",
   "adopted": "2026-10-21",
+  "self_callee": {
+    "repo": "Just-Git-Dev/reusable-workflows",
+    "version_file": ".github/workflows/env-up.yml",
+    "version_key": "WORKFLOW_VERSION"
+  },
   "jobs": {
     "ci.yml:lint": {
       "local": "make actionlint"

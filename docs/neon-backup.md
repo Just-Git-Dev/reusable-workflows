@@ -71,7 +71,7 @@ permissions:
 
 jobs:
   backup:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/neon-backup.yml@v6.5.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/neon-backup.yml@v6.6.0
     with:
       gcp_project: my-gcp-project
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}

@@ -1,0 +1,107 @@
+name: Ensure Turnstile widget
+description: >-
+  Create (once) the Cloudflare Turnstile widget of one environment and write its secret and public
+  site key into GitHub Environment <env> only. Runs inside the reusable workflow
+  .github/workflows/ensure-turnstile.yml, which mints the GitHub token; the logic lives once, in
+  the scripts beside this file. See docs/ensure-turnstile.md.
+
+# Every value reaches a script through `env:`, never through ${{ }} in a run body.
+
+inputs:
+  env:
+    description: The GitHub Environment written to, on both repos.
+    required: true
+  widget_name:
+    description: The widget's unique name in the Cloudflare account.
+    required: true
+  domains:
+    description: Space-separated hostnames the widget serves.
+    required: true
+  widget_mode:
+    description: Turnstile widget mode on create.
+    required: false
+    default: managed
+  org:
+    description: The org that owns both repos.
+    required: true
+  secret_repo:
+    description: Repo whose Environment gets the widget secret.
+    required: true
+  secret_name:
+    description: Secret name in that Environment.
+    required: false
+    default: TURNSTILE_SECRET
+  sitekey_repo:
+    description: Repo whose Environment gets the public site key.
+    required: true
+  sitekey_variable:
+    description: Variable name in that Environment.
+    required: true
+  cloudflare_account_id:
+    description: Cloudflare account id (not secret).
+    required: true
+  rotate_secret:
+    description: "'true' = rotate an existing widget's secret and rewrite it."
+    required: false
+    default: 'false'
+  dry_run:
+    description: "'true' = run every read and preflight, write nothing."
+    required: false
+    default: 'true'
+  cf_turnstile_token:
+    description: Cloudflare token with Turnstile Sites Write only.
+    required: true
+  github_token:
+    description: The GitHub token (App installation token or the caller's token).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Validate inputs and sources
+      shell: bash
+      env:
+        ENV_NAME: ${{ inputs.env }}
+        WIDGET_NAME: ${{ inputs.widget_name }}
+        DOMAINS: ${{ inputs.domains }}
+        WIDGET_MODE: ${{ inputs.widget_mode }}
+        SECRET_REPO: ${{ inputs.secret_repo }}
+        SECRET_NAME: ${{ inputs.secret_name }}
+        SITEKEY_REPO: ${{ inputs.sitekey_repo }}
+        SITEKEY_VAR: ${{ inputs.sitekey_variable }}
+        ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
+        ROTATE: ${{ inputs.rotate_secret }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        CF_TURNSTILE_TOKEN: ${{ inputs.cf_turnstile_token }}
+      run: '"$GITHUB_ACTION_PATH/validate-inputs.sh"'
+
+    - name: Preflight, Environments exist and no repo- or org-level fallback name
+      shell: bash
+      env:
+        ORG: ${{ inputs.org }}
+        ENV_NAME: ${{ inputs.env }}
+        SECRET_REPO: ${{ inputs.secret_repo }}
+        SECRET_NAME: ${{ inputs.secret_name }}
+        SITEKEY_REPO: ${{ inputs.sitekey_repo }}
+        SITEKEY_VAR: ${{ inputs.sitekey_variable }}
+        GH_TOKEN: ${{ inputs.github_token }}
+      run: '"$GITHUB_ACTION_PATH/preflight.sh"'
+
+    - name: List, create or rotate the widget, then hand over the halves
+      shell: bash
+      env:
+        ORG: ${{ inputs.org }}
+        ENV_NAME: ${{ inputs.env }}
+        WIDGET_NAME: ${{ inputs.widget_name }}
+        DOMAINS: ${{ inputs.domains }}
+        WIDGET_MODE: ${{ inputs.widget_mode }}
+        SECRET_REPO: ${{ inputs.secret_repo }}
+        SECRET_NAME: ${{ inputs.secret_name }}
+        SITEKEY_REPO: ${{ inputs.sitekey_repo }}
+        SITEKEY_VAR: ${{ inputs.sitekey_variable }}
+        ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
+        ROTATE: ${{ inputs.rotate_secret }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        CF_TURNSTILE_TOKEN: ${{ inputs.cf_turnstile_token }}
+        GH_TOKEN: ${{ inputs.github_token }}
+      run: '"$GITHUB_ACTION_PATH/ensure.sh"'

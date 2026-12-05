@@ -8,7 +8,7 @@ register, the live-state JSON and the action list are defined in
 [repos-register.md](repos-register.md) (sections 2, 3, 7 and 8).
 
 ```yaml
-uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@v6.5.1
+uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@v6.6.0
 ```
 
 ## Why it exists
@@ -95,6 +95,16 @@ exactly the repos the plan has write actions for, and mints no write token when 
 empty. The job fails before minting a token unless it runs in the configured environment on
 `refs/heads/main`. The run summary lists every repo and environment examined; zero examined fails.
 
+## Outputs
+
+| Name | Shape | Meaning |
+|---|---|---|
+| `changes` | JSON array of `{repo, action, environment}` | one object per write F9 made (`create-environment`, `add-branch-policy`, `remove-branch-policy`), in plan order, with `environment` the name of the GitHub Environment written. `[]` when F9 made no write (in `report`, or when everything is in sync). |
+
+The output is optional for callers (a caller that ignores it is unaffected; adding it is a minor
+contract change). [env-up](env-up.md) reads it to list, in its summary, every change F9 made
+outside the environment being brought up (env-up D3).
+
 ## Credential
 
 The App's Client ID and key are inputs, so the workflow does not assume which App is used.
@@ -128,7 +138,7 @@ permissions:
 
 jobs:
   environments:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@v6.5.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@v6.6.0
     with:
       client_id: ${{ vars.RELEASE_APP_CLIENT_ID }}
     secrets:

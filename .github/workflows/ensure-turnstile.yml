@@ -1,0 +1,200 @@
+# ensure-turnstile.yml — create (once) one environment's Cloudflare Turnstile widget and hand its two
+# halves to the repos that need them, inside GitHub Environment <env> ONLY: the secret to
+# <secret_repo>, the public site key to <sitekey_repo>. Never writes a repo-level value, never
+# creates an Environment (repos-environments does), never echoes a value. dry_run defaults to true.
+# Page: docs/ensure-turnstile.md (design decisions T1-T5, test cases).
+#
+# Credential: an installation token of the org's automation App (client_id + app_key) or a
+# github-token instead (exactly one). One token per run: environments write on a real run,
+# environments read on a dry run (so the dry run's reads and preflights are real, and it can write
+# nothing). Caller example (pin the tag):
+#   jobs:
+#     turnstile:
+#       uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-turnstile.yml@vX.Y.Z
+#       with:
+#         env: stage
+#         widget_name: <name>
+#         domains: <host> [<host>...]
+#         secret_repo: <backend repo>
+#         sitekey_repo: <frontend repo>
+#         sitekey_variable: <NAME>
+#         cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+#         client_id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+#         dry_run: false
+#       secrets:
+#         cf_turnstile_token: ${{ secrets.CF_TURNSTILE_TOKEN }}
+#         app_key: ${{ secrets.RELEASE_APP_KEY }}
+name: ensure-turnstile
+
+on:
+  workflow_call:
+    inputs:
+      env:
+        description: 'The GitHub Environment written to, on both repos.'
+        required: true
+        type: string
+      widget_name:
+        description: "The widget's unique name in the Cloudflare account."
+        required: true
+        type: string
+      domains:
+        description: 'Space-separated hostnames the widget serves.'
+        required: true
+        type: string
+      widget_mode:
+        description: 'Turnstile widget mode on create.'
+        required: false
+        type: string
+        default: 'managed'
+      secret_repo:
+        description: "Repo (in the caller's org) whose Environment gets the secret."
+        required: true
+        type: string
+      secret_name:
+        description: 'Secret name in that Environment. Must not exist at repo or org level.'
+        required: false
+        type: string
+        default: 'TURNSTILE_SECRET'
+      sitekey_repo:
+        description: 'Repo whose Environment gets the public site key.'
+        required: true
+        type: string
+      sitekey_variable:
+        description: 'Variable name in that Environment. Must not exist at repo or org level.'
+        required: true
+        type: string
+      cloudflare_account_id:
+        description: 'Cloudflare account id (not secret).'
+        required: true
+        type: string
+      rotate_secret:
+        description: "Rotate an existing widget's secret and rewrite it."
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: 'Run every read and preflight with a read-only token; write nothing.'
+        required: false
+        type: boolean
+        default: true
+      client_id:
+        description: 'Client id of the automation GitHub App (App mode). Empty when github-token is used.'
+        required: false
+        type: string
+        default: ''
+      environment:
+        description: "The calling repo's environment the job runs in (holds the App key); a write runs from main only."
+        required: false
+        type: string
+        default: 'repo-admin'
+    secrets:
+      cf_turnstile_token:
+        description: 'Cloudflare token with Turnstile Sites Write only.'
+        required: true
+      app_key:
+        description: 'The GitHub App private key. Empty when github-token is used.'
+        required: false
+      github-token:
+        description: 'A token to use instead of the App (exactly one credential mode).'
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
+  # the tag. A called workflow cannot discover its own ref at runtime.
+  WORKFLOW_VERSION: v6.6.0
+
+jobs:
+  ensure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Refuse unless exactly one credential mode
+        shell: bash
+        env:
+          CLIENT_ID: ${{ inputs.client_id }}
+          KEY_SET: ${{ secrets.app_key != '' }}
+          TOKEN_SET: ${{ secrets.github-token != '' }}
+        run: |
+          app=false
+          if [ -n "$CLIENT_ID" ] || [ "$KEY_SET" = "true" ]; then app=true; fi
+          if [ "$app" = "true" ] && [ "$TOKEN_SET" = "true" ]; then
+            echo "::error::pass the App or github-token, not both"
+            exit 1
+          fi
+          if [ "$app" = "false" ] && [ "$TOKEN_SET" != "true" ]; then
+            echo "::error::no credentials: pass the App (client-id and its private key) or github-token"
+            exit 1
+          fi
+          if [ "$KEY_SET" = "true" ] && [ -z "$CLIENT_ID" ]; then
+            echo "::error::App incomplete: missing client-id"
+            exit 1
+          fi
+          if [ -n "$CLIENT_ID" ] && [ "$KEY_SET" != "true" ]; then
+            echo "::error::App incomplete: missing private key"
+            exit 1
+          fi
+
+      - name: Require main for a write
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::ensure-turnstile writes from refs/heads/main only (got $REF); use dry_run elsewhere"
+            exit 1
+          fi
+
+      # Two mints, one per run kind; exactly one runs. The write token carries environments:write
+      # (the permission that writes a secret or variable INSIDE an existing Environment) and nothing
+      # more than the two reads the preflights need. The dry run's token cannot write at all.
+      - name: Mint App token (write)
+        id: token_write
+        if: ${{ !inputs.dry_run && inputs.client_id != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.client_id }}
+          private-key: ${{ secrets.app_key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.secret_repo }},${{ inputs.sitekey_repo }}
+          permission-environments: write
+          permission-secrets: read
+          permission-actions-variables: read
+
+      - name: Mint App token (read-only, dry run)
+        id: token_dry
+        if: ${{ inputs.dry_run && inputs.client_id != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.client_id }}
+          private-key: ${{ secrets.app_key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.secret_repo }},${{ inputs.sitekey_repo }}
+          permission-environments: read
+          permission-secrets: read
+          permission-actions-variables: read
+
+      # A thin wrapper: every step lives once, in the composite action (its scripts sit beside
+      # action.yml). The ref is REMOTE on purpose: `./actions/...` would resolve to the CALLER's
+      # repo. scripts/stamp_version.py rewrites the vX.Y.Z at release.
+      - name: Ensure the widget
+        uses: Just-Git-Dev/reusable-workflows/actions/ensure-turnstile@v6.6.0
+        with:
+          env: ${{ inputs.env }}
+          widget_name: ${{ inputs.widget_name }}
+          domains: ${{ inputs.domains }}
+          widget_mode: ${{ inputs.widget_mode }}
+          org: ${{ github.repository_owner }}
+          secret_repo: ${{ inputs.secret_repo }}
+          secret_name: ${{ inputs.secret_name }}
+          sitekey_repo: ${{ inputs.sitekey_repo }}
+          sitekey_variable: ${{ inputs.sitekey_variable }}
+          cloudflare_account_id: ${{ inputs.cloudflare_account_id }}
+          rotate_secret: ${{ inputs.rotate_secret }}
+          dry_run: ${{ inputs.dry_run }}
+          cf_turnstile_token: ${{ secrets.cf_turnstile_token }}
+          github_token: ${{ steps.token_write.outputs.token || steps.token_dry.outputs.token || secrets.github-token }}

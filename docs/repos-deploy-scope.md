@@ -61,8 +61,12 @@ Only these read calls, all resource-level: `gcloud run services describe` and `g
 (the region is the register's `region`, never a lookup, so no `run.services.list` is needed),
 `gcloud iam service-accounts get-iam-policy` on each runtime SA, and
 `gcloud artifacts repositories get-iam-policy`. No project-level IAM is read, so there is no
-`legacy-grant` report: it could only ever list the new per-service deployers, which hold no project
-roles.
+`legacy-grant` report: it could only ever list the new per-service deployers, which hold no
+project-level write role. Their one project-level role is read-only: the access-provisioning
+engine grants every SA named in a `deployed_by` line a custom role with exactly `run.services.list`,
+`run.services.get`, `run.jobs.list`, `run.jobs.get`, `run.revisions.list` and `run.revisions.get`, for
+[sync-bundle-key](sync-bundle-key.md#required-iam)'s keep-set (owner ruling 2026-12-04; designed,
+not yet released there). F7 neither grants nor reads it.
 
 ## Validation before planning
 

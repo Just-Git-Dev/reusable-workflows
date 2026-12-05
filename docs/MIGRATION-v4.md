@@ -50,7 +50,7 @@ Do these in order, one service at a time. Every step is safe to re-run.
    labels, and uploads `config-manifest.json`.
 9. **Grant project-level Cloud Run read access.** The keep/undo scan in `sync-bundle-key` and the
    rotators lists across the project, so the caller's service account needs PROJECT-level
-   `run.services.list`, `run.jobs.list`, `run.jobs.get`, `run.revisions.list` and
+   `run.services.list`, `run.services.get`, `run.jobs.list`, `run.jobs.get`, `run.revisions.list` and
    `run.revisions.get` (for example project-level `roles/run.viewer` in addition to the
    service-level `roles/run.developer`). A caller bound only on its own services gets a 403 and the
    keep step fails (nothing is disabled).

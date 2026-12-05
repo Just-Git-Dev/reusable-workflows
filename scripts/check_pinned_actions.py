@@ -17,7 +17,11 @@ SHA = re.compile(r'[0-9a-f]{40}\s*($|#)')
 # This repo's own composite actions may be pinned to an exact release tag (owner ruling,
 # 2026-10-21): a wrapper workflow cannot SHA-pin an action that first exists in its own release
 # commit, and stamp_version.py sweeps this exact form at release. Nothing looser is exempt.
-OWN_ACTION = re.compile(r'Just-Git-Dev/reusable-workflows/actions/[A-Za-z0-9][A-Za-z0-9._-]*$')
+# Owner ruling R15, 2026-12-05: the same exact-tag form is accepted for this repo's own reusable
+# workflows (`.github/workflows/<name>.yml`); env-up chains several, and a commit SHA cannot work
+# because the release stamp rewrites the tag in the same commit. A branch or moving tag still fails.
+OWN_ACTION = re.compile(r'Just-Git-Dev/reusable-workflows/'
+                        r'(actions/[A-Za-z0-9][A-Za-z0-9._-]*|\.github/workflows/[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml)$')
 OWN_TAG = re.compile(r'v\d+\.\d+\.\d+\s*($|#)')
 
 

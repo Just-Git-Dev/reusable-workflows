@@ -1,0 +1,473 @@
+# env-up
+
+> **Spec — not yet released.** This page is the design of record (2026-12-04) for a workflow that
+> does not exist yet. The builder writes red tests from the "Test cases" section, then
+> `env-up.yml`. Until that file ships, nothing here is implemented.
+
+Bring one environment of a project (for example `stage`) from "the project and its access exist"
+to "every per-environment resource the platform owns exists", in one call, in a fixed order, and
+stop at the first missing prerequisite with the exact fix. A project root repo calls it as
+**`env-up env=<name>`**.
+
+It writes nothing new of its own. It is a **doctor** plus a **chain** of workflows that already
+exist (or ship beside it), each safe to re-run:
+
+| Order | Step | Workflow | What it creates on a new environment |
+|---|---|---|---|
+| 0 | doctor | (this workflow) | nothing: read-only checks |
+| 1 | F9 environments | [`repos-environments.yml`](repos-environments.md) | GitHub Environment `<env>` on each repo whose register entry lists it. F9 takes no environment name: it converges **every** registered Environment of every enforced repo, prod's included (D3) |
+| 2 | F6 service accounts | [`repos-service-accounts.yml`](repos-service-accounts.md) | the `<d>-deployer` accounts |
+| 3 | F5 WIF link | [`repos-wif-link.yml`](repos-wif-link.md) | each repo's link to its own deployer |
+| 4 | F7 deploy scope | [`repos-deploy-scope.yml`](repos-deploy-scope.md) | placeholder Cloud Run services, `run.developer` for the deployer, `allUsers` invoker where the register says `public: true` |
+| 5 | F8 secrets | [`repos-secrets.yml`](repos-secrets.md) | the empty `<d>-env` secrets and their whole IAM policy |
+| 6 | domain mappings | [`cloud-run-domain-mapping.yml`](cloud-run-domain-mapping.md) | Cloud Run domain mappings (never DNS) |
+| 7 | Turnstile | [`ensure-turnstile.yml`](ensure-turnstile.md) | the environment's Turnstile widget and its two halves in Environment `<env>` |
+| 8 | verdict | (this workflow) | nothing: read-only post-check |
+
+**On an environment that is already up, a run writes nothing**: every step finds `in-sync`.
+
+Why this order, step by step: [repos-register.md §6, "Environment bring-up order"](repos-register.md#environment-bring-up-order).
+Where this sits in the whole runbook (project creation, access, DNS, then this, then the hand
+steps and the first deploy): the access-provisioning repo's runbook, `docs/SETUP.md` "Stand up a
+staging project (a copy of prod)", its step 4 (private), and
+[PLATFORM.md §2](PLATFORM.md#a-new-environment).
+
+## Contents
+
+1. [What env-up is not](#what-env-up-is-not)
+2. [Design decisions](#design-decisions)
+3. [Inputs](#inputs)
+4. [Secrets](#secrets)
+5. [Jobs](#jobs)
+6. [The doctor](#the-doctor)
+7. [The verdict](#the-verdict)
+8. [Caller example](#caller-example)
+9. [Test cases](#test-cases)
+10. [Open points for the builder](#open-points-for-the-builder)
+
+## What env-up is not
+
+- **Not a project creator.** The GCP project, its billing link and its budget are an owner hand
+  step before anything here.
+- **Not an access granter.** Service accounts the access side owns (`repo-admin`, `<d>-run`,
+  `github-releaser`, and `domain-mapper` when mappings are used), their roles and the WIF pool come
+  from the access-provisioning repo's Provision run; so will the project's API list and KMS keys,
+  once that repo's "project baseline" engine work ships (designed, not yet released). The doctor
+  checks they exist; it never creates them.
+- **Not a DNS writer.** A DNS zone has one writer (the access-provisioning repo's DNS engine).
+  env-up holds no DNS credential at all.
+- **Not a mode switch.** The register decides `report` or `enforce` per repo
+  ([repos-register.md §4](repos-register.md#4-report-vs-enforce)); env-up has no input that
+  overrides it (decision D2).
+- **Not a pruner.** F8 is always called with `prune: false`. Removing a policy line is a separate,
+  reviewed F8 run.
+- **Not the secret-value path.** Third-party secret values (database URLs, API keys) are pasted
+  into Environment `<env>` by the owner after env-up, then synced by the app's own
+  `sync-bundle-key` caller running as `<d>-deployer`. The Google sign-in client (made by hand in the
+  environment's own project) has **no secret**: its client id is public and goes into Environment
+  `<env>` as a **variable**. An app that uses the server-side code flow instead keeps its client
+  secret in its `<d>-env` bundle, never in a workflow input.
+
+## Design decisions
+
+**D1. Chaining: nested `uses:` of the released reusable workflows, pinned at this release's own
+tag.** Each chain step is a job `uses: Just-Git-Dev/reusable-workflows/.github/workflows/<x>.yml@vX.Y.Z`,
+where `vX.Y.Z` is the version env-up itself is released at.
+
+- *Why not shelling out (running the other workflows' bodies, the `service-alerts` design B).*
+  F5-F9 are whole jobs, each with its own WIF login, its own planner checkout at its stamped
+  version, its own `repo-admin` environment gate and its own "main only" refusal. Copying or
+  extracting their bodies would create a second copy that drifts. `service-alerts` recorded its
+  reason for design B as "B is correct whichever way 0c comes out" (0c being the unrun spike on
+  whether `./` resolves inside a called workflow; DECISIONS, the service-alerts entry). D1 removes
+  that question differently: a remote tag reference does not depend on how `./` resolves (next
+  bullet), so design A is safe here and avoids the second copy.
+- *Why not `uses: ./.github/workflows/<x>.yml`.* Which repository a local `./` reference
+  resolves against inside a workflow called cross-repo is not stated by GitHub. For local
+  **actions** it resolves against the caller's workspace (DECISIONS 2026-09-15, measured). Relying
+  on it for workflows would need a blocking probe first. The remote tag form needs none.
+- *Reuses an existing mechanism.* Published workflows already call this repo's own composite
+  actions remotely at a tag (`sync-bundle-key.yml:217`, `rotate-external-secret.yml:133`).
+  `scripts/stamp_version.py` sweeps `Just-Git-Dev/reusable-workflows/.github/workflows/<f>.yml@vX.Y.Z`
+  pins inside published workflows (`PIN_RE`, `pin_files()`), so a release moves every nested pin
+  with the stamp and `--check` fails on a stale one. No new release machinery.
+- *Cost, accepted.* A branch build of `env-up.yml` calls the nested workflows at the stamped tag,
+  not at the branch. A test of a changed F-workflow through env-up therefore needs a release.
+- *Nesting depth.* Caller → `env-up` → `repos-*` is two levels of reusable nesting, inside
+  GitHub's documented limit (INFERRED from GitHub's documentation, not measured here).
+
+**D2. The register's mode is honoured; env-up never runs "report then enforce" by itself.** The
+plan of record says "F8 report → enforce". No F-workflow has a mode input: the mode is the repo's
+`mode`, else `defaults.mode`, else `report` (`docs/repos-secrets.md` "Modes",
+`docs/repos-register.md` §4), and "a repo moves to `enforce` only by a reviewed register change".
+So "report → enforce" is the **project's one-time adoption step** (a register PR after reading a
+report run), done once per project, before its first `env-up`. A project already in `enforce`
+for prod brings up every new environment in `enforce` directly, which is ruling 24's "stage is born
+in the end state". The doctor refuses a run whose register would make the chain a no-op
+(check A5). This keeps the existing rule; nothing is superseded.
+
+**D3. One register; F5-F8 act on one environment per call, F9 on all.** The register (`repos.yaml`) is project-wide; what
+changes per environment is the GCP project (`project_id`, `project_number`, `pool`) and the
+`repo-admin` identity in it. F5-F8 already take those as inputs, so the same register serves every
+environment. `public: true` is a register key on a `deploys` entry, not an F7 input.
+
+F9 is the exception: it is GitHub-side and takes no environment name (its inputs are `register`,
+`environment` (the caller environment) and `client_id`). It converges **every** environment of
+every enforced repo in the register, so a stage `env-up` also corrects drift on prod's GitHub
+Environments (for example a hand-changed branch policy). That is F9's existing contract and the
+register's meaning (it states the end state of all environments); env-up adds no filter to it.
+Owner ruling R16, 2026-12-05: this is intended. An app's env-up runs F9 over ALL the GitHub
+Environments its register lists, and the register wins: drift in another Environment (for example
+a reviewer added to `prod` by hand) is corrected. So that nothing changes unseen, env-up's
+summary (the verdict job's `$GITHUB_STEP_SUMMARY`) lists every change F9 made outside the target
+environment `env`. F9 hands env-up its writes as the workflow_call output `changes` (see
+[Outputs](#outputs-between-jobs)). The verdict lists, under the heading "Changes outside the
+target environment (F9)", one line per row of `changes` whose `environment` differs from `env`:
+the repo, the Environment and the action (`add-branch-policy`, `remove-branch-policy`,
+`create-environment`). Rows for `env` itself are not listed there. If no row differs, the summary
+says "No changes outside `<env>`." in one line. An empty output (an empty string, or `[]`) counts
+as no changes. A malformed output (not JSON, not an array, or a row without a string `repo`,
+`action` and `environment`) fails the verdict with an error naming the problem, because a summary
+that cannot be trusted must not read as "none". Infra-provisioning knows GCP projects,
+not environments; GitHub Environments are created only in app repos, by F9.
+
+**D4. The doctor gates the whole chain.** It runs every check before step 1, in the order of the
+table below, and stops at the first failure. A missing DNS record therefore blocks F9 too. This
+matches the runbook, where DNS (and every other prerequisite) comes before `env-up`.
+
+**D5. The doctor runs as two jobs, the first in NO environment.** A job that names a missing
+environment makes GitHub create it with no branch rule (`repos-register.md` §9). So the first
+doctor job checks that `repo-admin` exists with exactly the `main` policy **before** any job names
+it. Only the second doctor job (and the chain) runs in `repo-admin`, where the WIF identity and the
+App key live.
+
+**D6. Outstanding access-side grants fail the run at the end, with the fix.** F7 can only report
+the runtime account's `deployed_by: <d>-deployer` line as `needs-jgd`; the access side can grant it
+only after F6 has created `<d>-deployer`. So the **first** `env-up` on a new environment normally
+ends red at the verdict with "re-run the access-provisioning Provision for `<project>`", and the
+second ends green with zero writes. Ending green would report an environment as up while no
+deployer can deploy to it.
+
+**D7. Optional steps are skipped by empty input.** No `domain_mappings` → step 6 and its doctor
+checks are skipped. No `turnstile_widget_name` → step 7 and its doctor checks are skipped. A
+skipped step is listed as `skipped (no input)` in the summary, never as passed. A skipped
+optional job must not skip the jobs after it: see the `if:` conditions under [Jobs](#jobs).
+
+**D8. Domain mappings run as the `domain-mapper` identity, not `repo-admin` (owner ruling
+2026-12-04).** The mapping job authenticates as the project's `domain-mapper` SA (input
+`domain_mapper_service_account`), which holds the access side's existing least-privilege
+`domainMapper` role and is WIF-bound to the same `repo-admin` GitHub Environment. `repoAdmin` is
+not widened. See [cloud-run-domain-mapping.md](cloud-run-domain-mapping.md#identity-and-required-permissions).
+The doctor checks this identity separately (B8, B9).
+
+**D9. The chain writes for real.** env-up has no `dry_run` (above), and two of the workflows it
+calls default differently: `ensure-turnstile` defaults `dry_run: true`, `cloud-run-domain-mapping`
+`false`. So env-up passes `dry_run: false` **explicitly** to both, never relying on a default; a
+Turnstile job left on its default would report `would create` forever while env-up ended green.
+
+## Inputs
+
+| Input | Required | Default | Passed to | Meaning |
+|---|---|---|---|---|
+| `env` | yes | | doctor, Turnstile | environment name, `^[a-z][a-z0-9-]{0,29}$`; `repo-admin` and `release` are refused. Not passed to F9, which has no such input (D3) |
+| `workload_identity_provider` | yes | | doctor, F6, F5, F7, F8, mappings | WIF provider of this environment's project; `repo-admin` and `domain-mapper` are both bound through it (the access-side config has one pool `github-actions` and one provider `github` per project; the live binding of `domain-mapper` is measured on the first run, see open points) |
+| `service_account` | yes | | doctor, F6, F5, F7, F8 | this environment's `repo-admin` SA email |
+| `domain_mapper_service_account` | with `domain_mappings` | `''` | doctor, mappings (as its `service_account`) | this environment's `domain-mapper` SA email (D8); must be set exactly when `domain_mappings` is |
+| `project_id` | yes | | doctor, F6, F5, F7, F8, mappings | this environment's GCP project id |
+| `project_number` | yes | | doctor, F5 | digits only |
+| `pool` | yes | | doctor, F5 | the pool id the repo principalSets live in |
+| `register_path` | no | `repos.yaml` | doctor, F9 (`register`), F6, F5, F7, F8 | the register |
+| `environment` | no | `repo-admin` | all GitHub-gated jobs | the caller environment; must be `repo-admin` |
+| `client_id` | no | `''` | doctor, F9, Turnstile | the automation App's client id (App mode) |
+| `placeholder_image` | no | F7's default | F7 | image a new service is first created with |
+| `replication` | no | `automatic` | F8 | replication of a newly created `<d>-env` |
+| `domain_mappings` | no | `''` | doctor, mappings | one mapping per line: `<domain> <service> <region>`; blank lines and `#` lines skipped |
+| `dns_resolver` | no | `1.1.1.1` | doctor, mappings | resolver the CNAME check asks |
+| `turnstile_widget_name` | no | `''` | doctor, Turnstile | empty = skip the Turnstile step |
+| `turnstile_domains` | no | `''` | Turnstile | space-separated hostnames of the widget |
+| `turnstile_secret_repo` | no | `''` | doctor, Turnstile | repo (in this org) whose Environment `<env>` gets the widget secret |
+| `turnstile_secret_name` | no | `TURNSTILE_SECRET` | doctor, Turnstile | its secret name |
+| `turnstile_sitekey_repo` | no | `''` | doctor, Turnstile | repo whose Environment `<env>` gets the site key |
+| `turnstile_sitekey_variable` | no | `''` | doctor, Turnstile | its variable name |
+| `cloudflare_account_id` | no | `''` | doctor, Turnstile | Cloudflare account of the widget (not secret) |
+
+There is deliberately no `prune`, no `mode` and no `dry_run` input (D2; a report run is the
+register's `report` mode). The mapping and Turnstile jobs get `dry_run: false` (D9).
+
+## Secrets
+
+Passed **by name** (never `secrets: inherit`, which is same-org only):
+
+| Secret | Required | Passed to | Meaning |
+|---|---|---|---|
+| `app_key` | with `client_id` | F9, Turnstile | the automation App's private key (`RELEASE_APP_KEY` in `repo-admin`) |
+| `github-token` | instead of the App | F9, Turnstile | a token instead of the App; exactly one credential mode, as F9 |
+| `cf_turnstile_token` | when Turnstile runs | Turnstile | the Turnstile-only Cloudflare token the access side mints into the root repo |
+
+No DNS token and no GCP key exist anywhere in this workflow.
+
+`app_key` is read by the **caller** as `secrets.RELEASE_APP_KEY` in a `uses:` job, which has no
+environment; `RELEASE_APP_KEY` is documented as an Environment secret of `repo-admin`
+([repos-register.md §9](repos-register.md#9-the-repo-admin-environment)), and this repo has
+recorded that an environment secret a caller does not pass "resolves to an empty string" in the
+called workflow (DECISIONS, the 2026-10-13 cross-org release-flow RCA). F9's existing callers use
+this same pattern. Which copy of the key such a caller actually reads is **not verified** (see open
+points); B1 therefore tests only that `app_key` arrived non-empty and its fix text names both
+places the caller can be reading it from.
+
+## Jobs
+
+Each arrow is a `needs:`; a failed job stops every later one.
+
+```
+doctor-github (no environment)
+  -> doctor-gcp (environment: repo-admin)
+    -> f9-environments -> f6-service-accounts -> f5-wif-link -> f7-deploy-scope
+      -> f8-secrets -> domain-mappings (if domain_mappings) -> turnstile (if turnstile_widget_name)
+        -> verdict (environment: repo-admin; runs if every earlier job succeeded or was skipped)
+```
+
+`verdict` also lists `f9-environments` in its `needs:` (beside `turnstile`), only so that it can
+read F9's `changes` output; this adds no ordering, since F9 is already an ancestor.
+
+## Outputs between jobs
+
+env-up itself exposes no workflow_call output. One value passes between its jobs (R16, D3):
+
+| Output | From | To | Shape | Meaning |
+|---|---|---|---|---|
+| `changes` | `f9-environments` (the F9 callee, [repos-environments.md](repos-environments.md#outputs)) | `verdict`, as the step variable `F9_CHANGES` | JSON array of `{repo, action, environment}`, one per write F9 made; `[]` when it made none | the verdict lists the rows whose `environment` is not the target `env` (D3) |
+
+**The exact `if:` of the jobs after the first optional one.** GitHub skips a job whose `needs`
+includes a skipped job unless its `if:` uses a status function (GitHub's documented `needs`
+behaviour, from memory, not re-fetched). As drawn, an empty `domain_mappings` would therefore skip
+`turnstile` and `verdict` silently. So:
+
+| Job | `if:` |
+|---|---|
+| `domain-mappings` | `${{ !failure() && !cancelled() && inputs.domain_mappings != '' }}` |
+| `turnstile` | `${{ !failure() && !cancelled() && inputs.turnstile_widget_name != '' }}` |
+| `verdict` | `${{ !failure() && !cancelled() }}` |
+
+`failure()` at job level is true when any ancestor job failed, so a failed F-job still stops
+everything after it.
+
+**Environments.** `doctor-github` names no environment (D5). `doctor-gcp` and `verdict` declare
+`environment: ${{ inputs.environment }}`. The chain jobs are `uses:` jobs, and a job that calls a
+reusable workflow cannot set `environment:` (DECISIONS 2026-10-22, "bootstrap-cf-service
+environment input"); each called workflow sets it on its own job from its `environment` input, so
+every `uses:` job passes `with: environment: ${{ inputs.environment }}`.
+
+The steps are strictly serial, although only F6 → {F5, F7, F8} is a hard dependency
+(repos-register.md §6). Serial keeps one readable log and one failure point.
+
+- Caller permissions: the calling job grants `contents: read`, `actions: read` and
+  `id-token: write`; a nested job can narrow these, never widen them.
+- `concurrency: env-up-<env>`, `cancel-in-progress: false`. The group name must not equal any
+  nested workflow's group, or the nested job waits on its own caller.
+- If `repo-admin` carries required reviewers, GitHub asks for approval per job that names it
+  (INFERRED from GitHub's environment model; reviewers can approve several pending jobs at once).
+- Every `run:` body takes its values through `env:`, never `${{ }}` inside the script, so
+  `tests/` can extract and run it.
+
+## The doctor
+
+Checks run in this order; the **first** failure prints one `::error::` line naming the check, what
+was found, and the fix (which workflow or hand step, in which repo), then exits `1`. A check that
+cannot tell "missing" from "I may not look" (a permission error) never reports "missing": it fails
+as `CANNOT-VERIFY` with the error text, except where the table says it warns.
+
+Notation: `P` = `project_id`, `SA` = `service_account`, `R` = region of a `deploys` entry,
+`d` = a `cloud_run` name from the register, `<root>` = the calling repo.
+
+### Job `doctor-github` (no environment; `GITHUB_TOKEN`, `actions: read`)
+
+| # | Check | Detected by (read-only) | Fix printed |
+|---|---|---|---|
+| A1 | run is on `main` | `[ "$GITHUB_REF" = refs/heads/main ]` | "dispatch env-up from `main`: the `repo-admin` identity admits only `main`" |
+| A2 | inputs well-formed | `env` regex and not `repo-admin`/`release`; `project_number` all digits; `pool` `^[a-z0-9-]{4,32}$`; each `domain_mappings` line has exactly 3 fields; `domain_mapper_service_account` set exactly when `domain_mappings` is; Turnstile inputs all set or `turnstile_widget_name` empty; exactly one GitHub credential mode is configured (`client_id` set ⇔ `github-token` not used; checked again with the secret in B1) | "fix input `<name>` in the caller: <rule>" |
+| A3 | Environment `repo-admin` exists on `<root>` with exactly one deployment policy, `main` (branch) | `gh api repos/$GITHUB_REPOSITORY/environments/repo-admin` (HTTP 404 = missing) then `gh api repos/$GITHUB_REPOSITORY/environments/repo-admin/deployment-branch-policies --jq '[.branch_policies[] \| "\(.name):\(.type)"]'` must equal `["main:branch"]` | the two `gh api` commands of [repos-register.md §9](repos-register.md#9-the-repo-admin-environment), "owner, once per project repo; then add `RELEASE_APP_KEY` to it" |
+| A4 | the register exists and is valid | file at `register_path` exists; `python3 .repos-src/scripts/repos_plan.py --feature register --register <path>` (F1's checker, at this workflow's stamped version) exits 0 | "fix `repos.yaml` in `<root>` (F1 output follows)" |
+| A5 | the register makes the chain write | some repo lists `env` under `environments`; **every repo that lists `env` under `environments`** resolves to `mode: enforce` (F9's unit is the repo, so a repo left in `report` would get no Environment `<env>`, and the run would fail only later, at Turnstile); every repo with a `deploys` entry resolves to `mode: enforce`; `defaults.mode` (F6's unit) or every SA entry's `mode` resolves to `enforce`; when `turnstile_widget_name` is set, both `turnstile_secret_repo` and `turnstile_sitekey_repo` list `env` under `environments`. Read with `python3 -c` over the parsed register | "add `<env>` to `environments` of <repo>" / "<repo> is in `report`: read a report run of F5-F9, then switch it to `enforce` by a register PR (repos-register.md §4)" |
+
+### Job `doctor-gcp` (environment `repo-admin`; WIF as `SA`)
+
+| # | Check | Detected by (read-only) | Fix printed |
+|---|---|---|---|
+| B1 | the GitHub credential is present | `client_id` non-empty AND `app_key` non-empty, or `github-token` non-empty, never both (values tested for emptiness only, never printed) | "the `app_key` the caller passed is empty: the caller reads `secrets.RELEASE_APP_KEY` in a job with no environment, so the key must be visible there (repos-register.md §9 documents it as an Environment secret of `repo-admin` on `<root>`; see the env-up open point on which copy a caller reads)" |
+| B2 | WIF login as `SA` works | the auth step runs with `continue-on-error: true`; its `outcome` is `success`, then `gcloud auth print-access-token` is non-empty | "access-provisioning repo: `repo-admin` for `<P>` (SA + its `repo-admin` environment subject) is not applied: run its Provision for `<P>` (runbook step 2)" |
+| B3 | the project's APIs are on | B3 is skipped (and listed as skipped) when the register has no `cloud_run` entry; otherwise it runs all three probes, then reports every disabled API. B3's **own** three probe calls, made before B4 on the register's first `cloud_run` name `d` and its `deploys` region `R`: `gcloud iam service-accounts describe d-run@P...` (iam), `gcloud run services describe d --region R --project P` (run), `gcloud secrets describe d-env --project P` (secretmanager). Any stderr containing `SERVICE_DISABLED` or `has not been used in project` fails B3; any other answer (found, `NOT_FOUND`, `PERMISSION_DENIED`) means the API is on and is not judged here (B5/B6 repeat the calls they need). | "access-provisioning repo: add `<api>` to `<P>`'s project baseline (`baseline.apis`) and run its Provision" (the baseline subsystem is designed, not yet released, in that repo; until it ships, that repo's runbook says how the API is turned on) |
+| B4 | `SA` holds every permission the chain uses | `curl -X POST -H "Authorization: Bearer $(gcloud auth print-access-token)" https://cloudresourcemanager.googleapis.com/v1/projects/$P:testIamPermissions -d '{"permissions":[...]}'`; the answer must contain every permission asked. Asked: `iam.serviceAccounts.{create,get,update,getIamPolicy,setIamPolicy}`, `run.services.{create,get,getIamPolicy,setIamPolicy}`, `run.operations.get`, `secretmanager.secrets.{create,get,getIamPolicy,setIamPolicy}`; plus `artifactregistry.repositories.{getIamPolicy,setIamPolicy}` when an entry has `image_repository`. No domain-mapping permission: those belong to `domain-mapper` (D8, B8) | "access-provisioning repo: the `repoAdmin` role lacks <missing list>: change its role file (`bootstrap/roles/org/repoAdmin.yaml`, plus the matching `exemptPermissions_repoAdmin` list in `bootstrap/roles/roles.yaml` and that repo's role-definition test), then the org owner applies it with `bootstrap/manage-roles.sh`" |
+| B5 | every runtime account exists | per `d`: `gcloud iam service-accounts describe d-run@P.iam.gserviceaccount.com --project P` (`NOT_FOUND` = missing) | "access-provisioning repo: declare `<d>-run` in `<P>`'s config (copy of prod) and run its Provision" |
+| B6 | a service still to be created can be created | per `d` where `gcloud run services describe d --region R --project P` is `NOT_FOUND`: `gcloud iam service-accounts get-iam-policy d-run@P.iam.gserviceaccount.com --format=json` holds `roles/iam.serviceAccountUser` for `serviceAccount:SA` (the same rule F7 applies, `scripts/repos_deploy_plan.py:101-105`) | "access-provisioning repo: add `act_as: repo-admin` on `<d>-run` in `<P>`'s config and run its Provision (F7 creates a service only once it is live)" |
+| B7 | the WIF pool exists | `gcloud iam workload-identity-pools describe <pool> --project P --location global`; `NOT_FOUND` fails; `PERMISSION_DENIED` is a **warning** `CANNOT-VERIFY pool` and the run continues (F5 does not need to read the pool) | "access-provisioning repo: `wif` for `<P>` is not applied: run its Provision" |
+| B8 | `DM` (= `domain_mapper_service_account`) can log in and holds the mapping permissions (if `domain_mappings`) | a second WIF auth step in the same job, as `DM` through `workload_identity_provider`, `continue-on-error: true`, its `outcome` `success`; then `testIamPermissions` on `P` (as in B4) with `DM`'s token asking `run.domainmappings.{create,get}`, `run.authorizeddomains.list`, `run.services.get` | "access-provisioning repo: declare the `domain-mapper` SA in `<P>`'s config holding the `domainMapper` role, WIF-bound to `<root>`'s `repo-admin` Environment, and run its Provision (the role itself is changed only in `bootstrap/roles/org/domainMapper.yaml` and applied by the org owner with `bootstrap/manage-roles.sh`)" |
+| B9 | `DM` is a verified owner of each mapped domain (if `domain_mappings`) | `GET https://run.googleapis.com/v1/projects/P/locations/R/authorizeddomains` with `DM`'s access token; each `<domain>` equals or ends in `.<id>` of a listed domain (the check `bootstrap-cf-service.yml:311-340` already runs) | "access-provisioning repo: add `DM` as an owner of `<base domain>` in its Search Console config; merging applies it" |
+| B10 | each mapped domain's CNAME points at Google (if `domain_mappings`) | `dig +short -t CNAME <domain> @<dns_resolver>`, lower-cased, trailing dot removed, must equal `ghs.googlehosted.com`. An empty answer with A records present (`dig +short -t A`) gets the extra hint "the record is probably proxied" | "access-provisioning repo: add `<domain> CNAME ghs.googlehosted.com`, DNS-only (`proxied: false`), to its DNS zone file; merging applies it" |
+| B11 | the Turnstile sources exist (if `turnstile_widget_name`) | `cf_turnstile_token` non-empty; `cloudflare_account_id` non-empty | "access-provisioning repo: add a Turnstile token profile for `<root>` and run its Cloudflare token mint" |
+
+What the doctor deliberately does **not** check, and why:
+
+- the sign-in client id (a variable; the client has no secret) and third-party secret values: they
+  are entered **after** env-up, into the Environment env-up creates;
+- `<d>-deployer` and the `deployed_by` lines: F6 creates the first, and the access side can grant
+  the second only after that (D6). The verdict checks them;
+- the Environment `<env>` itself: F9 creates it.
+
+## The verdict
+
+A read-only job after the last chain step, in `repo-admin`, as `SA`. It re-reads live state and
+fails on the first gap, with its fix:
+
+| # | Check | Detected by | Fix printed |
+|---|---|---|---|
+| V1 | every `<d>-deployer` exists | `gcloud iam service-accounts describe d-deployer@P...` | "F6 did not create it: read the f6 job log" |
+| V2 | every `deployed_by` line is live | `gcloud iam service-accounts get-iam-policy d-run@P... --format=json` holds `roles/iam.serviceAccountUser` for `serviceAccount:d-deployer@P...` | "access-provisioning repo: re-run its Provision for `<P>` now that F6 created `<d>-deployer`, then re-run env-up" |
+| V3 | every registered service exists | `gcloud run services describe d --region R --project P` | "F7 has not created `<d>` yet: re-run env-up after the fix above" |
+| V4 | every `<d>-env` with `env_secret: true` exists | `gcloud secrets describe d-env --project P` | "F8 did not create it: read the f8 job log" |
+
+The summary ends with what the runbook does next: the owner's hand steps (the sign-in client, whose
+id goes into Environment `<env>` as a variable; third-party secret values into Environment
+`<env>`), then the app's sync, provision and deploy.
+
+## Caller example
+
+In the project root repo. Values differ per environment; one job per environment keeps them
+literal.
+
+```yaml
+name: env-up
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        type: choice
+        options: [stage]
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+jobs:
+  stage:
+    if: inputs.env == 'stage'
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/env-up.yml@vX.Y.Z
+    with:
+      env: stage
+      workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/github/providers/github
+      service_account: repo-admin@example-app-staging.iam.gserviceaccount.com
+      project_id: example-app-staging
+      project_number: "123456789012"
+      pool: github
+      client_id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      domain_mapper_service_account: domain-mapper@example-app-staging.iam.gserviceaccount.com
+      domain_mappings: |
+        auth.stage.example.dev  issuer  europe-west1
+        api.stage.example.dev   api     europe-west1
+      turnstile_widget_name: example-login-stage
+      turnstile_domains: stage.example.dev
+      turnstile_secret_repo: api
+      turnstile_sitekey_repo: ui
+      turnstile_sitekey_variable: STAGE_TURNSTILE_SITE_KEY
+      cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+    secrets:
+      app_key: ${{ secrets.RELEASE_APP_KEY }}
+      cf_turnstile_token: ${{ secrets.CF_TURNSTILE_TOKEN }}
+```
+
+## Test cases
+
+Step-body tests in the `tests/run_*.py` style: extract the named step's `run:` body from
+`env-up.yml` with `tests/action_steps.py`, run it under `bash -eo pipefail` with stub `gcloud`,
+`gh`, `curl` and `dig` on `PATH`. Each stub logs every call (argv) to a file and answers from a
+per-test table. Add the runner to `make step-bodies`. Each case is first seen failing.
+
+**Doctor (`doctor-github`, `doctor-gcp`):**
+
+1. All prerequisites present → exit 0, prints `doctor: N checks passed` with N equal to the number
+   of checks that ran (a skipped optional check is counted as skipped, not passed); the call log
+   holds no write verb (`create`, `add-iam-policy-binding`, `set`, `-X PUT`, `-X POST` other than
+   `testIamPermissions`).
+2. For each row A1-A5 and B1-B11: only that prerequisite missing → exit 1, exactly one `::error::`
+   line, which names that check's id and its fix text; no check after it was called (the stub log
+   ends at that check).
+3. Two prerequisites missing (B5 and B10) → the error names B5 only (first in order).
+4. A3: `repo-admin` exists with policies `main:branch` and `release/*:branch` → fails A3 (exactly
+   one policy required).
+5. A5: the repo with `deploys` is `mode: report` (inherited from `defaults`) → fails A5 naming the
+   repo and the register-PR fix. A repo with no `deploys` that lists `env` and is in `report` →
+   fails A5. Turnstile set and `turnstile_sitekey_repo` does not list `env` → fails A5.
+6. B3: the stub answers `SERVICE_DISABLED` for `run.googleapis.com` → the fix names
+   `baseline.apis`, not a permission; the stub log holds B3's three probes and no
+   `testIamPermissions` call (B3 runs before B4).
+7. B5: the stub answers `PERMISSION_DENIED` (not `NOT_FOUND`) → `CANNOT-VERIFY`, never "does not
+   exist".
+8. B6: service missing and the `<d>-run` policy lacks `SA` → fails B6; service present and the
+   policy lacks `SA` → passes (only a new service needs the line).
+9. B7: `PERMISSION_DENIED` → a warning and exit 0; `NOT_FOUND` → exit 1.
+10. B10: CNAME `GHS.GoogleHosted.com.` → passes (case and dot normalised); no CNAME but A records →
+    fails with the "proxied" hint; CNAME to another host → fails naming that host.
+11. Optional steps: empty `domain_mappings` → B8, B9, B10 skipped and listed as skipped; empty
+    `turnstile_widget_name` → B11 skipped. Half the Turnstile inputs set → fails A2;
+    `domain_mappings` set without `domain_mapper_service_account` (or the reverse) → fails A2.
+11a. B4/B8 split: B4's `testIamPermissions` body asks no `run.domainmappings.*` permission; B8's
+    asks exactly `run.domainmappings.create`, `run.domainmappings.get`,
+    `run.authorizeddomains.list`, `run.services.get`, with `DM`'s token, not `SA`'s. B9's
+    authorized-domains `GET` carries `DM`'s token.
+12. No secret value reaches the log: with `app_key` and `cf_turnstile_token` set to a marker string,
+    the marker never appears in stdout, stderr or the stub log.
+
+**Verdict:**
+
+13. Every deployer, `deployed_by` line, service and secret present → exit 0, no write in the log.
+14. `deployed_by` missing on one `<d>-run` → exit 1 with the "re-run its Provision for `<P>`" fix.
+
+**Structure (parse `env-up.yml` with PyYAML, no execution):**
+
+15. Job order by `needs:` (`verdict` additionally needs `f9-environments`, 18b) is exactly doctor-github → doctor-gcp → f9 → f6 → f5 → f7 → f8 →
+    domain-mappings → turnstile → verdict.
+16. Every nested `uses:` is `Just-Git-Dev/reusable-workflows/.github/workflows/<x>.yml@vX.Y.Z` with
+    `vX.Y.Z` equal to the file's `WORKFLOW_VERSION` stamp; `scripts/stamp_version.py --check`
+    covers the file.
+17. No job uses `secrets: inherit`; F8's call passes `prune: false` or omits it; no input named
+    `mode`, `prune` or `dry_run` exists; the `domain-mappings` and `turnstile` jobs pass
+    `dry_run: false` literally (D9); the `domain-mappings` job passes
+    `service_account: ${{ inputs.domain_mapper_service_account }}`, never `inputs.service_account`.
+18. `doctor-github` has no `environment:`; `doctor-gcp` and `verdict` have
+    `environment: ${{ inputs.environment }}`; every `uses:` job has **no** `environment:` key and
+    passes `with: environment: ${{ inputs.environment }}`.
+18a. The `if:` of `domain-mappings`, `turnstile` and `verdict` equal the table under
+    [Jobs](#jobs) (each begins `!failure() && !cancelled()`), so an empty `domain_mappings` with a
+    widget set still runs `turnstile` and `verdict`. (That run itself is proven live, not in a
+    step test: GitHub's skip propagation cannot be stubbed.)
+18b. `verdict` lists `f9-environments` in `needs:` and passes
+    `${{ needs.f9-environments.outputs.changes }}` to its verdict step as `F9_CHANGES` (through
+    `env:`). The verdict script (D3): no changes (`[]` or empty) prints the one-line "No changes
+    outside `<env>`."; changes only in `env` print the same one line and list no row; mixed
+    changes list exactly the rows of other environments under the heading; malformed output
+    fails the verdict.
+19. No string `cloudflare.com` and no secret whose name contains `DNS` appear in the file.
+
+**Idempotence (DoD item "env-up re-run on a finished stage: zero writes"):** proven live, not in
+a step test: the second run on a finished environment shows `in-sync` only in every F-job summary,
+`no-op` in the mapping job and `unchanged` in the Turnstile job. Record the run id.
+
+## Open points for the builder
+
+Verify these before relying on them; each is INFERRED, not measured:
+
+- `dig` is on the `ubuntu-latest` image (else install `dnsutils` in the step).
+- `GITHUB_TOKEN` with `actions: read` can read `GET /repos/{o}/{r}/environments/{name}` and its
+  deployment-branch-policies on a private repo. No measured analogue exists in this repo (F9's
+  read token is an App installation token, and F9's job grants `GITHUB_TOKEN` only
+  `contents: read`); measure it on the first run.
+- Which copy of `RELEASE_APP_KEY` a caller's `uses:` job (no environment) actually reads: the
+  `repo-admin` Environment secret §9 documents, or a repository/organization-level copy. Confirm
+  from a live run of an existing F9 caller (the app session's check, not this repo's) before
+  B1's fix text is finalised.
+- `repo-admin` and `domain-mapper` authenticate through the same `workload_identity_provider`: the
+  access side creates one pool and provider per project and both SAs admit the same `repo-admin`
+  Environment subject (from the owner ruling's wording; not measured). If a project uses a
+  separate provider, env-up needs a `domain_mapper_workload_identity_provider` input.
+- An API-disabled project answers `SERVICE_DISABLED` before the permission check on
+  `describe`, so B3 can classify it.
+- `testIamPermissions` on the project answers for a caller with no `resourcemanager.projects.get`.

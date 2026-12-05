@@ -1,0 +1,414 @@
+name: env-up (reusable)
+
+# env-up (docs/env-up.md): bring ONE environment of a project up in a fixed order and stop at the
+# first missing prerequisite with the exact fix. A doctor (read-only), then F9 -> F6 -> F5 -> F7 -> F8,
+# then the optional domain mappings and Turnstile, then a read-only verdict.
+#
+# It writes nothing of its own. Every chain step is a job that calls an existing reusable workflow
+# at THIS workflow's own release tag (the nested pins below move with scripts/stamp_version.py).
+# A `uses:` job cannot set `environment:`: each called workflow sets it from its `environment`
+# input. The check logic lives in actions/env-up/*.sh, fetched with the planner at WORKFLOW_VERSION.
+#
+# Caller example and the full contract: docs/env-up.md.
+
+on:
+  workflow_call:
+    inputs:
+      env:
+        description: 'Environment name, ^[a-z][a-z0-9-]{0,29}$; repo-admin and release are refused'
+        type: string
+        required: true
+      workload_identity_provider:
+        description: 'WIF provider of this environment project; repo-admin and domain-mapper are both bound through it'
+        type: string
+        required: true
+      service_account:
+        description: "This environment's repo-admin service account email"
+        type: string
+        required: true
+      domain_mapper_service_account:
+        description: "This environment's domain-mapper SA email; set exactly when domain_mappings is"
+        type: string
+        required: false
+        default: ''
+      project_id:
+        description: "This environment's GCP project id"
+        type: string
+        required: true
+      project_number:
+        description: 'GCP project number (digits only)'
+        type: string
+        required: true
+      pool:
+        description: 'Id of the pool the repo principalSets live in'
+        type: string
+        required: true
+      register_path:
+        description: 'Path of the register in the caller repo'
+        type: string
+        required: false
+        default: repos.yaml
+      environment:
+        description: 'The caller environment; must be repo-admin'
+        type: string
+        required: false
+        default: repo-admin
+      client_id:
+        description: 'The automation App client id (App mode)'
+        type: string
+        required: false
+        default: ''
+      placeholder_image:
+        description: 'Image a new Cloud Run service is first created with (F7)'
+        type: string
+        required: false
+        default: 'us-docker.pkg.dev/cloudrun/container/hello'
+      replication:
+        description: "Replication of a newly created <d>-env secret (F8): 'automatic' or one region"
+        type: string
+        required: false
+        default: automatic
+      domain_mappings:
+        description: 'One mapping per line: <domain> <service> <region>; empty skips the mapping step'
+        type: string
+        required: false
+        default: ''
+      dns_resolver:
+        description: 'Resolver the CNAME check asks'
+        type: string
+        required: false
+        default: 1.1.1.1
+      turnstile_widget_name:
+        description: 'Turnstile widget name; empty skips the Turnstile step'
+        type: string
+        required: false
+        default: ''
+      turnstile_domains:
+        description: 'Space-separated hostnames of the widget'
+        type: string
+        required: false
+        default: ''
+      turnstile_secret_repo:
+        description: 'Repo (in this org) whose Environment <env> gets the widget secret'
+        type: string
+        required: false
+        default: ''
+      turnstile_secret_name:
+        description: 'Its secret name'
+        type: string
+        required: false
+        default: TURNSTILE_SECRET
+      turnstile_sitekey_repo:
+        description: 'Repo whose Environment <env> gets the site key'
+        type: string
+        required: false
+        default: ''
+      turnstile_sitekey_variable:
+        description: 'Its variable name'
+        type: string
+        required: false
+        default: ''
+      cloudflare_account_id:
+        description: 'Cloudflare account of the widget (not secret)'
+        type: string
+        required: false
+        default: ''
+    secrets:
+      app_key:
+        description: 'The automation App private key; required with client_id. Passed by name'
+        required: false
+      github-token:
+        description: 'A token instead of the App (exactly one credential mode)'
+        required: false
+      cf_turnstile_token:
+        description: 'The Turnstile-only Cloudflare token; required when Turnstile runs'
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+# The group must not equal any nested workflow's group, or the nested job waits on its own caller.
+concurrency:
+  group: env-up-${{ inputs.env }}
+  cancel-in-progress: false
+
+env:
+  # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
+  # the tag. A called workflow cannot discover its own ref at runtime.
+  WORKFLOW_VERSION: v6.6.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  doctor-github:
+    name: doctor (github)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # No environment: a job that names a missing one makes GitHub create it with no branch rule (D5).
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout the caller (the register)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout the doctor at this workflow's version
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Just-Git-Dev/reusable-workflows
+          ref: ${{ env.WORKFLOW_VERSION }}
+          path: .repos-src
+          persist-credentials: false
+
+      - name: Install the pinned planner dependencies
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --disable-pip-version-check -r .repos-src/requirements-ci.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Doctor, GitHub side (A1-A5)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENV_NAME: ${{ inputs.env }}
+          CALLER_ENV: ${{ inputs.environment }}
+          PROJECT_NUMBER: ${{ inputs.project_number }}
+          POOL: ${{ inputs.pool }}
+          DOMAIN_MAPPINGS: ${{ inputs.domain_mappings }}
+          DM_SA: ${{ inputs.domain_mapper_service_account }}
+          CLIENT_ID: ${{ inputs.client_id }}
+          CRED_GITHUB_TOKEN: ${{ secrets.github-token }}
+          TS_NAME: ${{ inputs.turnstile_widget_name }}
+          TS_DOMAINS: ${{ inputs.turnstile_domains }}
+          TS_SECRET_REPO: ${{ inputs.turnstile_secret_repo }}
+          TS_SITEKEY_REPO: ${{ inputs.turnstile_sitekey_repo }}
+          TS_SITEKEY_VAR: ${{ inputs.turnstile_sitekey_variable }}
+          TS_ACCOUNT: ${{ inputs.cloudflare_account_id }}
+          REGISTER: ${{ inputs.register_path }}
+          REPOS_SRC: .repos-src
+        run: .repos-src/actions/env-up/doctor-github.sh
+
+  doctor-gcp:
+    name: doctor (gcp)
+    needs: doctor-github
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout the caller (the register)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout the doctor at this workflow's version
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Just-Git-Dev/reusable-workflows
+          ref: ${{ env.WORKFLOW_VERSION }}
+          path: .repos-src
+          persist-credentials: false
+
+      - name: Install the pinned planner dependencies
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --disable-pip-version-check -r .repos-src/requirements-ci.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      # domain-mapper first, repo-admin second: the last login decides which identity gcloud uses,
+      # and every check but B8/B9 runs as repo-admin.
+      - name: Authenticate as domain-mapper (B8)
+        id: dm
+        if: ${{ inputs.domain_mappings != '' }}
+        continue-on-error: true
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ inputs.workload_identity_provider }}
+          service_account: ${{ inputs.domain_mapper_service_account }}
+          token_format: access_token
+
+      - name: Authenticate as repo-admin (B2)
+        id: sa
+        continue-on-error: true
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ inputs.workload_identity_provider }}
+          service_account: ${{ inputs.service_account }}
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Doctor, GCP side (B1-B11)
+        env:
+          PROJECT_ID: ${{ inputs.project_id }}
+          SA: ${{ inputs.service_account }}
+          DM_SA: ${{ inputs.domain_mapper_service_account }}
+          ENV_NAME: ${{ inputs.env }}
+          REGISTER: ${{ inputs.register_path }}
+          WIF_OUTCOME: ${{ steps.sa.outcome }}
+          DM_WIF_OUTCOME: ${{ steps.dm.outcome }}
+          DM_TOKEN: ${{ steps.dm.outputs.access_token }}
+          POOL: ${{ inputs.pool }}
+          PROJECT_NUMBER: ${{ inputs.project_number }}
+          DOMAIN_MAPPINGS: ${{ inputs.domain_mappings }}
+          DNS_RESOLVER: ${{ inputs.dns_resolver }}
+          CLIENT_ID: ${{ inputs.client_id }}
+          APP_KEY: ${{ secrets.app_key }}
+          CRED_GITHUB_TOKEN: ${{ secrets.github-token }}
+          TS_NAME: ${{ inputs.turnstile_widget_name }}
+          CF_TURNSTILE_TOKEN: ${{ secrets.cf_turnstile_token }}
+          TS_ACCOUNT: ${{ inputs.cloudflare_account_id }}
+        run: .repos-src/actions/env-up/doctor-gcp.sh
+
+  f9-environments:
+    name: F9 environments
+    needs: doctor-gcp
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@v6.6.0
+    with:
+      register: ${{ inputs.register_path }}
+      environment: ${{ inputs.environment }}
+      client_id: ${{ inputs.client_id }}
+    secrets:
+      app_key: ${{ secrets.app_key }}
+      github-token: ${{ secrets.github-token }}
+
+  f6-service-accounts:
+    name: F6 service accounts
+    needs: f9-environments
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-service-accounts.yml@v6.6.0
+    with:
+      workload_identity_provider: ${{ inputs.workload_identity_provider }}
+      service_account: ${{ inputs.service_account }}
+      project_id: ${{ inputs.project_id }}
+      register_path: ${{ inputs.register_path }}
+      environment: ${{ inputs.environment }}
+
+  f5-wif-link:
+    name: F5 WIF link
+    needs: f6-service-accounts
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-wif-link.yml@v6.6.0
+    with:
+      workload_identity_provider: ${{ inputs.workload_identity_provider }}
+      service_account: ${{ inputs.service_account }}
+      project_id: ${{ inputs.project_id }}
+      project_number: ${{ inputs.project_number }}
+      pool: ${{ inputs.pool }}
+      register_path: ${{ inputs.register_path }}
+      environment: ${{ inputs.environment }}
+
+  f7-deploy-scope:
+    name: F7 deploy scope
+    needs: f5-wif-link
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-deploy-scope.yml@v6.6.0
+    with:
+      workload_identity_provider: ${{ inputs.workload_identity_provider }}
+      service_account: ${{ inputs.service_account }}
+      project_id: ${{ inputs.project_id }}
+      register_path: ${{ inputs.register_path }}
+      placeholder_image: ${{ inputs.placeholder_image }}
+      environment: ${{ inputs.environment }}
+
+  f8-secrets:
+    name: F8 secrets
+    needs: f7-deploy-scope
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-secrets.yml@v6.6.0
+    with:
+      workload_identity_provider: ${{ inputs.workload_identity_provider }}
+      service_account: ${{ inputs.service_account }}
+      project_id: ${{ inputs.project_id }}
+      register_path: ${{ inputs.register_path }}
+      prune: false
+      replication: ${{ inputs.replication }}
+      environment: ${{ inputs.environment }}
+
+  # A skipped optional job must not skip the jobs after it: the status functions below.
+  domain-mappings:
+    name: domain mappings
+    needs: f8-secrets
+    if: ${{ !failure() && !cancelled() && inputs.domain_mappings != '' }}
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/cloud-run-domain-mapping.yml@v6.6.0
+    with:
+      workload_identity_provider: ${{ inputs.workload_identity_provider }}
+      service_account: ${{ inputs.domain_mapper_service_account }}
+      project_id: ${{ inputs.project_id }}
+      mappings: ${{ inputs.domain_mappings }}
+      dns_resolver: ${{ inputs.dns_resolver }}
+      dry_run: false
+      environment: ${{ inputs.environment }}
+
+  turnstile:
+    name: Turnstile
+    needs: domain-mappings
+    if: ${{ !failure() && !cancelled() && inputs.turnstile_widget_name != '' }}
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-turnstile.yml@v6.6.0
+    with:
+      env: ${{ inputs.env }}
+      widget_name: ${{ inputs.turnstile_widget_name }}
+      domains: ${{ inputs.turnstile_domains }}
+      secret_repo: ${{ inputs.turnstile_secret_repo }}
+      secret_name: ${{ inputs.turnstile_secret_name }}
+      sitekey_repo: ${{ inputs.turnstile_sitekey_repo }}
+      sitekey_variable: ${{ inputs.turnstile_sitekey_variable }}
+      cloudflare_account_id: ${{ inputs.cloudflare_account_id }}
+      dry_run: false
+      client_id: ${{ inputs.client_id }}
+      environment: ${{ inputs.environment }}
+    secrets:
+      cf_turnstile_token: ${{ secrets.cf_turnstile_token }}
+      app_key: ${{ secrets.app_key }}
+      github-token: ${{ secrets.github-token }}
+
+  verdict:
+    name: verdict
+    needs: [turnstile, f9-environments]
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout the caller (the register)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout the verdict at this workflow's version
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Just-Git-Dev/reusable-workflows
+          ref: ${{ env.WORKFLOW_VERSION }}
+          path: .repos-src
+          persist-credentials: false
+
+      - name: Install the pinned planner dependencies
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --disable-pip-version-check -r .repos-src/requirements-ci.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Authenticate to GCP via WIF
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ inputs.workload_identity_provider }}
+          service_account: ${{ inputs.service_account }}
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Verdict (V1-V4)
+        env:
+          PROJECT_ID: ${{ inputs.project_id }}
+          REGISTER: ${{ inputs.register_path }}
+          ENV_NAME: ${{ inputs.env }}
+          F9_CHANGES: ${{ needs.f9-environments.outputs.changes }}
+        run: .repos-src/actions/env-up/verdict.sh

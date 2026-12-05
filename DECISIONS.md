@@ -2,8 +2,13 @@
 
 ## Index
 
-158 entries total — 148 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+163 entries total — 153 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-05` — [CI preflight gets a read-only GH_TOKEN (self-callee rule could not ask GitHub)](#2026-12-05--ci-preflight-gets-a-read-only-gh_token-self-callee-rule-could-not-ask-github)
+- `2026-12-05` — [R16: F9 exposes a changes output; env-up's verdict lists changes outside the target environment](#2026-12-05--r16-f9-exposes-a-changes-output-env-ups-verdict-lists-changes-outside-the-target-environment)
+- `2026-12-05` — [RW fix pass after the staging-by-code doc review (R13 amended, R15, R16)](#2026-12-05--rw-fix-pass-after-the-staging-by-code-doc-review-r13-amended-r15-r16)
+- `2026-12-04` — [env-up, cloud-run-domain-mapping and ensure-turnstile specs: nested-uses chaining, register-held modes, two passes, Environment-only Turnstile, domain-mapper identity](#2026-12-04--env-up-cloud-run-domain-mapping-and-ensure-turnstile-specs-nested-uses-chaining-register-held-modes-two-passes-environment-only-turnstile-domain-mapper-identity)
+- `2026-12-04` — [sync-bundle-key tells PERMISSION_DENIED from NOT_FOUND on the bundle describe](#2026-12-04--sync-bundle-key-tells-permission_denied-from-not_found-on-the-bundle-describe)
 - `2026-12-03` — [Bundle pin reads only the MOUNTED volume; an orphaned volume no longer reverts a rotation (v6.5.1)](#2026-12-03--bundle-pin-reads-only-the-mounted-volume-an-orphaned-volume-no-longer-reverts-a-rotation-v651)
 - `2026-12-03` — [One secret-looking rule for the PR-time env lint and the deploy render; a `*_URL` name alone is plain config](#2026-12-03--one-secret-looking-rule-for-the-pr-time-env-lint-and-the-deploy-render-a-_url-name-alone-is-plain-config)
 - `2026-12-03` — [release-flow merge guard tolerates GitHub's merge-commit link lag](#2026-12-03--release-flow-merge-guard-tolerates-githubs-merge-commit-link-lag)
@@ -274,6 +279,66 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-05 — CI preflight gets a read-only GH_TOKEN (self-callee rule could not ask GitHub)
+
+RCA.
+- **Symptom:** PR #212's `actionlint + shellcheck` job failed at `workflow-preflight` with 7 CANNOT-VERIFY lines. They covered every env-up call to one of our own workflows at v6.6.0 ("To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable"). Local `make ci` passed all 31 checks.
+- **Root cause:** the next-version self-callee rule (cf17859) asks GitHub through `gh` whether the next tag exists yet. In CI, `gh` has no token unless the step sets `GH_TOKEN`, so the question fails and the rule correctly reports CANNOT-VERIFY rather than passing.
+- **Why it wasn't caught:** the laptop's `gh` is logged in, so local `make ci` answered the question. CI-vs-laptop parity checks that the same targets run, not that they run with the same credentials.
+- **Fix:** the `workflow-preflight` step in ci.yml sets `GH_TOKEN: ${{ github.token }}`. The workflow's token is already `contents: read`.
+- **Prevention:** the workflow-preflight skill's `self_callee` config row now says CI needs `GH_TOKEN`, so the next repo to turn the rule on sets it up front.
+
+## 2026-12-05 — R16: F9 exposes a changes output; env-up's verdict lists changes outside the target environment
+
+F9 (`repos-environments.yml`) gains an optional workflow_call output `changes`, a JSON array of `{repo, action, environment}`, one per write the run made (`[]` when none). env-up's verdict receives it (`needs: [turnstile, f9-environments]`, env var `F9_CHANGES`) and lists, under "Changes outside the target environment (F9)", every row whose environment differs from `env`; when none differ it prints one line, "No changes outside `<env>`.". Rows for the target environment are not listed.
+
+Why: owner ruling R16 (2026-12-05). F9 converges every registered Environment, so a stage env-up can change prod's Environment (the register wins); that must not happen unseen.
+
+Spec was silent on bad output, so: an empty or unset output counts as none, a malformed one (not a JSON array of objects with string repo, action, environment) fails the verdict (check V5), because a summary that cannot be trusted must not read as "none".
+
+Contract: adding an optional output to F9 is a minor contract change; it ships with the next release stamp. Tests: tests/run_env_up_tests.py cases 20, 21, 18b and the amended 15. Docs: env-up.md (D3, Outputs between jobs, test 18b), repos-environments.md (Outputs).
+
+## 2026-12-05 — RW fix pass after the staging-by-code doc review (R13 amended, R15, R16)
+
+**RW fix pass after the staging-by-code doc review (owner rulings R13 amended, R15, R16; 2026-12-05).**
+
+- R13 amended: the deployer listing role has six read-only permissions; `run.services.get` is added because the keep-set runs `gcloud run services describe` on every service, and `run.developer` covers only the caller's own. Written into sync-bundle-key, repos-deploy-scope, repos-register, MIGRATION-v4 and rotate-signing-keypair.
+- R15: `scripts/check_pinned_actions.py` accepts this repo's own reusable workflows pinned at an exact `vX.Y.Z` (as its own actions already were). Why: env-up chains seven of them and a commit SHA cannot work, because the release stamp rewrites the tag in the same commit. A branch, a partial tag, a pre-release tag and a non-`.yml` path still fail (tests added).
+- ensure-turnstile keeps its token without `actions: read`: GitHub's permission table for "Get an environment" lists both Environments and Actions as sufficient, so T3's read works with `environments: read|write`. Confirm on the first live run; add `actions: read` only if it answers 403.
+- R16 (spec only so far): env-up's F9 step covers ALL Environments of the register; the verdict summary will list every change made outside the target environment. The code (an F9 output plus a verdict-job summary) is still to do.
+- Doc corrections: the Search Console fix reads "merging applies it"; B3 skip and all-three-probes behaviour stated; the domain-mapper fix row says when it fires (new test 15c); the WIF provider wording cites the access-side config.
+- Wired env-up, cloud-run-domain-mapping and ensure-turnstile tests into `make step-bodies`.
+- Review finding 3 (a stage run touching prod Environments) is settled by R16, not re-opened.
+
+## 2026-12-04 — env-up, cloud-run-domain-mapping and ensure-turnstile specs: nested-uses chaining, register-held modes, two passes, Environment-only Turnstile, domain-mapper identity
+
+Specs of record for three unreleased workflows: `docs/env-up.md`, `docs/cloud-run-domain-mapping.md`, `docs/ensure-turnstile.md` (commit a369daa, amended after a doc-review pass the same day). The `.yml` files land in a later PR; until then `scripts/check_docs_coverage.py` fails on these three pages, accepted because the workflows ship in the same PR as the specs reach `main`.
+
+**Chaining by nested `uses:` at the release tag (env-up D1).** Each chain step is a job `uses: Just-Git-Dev/reusable-workflows/.github/workflows/<x>.yml@vX.Y.Z` at env-up's own stamped version. Not design B (running copied bodies, as `service-alerts` does): F5-F9 are whole jobs with their own WIF login, planner checkout, environment gate and main-only refusal, and a second copy would drift. `service-alerts` chose B because "B is correct whichever way 0c comes out" (the unrun `./` spike); a remote tag reference does not depend on how `./` resolves, so that reason does not carry over. `scripts/stamp_version.py` already sweeps nested workflow pins, so no new release machinery. Cost accepted: a branch build of env-up calls the nested workflows at the tag.
+
+**F8 `enforce` and F7 `public` stay register keys (env-up D2, D3).** The plan's "F8 report then enforce" is read as the project's one-time adoption step (a register PR after a report run), not an env-up input: no F-workflow has a mode input and "a repo moves to `enforce` only by a reviewed register change" (repos-register §4). env-up has no `mode`, `prune` or `dry_run` input; its doctor (A5) refuses a register that would make the chain a no-op, including any repo that lists the env but is in `report`. `public: true` stays a key on a `deploys` entry. Nothing is superseded.
+
+**Two env-up passes on a new environment (D6).** A runtime account's `deployed_by: <d>-deployer` line can be granted by the access side only after F6 created the deployer, so the first env-up on a new environment ends red at the verdict naming the access-side Provision re-run, and the second ends green with zero writes. Ending green earlier would report an environment as up while no deployer can deploy.
+
+**Turnstile writes only Environment `<env>` (ensure-turnstile T1-T3).** No repo-level write for any env, prod included (a deliberate change from the consumer's app-local version). Instead of stage-only names, the workflow proves no fallback exists: it refuses when the name exists as a repo-level or org-level secret/variable visible to the repo. It never creates an Environment (F9 is the one writer); its token carries `environments: write` to write inside one, after the doc-review found the original "no environments permission" contradicted this repo's own distribute-env-secrets. A dry run mints a read-only token so its preflights are real, as F9's report mode does. env-up passes `dry_run: false` explicitly to the Turnstile and mapping jobs (their defaults differ).
+
+**Domain mappings run as a `domain-mapper` identity, not `repo-admin` (owner ruling 2026-12-04).** The first draft widened `repoAdmin` with `run.domainmappings.*`; that reversed, unnamed, the earlier owner ruling that created the least-privilege `domainMapper` custom role "instead of widening repo-admin". Ruling: reuse it. Each env project gets a `domain-mapper` SA holding `domainMapper`, WIF-bound to the root repo's `repo-admin` Environment; env-up takes `domain_mapper_service_account`, the doctor checks that identity separately (B8 permissions, B9 Search Console ownership), and `repoAdmin` is unchanged. Roles are applied by the access side's `manage-roles.sh`, never its anchor.
+
+**Deployers' read-only listing role (owner ruling 2026-12-04).** sync-bundle-key's keep-set lists every service, job and revision in the project; a deployer bound only on its own service gets a 403 there. The access side grants every SA named in a `deployed_by` line a project-level custom role with exactly `run.services.list`, `run.jobs.list`, `run.jobs.get`, `run.revisions.list`, `run.revisions.get` (not `roles/run.viewer`, and not a narrowed keep-set, which would lose the safety net for an unlisted job mounting the bundle). This amends the repos-deploy-scope line "deployers hold no project roles" to "no project-level write role".
+
+Open, for the builder (env-up "Open points"): which copy of `RELEASE_APP_KEY` a `uses:` caller job reads; whether the org automation App holds `Secrets: read` and `Variables: read` for ensure-turnstile's preflights.
+
+## 2026-12-04 — sync-bundle-key tells PERMISSION_DENIED from NOT_FOUND on the bundle describe
+
+**Decision.** `actions/sync-bundle-key/read-current-bundle.sh` now classifies a failed `gcloud secrets describe` from its stderr instead of treating every failure as "does not exist". PERMISSION_DENIED (or "Permission denied" / 403) prints an error naming the secret, the active account, "permission denied" and the hint that the bundle's IAM is granted by the repos-secrets workflow (F8, `docs/repos-secrets.md`), and exits non-zero. NOT_FOUND keeps the existing "does not exist" message. Any other error prints gcloud's stderr verbatim and exits non-zero. stdout is discarded and stderr is read only to classify.
+
+**RCA.**
+- Symptom: a consumer's stage sync failed with "Secret <d>-env does not exist", and they went looking for a missing secret. The secret existed; the caller SA had no access.
+- Root cause: the first describe ran with `>/dev/null 2>&1` and the `if !` branch assumed every failure meant absence. Stage `<d>-env` secrets are born with empty IAM until repos-secrets (F8) grants the `<d>-deployer` SA access, so PERMISSION_DENIED was the common case.
+- Why it wasn't caught: the step tests stubbed describe as success or as a bare failure, so no test distinguished the failure kinds. The script was moved verbatim into the action, which kept the shortcut.
+- Fix: stderr captured to a temp file and classified into permission denied, not found and other, per the spec above. `tests/run_sync_bundle_key_tests.py` (17 cases, wired into `make step-bodies`) was red first: 7 failed against the old script.
+- Prevention: a probe whose failure picks the message must be tested with each failure class (permission, absent, other). Never collapse an error into one cause with `2>&1 >/dev/null`.
 
 ## 2026-12-03 — Bundle pin reads only the MOUNTED volume; an orphaned volume no longer reverts a rotation (v6.5.1)
 

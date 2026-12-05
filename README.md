@@ -108,6 +108,9 @@ a pure planner. Contract: [repos-register](docs/repos-register.md).
 | [`repos-environments`](docs/repos-environments.md) | F9 (v4.0.0): GitHub environments per repo declared in `repos.yaml` (branch rules, never deletes) |
 | [`distribute-env-secrets`](docs/distribute-env-secrets.md) | v4.0.0: copy a project-repo secret into the environment of service repos. From v6.0.0 auth is the App (`client_id` + `app_key`) **or** a `github-token` secret, never both |
 | [`deploy-env-lint`](docs/deploy-env-lint.md) | v4.0.0: lint `deploy/env.<stage>.yaml` and `deploy/secret-keys.txt` before deploy |
+| [`env-up.yml`](docs/env-up.md) | **Spec — not yet released.** Bring one environment up in one call: a read-only doctor that stops at the first missing prerequisite with its fix, then F9 → F6 → F5 → F7 → F8 → domain mappings → Turnstile. Safe to re-run; writes nothing on a finished environment |
+| [`cloud-run-domain-mapping.yml`](docs/cloud-run-domain-mapping.md) | **Spec — not yet released.** Create Cloud Run domain mappings for `(domain, service, region)`; never writes DNS, refuses until the CNAME points at `ghs.googlehosted.com`; cert pending is a warning |
+| [`ensure-turnstile.yml`](docs/ensure-turnstile.md) | **Spec — not yet released.** Create one environment's Cloudflare Turnstile widget once; secret and site key go only into GitHub Environment `<env>`, under names with no repo-level fallback |
 
 ### Backups, alerts & housekeeping
 
@@ -153,7 +156,7 @@ permissions:
 
 jobs:
   ci:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v6.5.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v6.6.0
     with:
       go_version_file: go.mod
       coverage_threshold: 50
@@ -171,7 +174,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v6.5.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v6.6.0
     with:
       gcp_project: my-project
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}
