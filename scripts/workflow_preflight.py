@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# VENDORED from claude-config skills/workflow-preflight @ ab68385b05cd — edit canonical, not this copy
+# VENDORED from claude-config skills/workflow-preflight @ 17d18e4e3d63 — edit canonical, not this copy
 """workflow-preflight: stop GitHub Actions failures before push (`lint`, `parity`, `refs`, `calls`, `dispatch-check`, `triggers`).
 
 Canonical copy lives in claude-config `skills/workflow-preflight/scripts/`; repos carry a stamped
@@ -40,7 +40,7 @@ except ImportError:  # pragma: no cover - exercised only where PyYAML is absent
 
 CONFIG_NAME = ".workflow-preflight.json"
 TOP_KEYS = {"tools", "toolchain", "toolchain_overrides", "local_gate", "parity_mode", "jobs", "refs", "network", "adopted",
-            "triggers", "runners", "trigger_waivers", "test_jobs", "contract_jobs"}
+            "triggers", "runners", "trigger_waivers", "test_jobs", "contract_jobs", "self_callee"}
 ENTRY_KEYS_LOCAL = {"local", "marker", "paths"}
 ENTRY_KEYS_WAIVER = {"waiver", "reason"}
 WAIVER_KINDS = {"ci-only", "opt-in-slow", "release-only"}
@@ -131,6 +131,12 @@ def load_config(path):
             datetime.date.fromisoformat(str(cfg["adopted"]))
         except ValueError:
             raise Fatal(f"{path}: adopted must be YYYY-MM-DD")
+    sc = cfg.get("self_callee")
+    if sc is not None:
+        if (not isinstance(sc, dict) or set(sc) - {"repo", "version_file", "version_key"}
+                or not all(isinstance(sc.get(k), str) and sc[k] for k in ("repo", "version_file"))
+                or not isinstance(sc.get("version_key", "WORKFLOW_VERSION"), str)):
+            raise Fatal(f"{path}: self_callee must be {{\"repo\": \"O/R\", \"version_file\": \"path\"[, \"version_key\": \"NAME\"]}}")
     return cfg
 
 
@@ -1138,7 +1144,39 @@ def contract_of(text, label):
             "secrets": {str(k): (v if isinstance(v, dict) else {}) for k, v in sec.items()}}
 
 
+def self_callee_text(root, sc, gh, repo, fpath, ref):
+    """Working-tree text of a callee that is in the repo's own repository, pinned at the repo's NEXT version
+    (its stamp), whose tag is not cut yet; else None (the real check runs). Owner ruling 2026-12-05.
+    Raises CalleeUnavailable('cannot') when the version file or the tag lookup cannot be read."""
+    if sc is None or repo.lower() != sc["repo"].lower():
+        return None
+    vf = root / sc["version_file"]
+    try:
+        vtext = vf.read_text()
+    except OSError as e:
+        raise CalleeUnavailable("cannot", f"self_callee.version_file {sc['version_file']} unreadable: {e}")
+    m = re.search(rf"^[ \t]+{re.escape(sc.get('version_key', 'WORKFLOW_VERSION'))}:[ \t]*(v\d+\.\d+\.\d+)[ \t]*$", vtext, re.M)
+    if not m:
+        raise CalleeUnavailable("cannot", f"self_callee.version_file {sc['version_file']} has no "
+                                          f"{sc.get('version_key', 'WORKFLOW_VERSION')}: vX.Y.Z stamp")
+    if ref != m.group(1):
+        return None
+    f = (root / fpath).resolve()
+    if root.resolve() not in f.parents or not f.is_file():
+        return None
+    try:
+        resolve_ref(gh, repo, ref)
+    except CalleeUnavailable as e:
+        if e.kind == "bad_ref":
+            return f.read_text()  # the tag does not exist yet
+        raise
+    return None  # the tag exists: check the real one
+
+
 def cmd_calls(root, args):
+    cfg_path = Path(args.config) if args.config else root / CONFIG_NAME
+    sc = load_config(cfg_path).get("self_callee") if cfg_path.is_file() else None
+    n_next = 0
     wfs = load_workflows(root)
     caller_org = ((args.repo or repo_slug(root) or "").split("/")[0]).lower()
     gh = args.gh or os.environ.get("WORKFLOW_PREFLIGHT_GH") or shutil.which("gh")
@@ -1178,11 +1216,18 @@ def cmd_calls(root, args):
             except NetworkUnavailable as e:
                 warns.append(f"WARNING: tag/SHA NOT verified (offline) {where}: {e}")
         try:
-            sha = resolve_ref(gh, repo, ref)
+            text = self_callee_text(root, sc, gh, repo, fpath, ref)
+            if text is not None:
+                sha = "worktree"
+                n_next += 1
+                notes.append(f"NEXT-VERSION self-callee {where}: {uses} resolved from the working tree (tag not cut yet)")
+            else:
+                sha = resolve_ref(gh, repo, ref)
             key = (repo, sha, fpath)
             cf = cache_dir / ("__".join([repo.replace("/", "__"), sha, fpath.replace("/", "__")]))
-            text = None
-            if cf.is_file():
+            if sha == "worktree":
+                pass
+            elif cf.is_file():
                 text = cf.read_text()
                 try:
                     parse_workflow_text(cf.name, text)
@@ -1236,7 +1281,7 @@ def cmd_calls(root, args):
             if n.upper() not in given:
                 findings.append(f"MISSING_SECRET {where}: required secret '{n}' is not passed to {uses.split('@')[0]} (and not inherited within one org)")
     summary = (f"examined {len(calls)} calls ({n_remote} remote checked, {n_local} local left to actionlint), "
-               f"{len(contracts)} callee contracts")
+               f"{len(contracts)} callee contracts" + (f", {n_next} resolved from the working tree" if n_next else ""))
     raw_lines = sum(len(job_uses_lines(w["text"])) for w in wfs)
     if raw_lines != len(calls):
         findings.append(f"CANNOT-VERIFY self-check: {raw_lines} uses: lines of reusable workflows in the raw text but "
@@ -1264,7 +1309,7 @@ DEPLOY_ACTIONS = ("pypi-publish", "google-github-actions/deploy-cloudrun", "clou
                   "cloudflare/pages-action", "softprops/action-gh-release")
 AWAIT_RE = re.compile(r"\bawait\b|wait-on-check|wait-for-check", re.I)
 RULE = {"PUSH_MAIN": "rules 3/5/9", "NO_PATHS": "rule 9", "SCHEDULE": "rule 8", "PR_AND_PUSH": "rule 1",
-        "DEPLOY_NO_TEST": "rule 10", "CONTRACT_PATHS": "rule 7", "WAIVER_INVALID": "rule 9"}
+        "DEPLOY_NO_TEST": "rule 10", "SCHEDULE_INPUTS": "github-actions §3f", "CONTRACT_PATHS": "rule 7", "WAIVER_INVALID": "rule 9"}
 
 
 def validate_triggers_config(cfg):
@@ -1365,6 +1410,40 @@ def check_waiver(wf, wv):
     return None
 
 
+INPUT_REF_RE = re.compile(r"\binputs(?:\.([A-Za-z_][\w-]*)|\[\s*['\"]([^'\"]+)['\"]\s*\])")
+
+
+def schedule_input_hits(w, ev):
+    """(job, step-suffix, input, default) for each `if:` reading a defaulted dispatch input on a workflow that
+    also runs on schedule/push, where inputs are '' (github-actions §3f)."""
+    disp = ev.get("workflow_dispatch")
+    ins = disp.get("inputs") if isinstance(disp, dict) else None
+    if not isinstance(ins, dict) or not ({"schedule", "push"} & set(ev)):
+        return []
+    # A default that is already falsy (false, '', 0) behaves the same as the '' a schedule/push run gets.
+    # The STRING 'false' is truthy in an expression, so it stays flagged.
+    defaults = {str(k): v["default"] for k, v in ins.items()
+                if isinstance(v, dict) and "default" in v and v["default"] not in (False, "", 0, None)}
+    out = []
+
+    def scan(cond, suffix, jid):
+        if cond is None or "github.event_name" in str(cond):
+            return
+        for m in INPUT_REF_RE.finditer(str(cond)):
+            nm = m.group(1) or m.group(2)
+            if nm in defaults:
+                out.append((jid, suffix, nm, defaults[nm]))
+                return
+
+    for jid, job in w["jobs"].items():
+        if not isinstance(job, dict):
+            continue
+        scan(job.get("if"), "", jid)
+        for i, st in enumerate(steps_of(job), 1):
+            scan(st.get("if"), f":step {st.get('name') or i}", jid)
+    return out
+
+
 def trigger_findings(wfs, cfg):
     jobs_cfg = cfg.get("jobs", {}) if isinstance(cfg.get("jobs"), dict) else {}
     waivers = cfg.get("trigger_waivers", {})
@@ -1398,6 +1477,10 @@ def trigger_findings(wfs, cfg):
                         "rule 3" if jid in local else "rule 5")
             if "pull_request" in ev and not waiver_ok:
                 add("PR_AND_PUSH", name, "pull_request and push to main on one workflow; run once, on the PR")
+        for jid, suffix, nm, dflt in schedule_input_hits(w, ev):
+            shown = str(dflt).lower() if isinstance(dflt, bool) else dflt
+            add("SCHEDULE_INPUTS", keyed[jid] + suffix, f"if reads inputs.{nm} (default {shown}) but the workflow "
+                "also runs on schedule/push, where inputs are empty; name the event")
         if "schedule" in ev:
             for jid in local:
                 add("SCHEDULE", keyed[jid], "scheduled run of a job with a local parity command")

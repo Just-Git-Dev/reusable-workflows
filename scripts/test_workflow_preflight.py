@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# VENDORED from claude-config skills/workflow-preflight @ f83b91f79e99 — edit canonical, not this copy
+# VENDORED from claude-config skills/workflow-preflight @ bbe9149731e0 — edit canonical, not this copy
 """Tests for workflow_preflight.py (W1: lint + parity) — stdlib + PyYAML, no runner to install.
 
 Fixtures are synthetic repos built in temp dirs (no checked-in tree, so the vendored copy of
@@ -818,6 +818,83 @@ class TriggersTests(Base):
         base.update(kw)
         self.cfg(**base)
         return self.run_cli("triggers")
+
+    # SCHEDULE_INPUTS (github-actions 3f): dispatch input defaults do not apply on schedule/push.
+    SCHED = "  schedule:\n    - cron: '0 3 * * *'\n"
+
+    def _si(self, on, job_if="${{ inputs.run_e2e }}", default="        default: true\n", step=False):
+        d = "  workflow_dispatch:\n    inputs:\n      run_e2e:\n        type: boolean\n" + default
+        if step:
+            job = (f"  e2e:\n    runs-on: ubuntu-latest\n    steps:\n      - name: pw\n        if: {job_if}\n"
+                   "        run: make e2e\n")
+        else:
+            job = f"  e2e:\n    if: {job_if}\n    runs-on: ubuntu-latest\n    steps:\n      - run: make e2e\n"
+        return trig_wf(d + on, job)
+
+    def test_schedule_inputs_job_if_flagged(self):
+        self.wf("test.yml", self._si(self.SCHED))
+        rc, out = self.go()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("SCHEDULE_INPUTS test.yml:e2e", out)
+        self.assertIn("inputs.run_e2e", out)
+        self.assertIn("triggers: examined 1 workflows, 1 findings", out)
+
+    def test_schedule_inputs_event_name_not_flagged(self):
+        self.wf("test.yml", self._si(self.SCHED, "${{ github.event_name != 'workflow_dispatch' || inputs.run_e2e }}"))
+        rc, out = self.go()
+        self.assertEqual(rc, 0, out)
+
+    def test_schedule_inputs_push_flagged(self):
+        self.wf("test.yml", self._si("  push:\n    tags: ['v*']\n"))
+        rc, out = self.go()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("SCHEDULE_INPUTS test.yml:e2e", out)
+
+    def test_schedule_inputs_dispatch_only_not_flagged(self):
+        self.wf("test.yml", self._si(""))
+        rc, out = self.go()
+        self.assertEqual(rc, 0, out)
+
+    def test_schedule_inputs_no_default_not_flagged(self):
+        self.wf("test.yml", self._si(self.SCHED, default=""))
+        rc, out = self.go()
+        self.assertEqual(rc, 0, out)
+
+    def test_schedule_inputs_empty_like_default_not_flagged(self):
+        # '' off-dispatch behaves exactly like a false/empty/0 default: nothing differs, nothing to flag.
+        # NOT the string 'false': it is truthy in an expression, so '' does differ from it.
+        for dflt in ("false", "''", "0"):
+            with self.subTest(default=dflt):
+                self.wf("test.yml", self._si(self.SCHED, default=f"        default: {dflt}\n"))
+                rc, out = self.go()
+                self.assertEqual(rc, 0, out)
+
+    def test_schedule_inputs_string_default_flagged(self):
+        self.wf("test.yml", self._si(self.SCHED, job_if="${{ inputs.run_e2e == 'prod' }}",
+                                     default="        default: prod\n"))
+        rc, out = self.go()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("SCHEDULE_INPUTS test.yml:e2e", out)
+
+    def test_schedule_inputs_step_if_flagged(self):
+        self.wf("test.yml", self._si(self.SCHED, step=True))
+        rc, out = self.go()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("SCHEDULE_INPUTS test.yml:e2e:step pw", out)
+
+    def test_schedule_inputs_uses_job_if_flagged(self):
+        d = "  workflow_dispatch:\n    inputs:\n      run_e2e:\n        default: true\n" + self.SCHED
+        job = "  call:\n    if: ${{ inputs.run_e2e }}\n    uses: o/r/.github/workflows/x.yml@v1.0.0\n"
+        self.wf("test.yml", trig_wf(d, job))
+        rc, out = self.go()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("SCHEDULE_INPUTS test.yml:call", out)
+
+    def test_schedule_inputs_unenforced_warns(self):
+        self.wf("test.yml", self._si(self.SCHED))
+        rc, out = self.go(enforce=False)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("WARN SCHEDULE_INPUTS test.yml:e2e", out)
 
     def test_push_main_on_test_workflow_flagged(self):
         self.wf("tests.yml", trig_wf(PUSH_MAIN, TEST_JOB))
@@ -2070,6 +2147,110 @@ class RunnersTests(Base):
     def test_real_post_fix_only_id_compare(self):
         rc, out = self.real("consumer-e2e-pinned.yml")
         self.assertEqual(self.codes(out), ["ID_COMPARE"], out)
+
+
+class NextVersionSelfCalleeTests(CallsTests):
+    """`calls`: a callee in the repo's OWN repository pinned at the repo's NEXT version (its stamp) is read
+    from the working tree while that tag is not cut yet (owner ruling 2026-12-05, "allow next version")."""
+
+    def setUp(self):
+        super().setUp()
+        self.remote["v6.5.1"] = "a" * 40
+        self.wf("stamp.yml", "on: workflow_dispatch\nenv:\n  WORKFLOW_VERSION: v6.6.0\n"
+                             "jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n")
+        self.wf("x.yml", CALLEE)
+        self.set_cfg()
+
+    def set_cfg(self, **over):
+        sc = {"repo": ORG, "version_file": ".github/workflows/stamp.yml"}
+        sc.update(over)
+        self.cfg(self_callee=sc)
+
+    def caller(self, ref="v6.6.0", uses=None):
+        super().caller(ref=ref, uses=uses, secrets={"TOKEN": "x"})
+
+    def calls(self):
+        return self.run_cli("calls", "--repo", "my-org/r")
+
+    def test_next_version_self_callee_passes_from_working_tree(self):
+        self.caller()
+        rc, out = self.calls()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.fetched, [])
+        self.assertIn("NEXT-VERSION self-callee c.yml:call", out)
+        self.assertIn("1 resolved from the working tree", out)
+
+    def test_working_tree_contract_is_still_checked(self):
+        self.caller()
+        self.wf("x.yml", CALLEE.replace("TOKEN: {required: true}", "TOKEN: {required: true}\n      NEED: {required: true}"))
+        rc, out = self.calls()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("MISSING_SECRET", out)
+
+    def test_file_missing_in_working_tree_fails(self):
+        self.caller()
+        (self.tree / ".github" / "workflows" / "x.yml").unlink()
+        rc, out = self.calls()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("BAD_REF", out)
+        self.assertNotIn("NEXT-VERSION", out)
+
+    def test_other_version_fails(self):
+        self.caller(ref="v6.7.0")
+        rc, out = self.calls()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("BAD_REF", out)
+        self.assertNotIn("NEXT-VERSION", out)
+
+    def test_other_repo_callee_is_unaffected(self):
+        self.caller(uses="other-org/lib/.github/workflows/x.yml@v6.6.0")
+        rc, out = self.calls()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("BAD_REF", out)
+        self.assertNotIn("NEXT-VERSION", out)
+
+    def test_tag_already_exists_uses_the_real_check(self):
+        self.remote["v6.6.0"] = "b" * 40
+        self.caller()
+        self.text = CALLEE.replace("TOKEN: {required: true}", "TOKEN: {required: true}\n      NEED: {required: true}")
+        rc, out = self.calls()
+        self.assertEqual(rc, 1, out)  # the fetched contract needs NEED; the tree file would pass
+        self.assertIn("MISSING_SECRET", out)
+        self.assertEqual(len(self.fetched), 1)
+        self.assertNotIn("NEXT-VERSION", out)
+
+    def test_config_absent_is_unchanged(self):
+        self.caller()
+        (self.tree / ".workflow-preflight.json").unlink()
+        rc, out = self.calls()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("BAD_REF", out)
+
+    def test_config_without_self_callee_is_unchanged(self):
+        self.caller()
+        self.cfg(local_gate="make ci")
+        rc, out = self.calls()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("BAD_REF", out)
+
+    def test_offline_tag_lookup_does_not_resolve_from_tree(self):
+        self.caller()
+        self.fail = ("cannot", "offline")
+        rc, out = self.calls()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("CANNOT-VERIFY", out)
+
+    def test_unreadable_version_file_is_cannot_verify(self):
+        self.caller()
+        self.set_cfg(version_file=".github/workflows/nope.yml")
+        rc, out = self.calls()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("CANNOT-VERIFY", out)
+
+
+for _n in dir(CallsTests):  # reuse CallsTests' setUp stubs only; its own tests are not re-run here
+    if _n.startswith("test_"):
+        setattr(NextVersionSelfCalleeTests, _n, None)
 
 
 if __name__ == "__main__":
