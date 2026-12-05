@@ -411,7 +411,8 @@ way and stops in the same place.
 and it can be granted only once F6 has created the deployer. F7 reports it as `needs-jgd` until
 then. The same re-run gives the deployer its read-only project-level listing role for
 [sync-bundle-key](sync-bundle-key.md#required-iam) (granted to every SA named in a `deployed_by`
-line; designed, not yet released on the access side). So a new environment's first bring-up ends with "re-run the access-side Provision"; the next
+line; six read-only permissions: `run.services.list`, `run.services.get`, `run.jobs.list`,
+`run.jobs.get`, `run.revisions.list`, `run.revisions.get`; designed, not yet released on the access side). So a new environment's first bring-up ends with "re-run the access-side Provision"; the next
 bring-up run finds everything `in-sync` and writes nothing.
 
 **Report vs enforce is not part of the order.** Each feature runs in the register's mode

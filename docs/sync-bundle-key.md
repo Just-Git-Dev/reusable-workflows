@@ -272,17 +272,18 @@ example `roles/secretmanager.viewer`; verify with `gcloud iam roles describe`).
 The v4 keep-set also lists the project's services and jobs, each service's traffic and its revisions
 (`gcloud run services list|describe`, `run revisions list`, `run jobs list|describe`).
 `roles/run.developer` on the services does not cover the project-wide listings: the service
-account also needs PROJECT-level `run.services.list`, `run.jobs.list`, `run.jobs.get`,
-`run.revisions.list` and `run.revisions.get`. A caller bound only on its own services gets
+account also needs PROJECT-level `run.services.list`, `run.services.get`, `run.jobs.list`, `run.jobs.get`,
+`run.revisions.list` and `run.revisions.get` (`services describe` runs on every service the
+all-region listing returns, and `roles/run.developer` covers only the caller's own). A caller bound only on its own services gets
 a 403 and the keep step fails, disabling nothing.
 
 Where a deployer gets them: on the platform's per-service deployer path (a `<d>-deployer` created
 by [repos-service-accounts](repos-service-accounts.md) and named in a `deployed_by` line of the
 org's access-provisioning config), that repo's engine grants every SA named in a `deployed_by` line
-a project-level, read-only custom role holding **exactly** those five permissions (owner ruling
-2026-12-04; designed, not yet released there). Nothing in this repo grants it. Any other caller
-grants the five itself, for example with project-level `roles/run.viewer` (about 40 permissions, a
-superset) in addition to the service-level `roles/run.developer`. The keep-set is not narrowed to
+a project-level, read-only custom role holding **exactly** those six permissions (owner ruling
+2026-12-04, amended 2026-12-05 to add `run.services.get`; designed, not yet released there). Nothing in this repo grants it. Any other caller
+grants the six itself, for example with project-level `roles/run.viewer` (a superset that includes
+them) in addition to the service-level `roles/run.developer`. The keep-set is not narrowed to
 the caller's own services instead: it is the safety net for an unlisted job that mounts the same
 bundle. A listing failure, or an all-region listing that
 reports a region "did not respond" (results "may be incomplete"), also stops the step before
