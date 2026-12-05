@@ -109,7 +109,12 @@ jobs:
       # workflow-preflight (vendored scripts/workflow_preflight.py): pinned lint, SHA pins,
       # CI-vs-laptop job parity, reusable-call contracts, static secret/var refs. Its parity
       # check reads this file, so a CI job with no local equivalent fails here.
+      # GH_TOKEN (read-only, `contents: read` above): the calls check asks GitHub whether a
+      # self-callee's NEXT-version tag exists yet (self_callee rule); without a token in CI it
+      # cannot ask and reports CANNOT-VERIFY. The laptop has gh logged in, so only CI needs it.
       - name: workflow-preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: make preflight
 
       - name: zizmor

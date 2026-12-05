@@ -2,8 +2,9 @@
 
 ## Index
 
-162 entries total — 152 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+163 entries total — 153 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-05` — [CI preflight gets a read-only GH_TOKEN (self-callee rule could not ask GitHub)](#2026-12-05--ci-preflight-gets-a-read-only-gh_token-self-callee-rule-could-not-ask-github)
 - `2026-12-05` — [R16: F9 exposes a changes output; env-up's verdict lists changes outside the target environment](#2026-12-05--r16-f9-exposes-a-changes-output-env-ups-verdict-lists-changes-outside-the-target-environment)
 - `2026-12-05` — [RW fix pass after the staging-by-code doc review (R13 amended, R15, R16)](#2026-12-05--rw-fix-pass-after-the-staging-by-code-doc-review-r13-amended-r15-r16)
 - `2026-12-04` — [env-up, cloud-run-domain-mapping and ensure-turnstile specs: nested-uses chaining, register-held modes, two passes, Environment-only Turnstile, domain-mapper identity](#2026-12-04--env-up-cloud-run-domain-mapping-and-ensure-turnstile-specs-nested-uses-chaining-register-held-modes-two-passes-environment-only-turnstile-domain-mapper-identity)
@@ -278,6 +279,15 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-05 — CI preflight gets a read-only GH_TOKEN (self-callee rule could not ask GitHub)
+
+RCA.
+- **Symptom:** PR #212's `actionlint + shellcheck` job failed at `workflow-preflight` with 7 CANNOT-VERIFY lines. They covered every env-up call to one of our own workflows at v6.6.0 ("To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable"). Local `make ci` passed all 31 checks.
+- **Root cause:** the next-version self-callee rule (cf17859) asks GitHub through `gh` whether the next tag exists yet. In CI, `gh` has no token unless the step sets `GH_TOKEN`, so the question fails and the rule correctly reports CANNOT-VERIFY rather than passing.
+- **Why it wasn't caught:** the laptop's `gh` is logged in, so local `make ci` answered the question. CI-vs-laptop parity checks that the same targets run, not that they run with the same credentials.
+- **Fix:** the `workflow-preflight` step in ci.yml sets `GH_TOKEN: ${{ github.token }}`. The workflow's token is already `contents: read`.
+- **Prevention:** the workflow-preflight skill's `self_callee` config row now says CI needs `GH_TOKEN`, so the next repo to turn the rule on sets it up front.
 
 ## 2026-12-05 — R16: F9 exposes a changes output; env-up's verdict lists changes outside the target environment
 
