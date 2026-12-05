@@ -4257,7 +4257,9 @@
         }
       },
       "name": "Repos environments (reusable)",
-      "outputs": {},
+      "outputs": {
+        "changes": "JSON array of {repo, action, environment}: one object per write this run made ([] when none)"
+      },
       "path": ".github/workflows/repos-environments.yml",
       "secrets": {
         "app_key": {
