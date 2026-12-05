@@ -31,7 +31,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     echo "::error::mappings line ${n} ('${trimmed}') has an invalid domain, service or region."
     exit 1
   fi
-  domains+=("$(printf '%s' "${f[0]}" | tr 'A-Z' 'a-z')"); services+=("${f[1]}"); regions+=("${f[2]}")
+  domains+=("$(printf '%s' "${f[0]}" | tr '[:upper:]' '[:lower:]')"); services+=("${f[1]}"); regions+=("${f[2]}")
 done <<<"$MAPPINGS"
 [ "${#domains[@]}" -gt 0 ] || { echo "::error::mappings has no entries."; exit 1; }
 
@@ -86,7 +86,7 @@ for i in "${!domains[@]}"; do
   fi
 
   # 4. CNAME must already point at Google (a mapping made first can sit without a certificate).
-  cname=$(dig +short CNAME "$d" "@${DNS_RESOLVER}" | head -n1 | tr 'A-Z' 'a-z')
+  cname=$(dig +short CNAME "$d" "@${DNS_RESOLVER}" | head -n1 | tr '[:upper:]' '[:lower:]')
   cname="${cname%.}"
   if [ "$cname" != "ghs.googlehosted.com" ]; then
     found="${cname:-none}"

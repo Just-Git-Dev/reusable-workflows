@@ -115,6 +115,12 @@ One App token is minted per run, with `owner: <caller's org>` and
 | `dry_run: false` | `environments: write`, `secrets: read`, `actions-variables: read` | Environment secret and variable writes (T3); repo- and org-level name listing (T2); reading the live site key (T4) |
 | `dry_run: true` | `environments: read`, `secrets: read`, `actions-variables: read` | the same reads, so the dry-run column of "What it does" is real; no write is possible |
 
+No `actions: read` is requested. T3's preflight (`GET repos/{o}/{r}/environments/<env>`) is served by
+either `environments: read` or `actions: read`: GitHub's published permission table for "Get an
+environment" lists both the "Environments" and the "Actions" repository permission (checked
+2026-12-05 against the docs' `server-to-server-permissions.json`). The other workflows that mint
+`actions: read` do so for other reads (workflow runs). If the first live run answers 403, add it.
+
 The dry run mints a read token for the same reason F9's `report` mode does
 ([repos-register.md §9](repos-register.md#f9-environments-credential)): `GITHUB_TOKEN` reaches only
 the calling repo, and the preflights read two other repos.

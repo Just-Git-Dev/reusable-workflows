@@ -113,10 +113,10 @@ repo's Search Console config manages those owners.
 
 | Refusal | Fix printed |
 |---|---|
-| not a verified owner | "access-provisioning repo: add `SA` as an owner of `<base domain>` in its Search Console config and run its Search Console workflow" |
+| not a verified owner | "access-provisioning repo: add `SA` as an owner of `<base domain>` in its Search Console config; merging applies it" |
 | CNAME missing or wrong | "access-provisioning repo: add `<domain> CNAME ghs.googlehosted.com`, DNS-only (`proxied: false`), to its DNS zone file; merging applies it. Found: `<answer or none>`" (plus "probably proxied" when only A records answer) |
 | target service missing | "run F7 (repos-deploy-scope) first: `<service>` does not exist in `<P>`/`<region>`" |
-| `SA` cannot authenticate or lacks a permission | "access-provisioning repo: declare the `domain-mapper` SA in `<P>`'s config holding `domainMapper`, WIF-bound to `<root>`'s `repo-admin` Environment, and run its Provision" |
+| `SA` cannot authenticate or lacks a permission (fires when `SA` cannot mint an access token, or the authorized-domains listing answers anything but HTTP 200; a `PERMISSION_DENIED` from the service `describe` is only the `CANNOT-VERIFY` line, not this fix) | "access-provisioning repo: declare the `domain-mapper` SA in `<P>`'s config holding `domainMapper`, WIF-bound to `<root>`'s `repo-admin` Environment, and run its Provision" |
 | stuck | "the mapping is `<age>` h old with no certificate (`<condition message>`): delete it by hand, then re-run" |
 
 ## Test cases
@@ -149,7 +149,8 @@ step bodies from `cloud-run-domain-mapping.yml`, run them with stub `gcloud`, `d
     `dig` and the authorized-domains `GET`: zero writes.
 15. Target service missing (`run services describe` answers `NOT_FOUND`) → exit 1 naming F7; the
     CNAME is not asked and no `create` is in the log. Same with `PERMISSION_DENIED` → exit 1
-    `CANNOT-VERIFY`, never "does not exist".
+    `CANNOT-VERIFY`, never "does not exist". 15c: `SA` cannot mint an access token → exit 1 with
+    the "declare the `domain-mapper` SA" fix and no `create` in the log.
 16. Check order: on a mapping that passes every check, the stub log holds, in this order, the
     authorized-domains `GET`, `run services describe`, `dig`, then `domain-mappings describe`
     (the apex check makes no call).

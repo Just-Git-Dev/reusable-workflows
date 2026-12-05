@@ -27,7 +27,7 @@ FAILURES = []
 GCLOUD = r'''#!/usr/bin/env bash
 echo "gcloud $*" >> "$STUB_DIR/log"
 case "$*" in
-  "auth print-access-token"*) echo tok; exit 0 ;;
+  "auth print-access-token"*) [ -f "$STUB_DIR/tokfail" ] && exit 1; echo tok; exit 0 ;;
   "run services describe "*)
     svc=$4
     if [ -f "$STUB_DIR/svc-$svc.err" ]; then cat "$STUB_DIR/svc-$svc.err" >&2; exit 1; fi
@@ -81,7 +81,7 @@ def mapping_json(service, ready="True", cert="True", age_h=1, msg="waiting for c
 
 
 def run(mappings, *, cname=None, a=None, maps=None, svc_err=None, auth=("example.dev",),
-        dry_run="false", env_name="repo-admin", ref="refs/heads/main", stuck="24"):
+        dry_run="false", env_name="repo-admin", ref="refs/heads/main", stuck="24", tokfail=False):
     """cname/a: {domain: answer}; maps: {domain: json}; svc_err: {service: stderr}."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -90,6 +90,8 @@ def run(mappings, *, cname=None, a=None, maps=None, svc_err=None, auth=("example
             (tmp / "bin" / n).write_text(body)
             (tmp / "bin" / n).chmod(0o755)
         (tmp / "log").write_text("")
+        if tokfail:
+            (tmp / "tokfail").write_text("1")
         (tmp / "authdomains.json").write_text(json.dumps({"domains": [{"id": d} for d in auth]}))
         for d, v in (cname or {}).items():
             (tmp / f"cname-{d}").write_text(v + "\n")
@@ -237,6 +239,9 @@ def main():
     ALL.append(r)
     check("15b permission denied: CANNOT-VERIFY, not 'does not exist'",
           r["rc"] == 1 and "CANNOT-VERIFY" in r["out"] and "does not exist" not in r["out"], r["out"])
+    r = run(ONE, cname=GOOD, tokfail=True)
+    check("15c SA cannot authenticate: exit 1 with the domain-mapper declare-it fix",
+          r["rc"] == 1 and "declare the domain-mapper SA" in r["out"] and not creates(r), r["out"])
     r = run(ONE, cname=GOOD, maps={"a.example.dev": mapping_json("svc-a")})
     ALL.append(r)
     idx = []
