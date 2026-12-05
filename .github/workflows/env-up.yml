@@ -368,7 +368,7 @@ jobs:
 
   verdict:
     name: verdict
-    needs: turnstile
+    needs: [turnstile, f9-environments]
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -410,4 +410,5 @@ jobs:
           PROJECT_ID: ${{ inputs.project_id }}
           REGISTER: ${{ inputs.register_path }}
           ENV_NAME: ${{ inputs.env }}
+          F9_CHANGES: ${{ needs.f9-environments.outputs.changes }}
         run: .repos-src/actions/env-up/verdict.sh

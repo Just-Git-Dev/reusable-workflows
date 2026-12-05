@@ -41,6 +41,10 @@ on:
       github-token:
         description: 'A token to use instead of the App (exactly one credential mode: this or client_id plus the App key)'
         required: false
+    outputs:
+      changes:
+        description: 'JSON array of {repo, action, environment}: one object per write this run made ([] when none)'
+        value: ${{ jobs.repos.outputs.changes }}
 
 permissions:
   contents: read
@@ -62,6 +66,8 @@ jobs:
     environment: ${{ inputs.environment }}
     permissions:
       contents: read
+    outputs:
+      changes: ${{ steps.changes.outputs.changes }}
     steps:
       - name: Refuse unless repo-admin on the main branch
         env:
@@ -294,3 +300,12 @@ jobs:
             echo "applied $verb on $repo"
           done < <(jq -c '.[]' "$RUNNER_TEMP/plan.json")
           echo "Applied **$applied** write action(s)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the writes as the changes output
+        id: changes
+        run: |
+          set -euo pipefail
+          # One object per write action of the plan (the same three verbs the apply step runs);
+          # the caller (env-up) lists the ones outside its own environment.
+          changes=$(jq -c '[.[] | select(.action as $a | ["create-environment","add-branch-policy","remove-branch-policy"] | index($a)) | {repo: .repo, action: .action, environment: (.details.environment // "")}]' "$RUNNER_TEMP/plan.json")
+          echo "changes=$changes" >> "$GITHUB_OUTPUT"

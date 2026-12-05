@@ -2,8 +2,9 @@
 
 ## Index
 
-161 entries total — 151 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+162 entries total — 152 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-05` — [R16: F9 exposes a changes output; env-up's verdict lists changes outside the target environment](#2026-12-05--r16-f9-exposes-a-changes-output-env-ups-verdict-lists-changes-outside-the-target-environment)
 - `2026-12-05` — [RW fix pass after the staging-by-code doc review (R13 amended, R15, R16)](#2026-12-05--rw-fix-pass-after-the-staging-by-code-doc-review-r13-amended-r15-r16)
 - `2026-12-04` — [env-up, cloud-run-domain-mapping and ensure-turnstile specs: nested-uses chaining, register-held modes, two passes, Environment-only Turnstile, domain-mapper identity](#2026-12-04--env-up-cloud-run-domain-mapping-and-ensure-turnstile-specs-nested-uses-chaining-register-held-modes-two-passes-environment-only-turnstile-domain-mapper-identity)
 - `2026-12-04` — [sync-bundle-key tells PERMISSION_DENIED from NOT_FOUND on the bundle describe](#2026-12-04--sync-bundle-key-tells-permission_denied-from-not_found-on-the-bundle-describe)
@@ -277,6 +278,16 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-05 — R16: F9 exposes a changes output; env-up's verdict lists changes outside the target environment
+
+F9 (`repos-environments.yml`) gains an optional workflow_call output `changes`, a JSON array of `{repo, action, environment}`, one per write the run made (`[]` when none). env-up's verdict receives it (`needs: [turnstile, f9-environments]`, env var `F9_CHANGES`) and lists, under "Changes outside the target environment (F9)", every row whose environment differs from `env`; when none differ it prints one line, "No changes outside `<env>`.". Rows for the target environment are not listed.
+
+Why: owner ruling R16 (2026-12-05). F9 converges every registered Environment, so a stage env-up can change prod's Environment (the register wins); that must not happen unseen.
+
+Spec was silent on bad output, so: an empty or unset output counts as none, a malformed one (not a JSON array of objects with string repo, action, environment) fails the verdict (check V5), because a summary that cannot be trusted must not read as "none".
+
+Contract: adding an optional output to F9 is a minor contract change; it ships with the next release stamp. Tests: tests/run_env_up_tests.py cases 20, 21, 18b and the amended 15. Docs: env-up.md (D3, Outputs between jobs, test 18b), repos-environments.md (Outputs).
 
 ## 2026-12-05 — RW fix pass after the staging-by-code doc review (R13 amended, R15, R16)
 

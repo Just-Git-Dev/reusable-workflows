@@ -120,8 +120,15 @@ Owner ruling R16, 2026-12-05: this is intended. An app's env-up runs F9 over ALL
 Environments its register lists, and the register wins: drift in another Environment (for example
 a reviewer added to `prod` by hand) is corrected. So that nothing changes unseen, env-up's
 summary (the verdict job's `$GITHUB_STEP_SUMMARY`) lists every change F9 made outside the target
-environment `env`: one line per repo, Environment and action (`add-branch-policy`,
-`remove-branch-policy`, `create-environment`), or "none". Infra-provisioning knows GCP projects,
+environment `env`. F9 hands env-up its writes as the workflow_call output `changes` (see
+[Outputs](#outputs-between-jobs)). The verdict lists, under the heading "Changes outside the
+target environment (F9)", one line per row of `changes` whose `environment` differs from `env`:
+the repo, the Environment and the action (`add-branch-policy`, `remove-branch-policy`,
+`create-environment`). Rows for `env` itself are not listed there. If no row differs, the summary
+says "No changes outside `<env>`." in one line. An empty output (an empty string, or `[]`) counts
+as no changes. A malformed output (not JSON, not an array, or a row without a string `repo`,
+`action` and `environment`) fails the verdict with an error naming the problem, because a summary
+that cannot be trusted must not read as "none". Infra-provisioning knows GCP projects,
 not environments; GitHub Environments are created only in app repos, by F9.
 
 **D4. The doctor gates the whole chain.** It runs every check before step 1, in the order of the
@@ -219,6 +226,17 @@ doctor-github (no environment)
       -> f8-secrets -> domain-mappings (if domain_mappings) -> turnstile (if turnstile_widget_name)
         -> verdict (environment: repo-admin; runs if every earlier job succeeded or was skipped)
 ```
+
+`verdict` also lists `f9-environments` in its `needs:` (beside `turnstile`), only so that it can
+read F9's `changes` output; this adds no ordering, since F9 is already an ancestor.
+
+## Outputs between jobs
+
+env-up itself exposes no workflow_call output. One value passes between its jobs (R16, D3):
+
+| Output | From | To | Shape | Meaning |
+|---|---|---|---|---|
+| `changes` | `f9-environments` (the F9 callee, [repos-environments.md](repos-environments.md#outputs)) | `verdict`, as the step variable `F9_CHANGES` | JSON array of `{repo, action, environment}`, one per write F9 made; `[]` when it made none | the verdict lists the rows whose `environment` is not the target `env` (D3) |
 
 **The exact `if:` of the jobs after the first optional one.** GitHub skips a job whose `needs`
 includes a skipped job unless its `if:` uses a status function (GitHub's documented `needs`
@@ -405,7 +423,7 @@ per-test table. Add the runner to `make step-bodies`. Each case is first seen fa
 
 **Structure (parse `env-up.yml` with PyYAML, no execution):**
 
-15. Job order by `needs:` is exactly doctor-github → doctor-gcp → f9 → f6 → f5 → f7 → f8 →
+15. Job order by `needs:` (`verdict` additionally needs `f9-environments`, 18b) is exactly doctor-github → doctor-gcp → f9 → f6 → f5 → f7 → f8 →
     domain-mappings → turnstile → verdict.
 16. Every nested `uses:` is `Just-Git-Dev/reusable-workflows/.github/workflows/<x>.yml@vX.Y.Z` with
     `vX.Y.Z` equal to the file's `WORKFLOW_VERSION` stamp; `scripts/stamp_version.py --check`
@@ -421,6 +439,12 @@ per-test table. Add the runner to `make step-bodies`. Each case is first seen fa
     [Jobs](#jobs) (each begins `!failure() && !cancelled()`), so an empty `domain_mappings` with a
     widget set still runs `turnstile` and `verdict`. (That run itself is proven live, not in a
     step test: GitHub's skip propagation cannot be stubbed.)
+18b. `verdict` lists `f9-environments` in `needs:` and passes
+    `${{ needs.f9-environments.outputs.changes }}` to its verdict step as `F9_CHANGES` (through
+    `env:`). The verdict script (D3): no changes (`[]` or empty) prints the one-line "No changes
+    outside `<env>`."; changes only in `env` print the same one line and list no row; mixed
+    changes list exactly the rows of other environments under the heading; malformed output
+    fails the verdict.
 19. No string `cloudflare.com` and no secret whose name contains `DNS` appear in the file.
 
 **Idempotence (DoD item "env-up re-run on a finished stage: zero writes"):** proven live, not in

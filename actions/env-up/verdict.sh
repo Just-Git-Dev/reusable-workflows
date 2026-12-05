@@ -40,9 +40,26 @@ while read -r d R env_secret _; do
   fi
 done <<< "$SERVICES"
 
+# D3: F9 converges every environment; list what it changed outside the target. Empty or unset =
+# none; malformed = a failed verdict (a summary that cannot be trusted must not read as "none").
+E="${ENV_NAME:-<env>}"
+CH="${F9_CHANGES:-}"
+[ -n "$CH" ] || CH="[]"
+printf '%s' "$CH" | jq -e 'type == "array" and all(.[]; type == "object" and (.repo | type) == "string" and (.action | type) == "string" and (.environment | type) == "string")' > /dev/null 2>&1 \
+  || fail V5 "the F9 changes output is malformed (want a JSON array of {repo, action, environment} strings)" "read the f9 job log, then re-run env-up"
+OUTSIDE="$(printf '%s' "$CH" | jq -r --arg e "$E" '.[] | select(.environment != $e) | "- \(.repo): \(.environment): \(.action)"')"
+
 echo "verdict: every deployer, deployed_by line, service and secret is present in $P"
 NEXT="Next (the runbook): the owner's hand steps (the sign-in client, whose id goes into Environment \`${ENV_NAME:-<env>}\` as a variable; third-party secret values into Environment \`${ENV_NAME:-<env>}\`), then the app's sync, provision and deploy."
 echo "$NEXT"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  { echo "### env-up verdict"; echo "all present in $P"; echo; echo "$NEXT"; } >> "$GITHUB_STEP_SUMMARY"
+  {
+    echo "### env-up verdict"; echo "all present in $P"; echo
+    if [ -n "$OUTSIDE" ]; then
+      echo "#### Changes outside the target environment (F9)"; echo; echo "$OUTSIDE"
+    else
+      echo "No changes outside \`$E\`."
+    fi
+    echo; echo "$NEXT"
+  } >> "$GITHUB_STEP_SUMMARY"
 fi

@@ -372,6 +372,79 @@ def verdict_cases():
     check("V4 skips a deploy without env_secret", r["rc"] == 0, r["out"] + r["err"])
 
 
+def rows(*pairs):
+    return json.dumps([{"repo": r, "action": a, "environment": e} for r, a, e in pairs])
+
+
+def changes_cases():
+    print("verdict: F9 changes outside the target environment (D3)")
+    head = "Changes outside the target environment (F9)"
+    for name, val in (("unset", None), ("empty string", ""), ("[]", "[]")):
+        r = verdict(env={} if val is None else {"F9_CHANGES": val})
+        check(f"20 no changes ({name}): rc 0, one line, no heading",
+              r["rc"] == 0 and "No changes outside `stage`." in r["summary"] and head not in r["summary"],
+              r["summary"] + r["err"])
+    r = verdict(env={"F9_CHANGES": rows(("api", "create-environment", "stage"), ("api", "add-branch-policy", "stage"))})
+    check("20 only target-environment changes: not listed, one-line none",
+          r["rc"] == 0 and "No changes outside `stage`." in r["summary"] and "create-environment" not in r["summary"]
+          and head not in r["summary"], r["summary"] + r["err"])
+    r = verdict(env={"F9_CHANGES": rows(("api", "create-environment", "stage"), ("web", "remove-branch-policy", "prod"),
+                                        ("api", "add-branch-policy", "prod"))})
+    s = r["summary"]
+    check("20 mixed: only the out-of-target rows listed under the heading",
+          r["rc"] == 0 and head in s and "web" in s and "remove-branch-policy" in s and "add-branch-policy" in s
+          and "create-environment" not in s and "No changes outside" not in s, s + r["err"])
+    check("20 mixed: each listed row names repo, environment and action",
+          bool(re.search(r"web.*prod.*remove-branch-policy|web.*remove-branch-policy.*prod", s)), s)
+    for name, val in (("not JSON", "{oops"), ("an object", '{"repo":"a"}'),
+                      ("row missing environment", '[{"repo":"a","action":"create-environment"}]'),
+                      ("non-string field", '[{"repo":"a","action":"x","environment":3}]')):
+        r = verdict(env={"F9_CHANGES": val})
+        errs = errors(r)
+        check(f"20 malformed ({name}): verdict fails naming the problem",
+              r["rc"] == 1 and len(errs) == 1 and "changes" in errs[0], (r["rc"], errs))
+
+
+def f9_changes_cases():
+    print("F9 output: changes")
+    f9 = ROOT / ".github" / "workflows" / "repos-environments.yml"
+    doc = yaml.safe_load(f9.read_text())
+    on = doc.get("on", doc.get(True))
+    out = on["workflow_call"].get("outputs", {}).get("changes")
+    steps = doc["jobs"]["repos"].get("steps", [])
+    step = next((s for s in steps if s.get("id") == "changes"), None)
+    check("21 F9 declares workflow_call output changes from the repos job",
+          bool(out) and "jobs.repos.outputs.changes" in out.get("value", "")
+          and "changes" in doc["jobs"]["repos"].get("outputs", {}), out)
+    check("21 F9 has a step id changes",
+          step is not None and "run" in step)
+    if step is None:
+        return
+    w = lambda r, a, **d: {"repo": r, "action": a, "details": d}
+    plans = {
+        "no writes": ([w("a", "in-sync", environment="stage")], []),
+        "empty plan": ([], []),
+        "writes": ([w("a", "create-environment", environment="stage"),
+                    w("a", "add-branch-policy", environment="stage", name="main", type="branch"),
+                    w("b", "remove-branch-policy", environment="prod", name="x", type="branch"),
+                    w("b", "unmanaged-environment", environment="old")],
+                   [{"repo": "a", "action": "create-environment", "environment": "stage"},
+                    {"repo": "a", "action": "add-branch-policy", "environment": "stage"},
+                    {"repo": "b", "action": "remove-branch-policy", "environment": "prod"}]),
+    }
+    for name, (plan, want) in plans.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "plan.json").write_text(json.dumps(plan))
+            e = dict(os.environ, RUNNER_TEMP=str(tmp), GITHUB_OUTPUT=str(tmp / "out"))
+            p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+                               capture_output=True, text=True, env=e, cwd=tmp)
+            o = (tmp / "out").read_text() if (tmp / "out").exists() else ""
+            m = re.search(r"^changes=(.*)$", o, re.M)
+            got = json.loads(m.group(1)) if m else None
+            check(f"21 F9 changes ({name}) = the write actions only", p.returncode == 0 and got == want, (p.stderr, o))
+
+
 def structure_cases():
     print("structure")
     if not WORKFLOW.exists():
@@ -386,8 +459,9 @@ def structure_cases():
              "f7-deploy-scope", "f8-secrets", "domain-mappings", "turnstile", "verdict"]
     need = lambda j: jobs[j].get("needs") if isinstance(jobs[j].get("needs"), list) else [jobs[j].get("needs")]
     check("15 jobs are exactly the spec's ten", list(jobs) == order, list(jobs))
-    check("15 needs chain follows the order",
-          all(need(order[i]) == [order[i - 1]] for i in range(1, len(order))) and "needs" not in jobs[order[0]],
+    check("15 needs chain follows the order (verdict also needs f9, 18b)",
+          all(need(order[i]) == [order[i - 1]] for i in range(1, len(order) - 1)) and "needs" not in jobs[order[0]]
+          and sorted(need("verdict")) == ["f9-environments", "turnstile"],
           {j: jobs[j].get("needs") for j in jobs})
     uses = {j: v["uses"] for j, v in jobs.items() if "uses" in v}
     import stamp_version
@@ -424,6 +498,9 @@ def structure_cases():
           and jobs["turnstile"]["if"] == "${{ %s && inputs.turnstile_widget_name != '' }}" % base
           and jobs["verdict"]["if"] == "${{ %s }}" % base,
           {j: jobs[j].get("if") for j in ("domain-mappings", "turnstile", "verdict")})
+    vstep = next(s for s in jobs["verdict"]["steps"] if s.get("name", "").startswith("Verdict"))
+    check("18b verdict step gets F9_CHANGES from the f9 output through env:",
+          vstep["env"].get("F9_CHANGES") == "${{ needs.f9-environments.outputs.changes }}", vstep["env"])
     check("19 no cloudflare.com and no DNS secret",
           "cloudflare.com" not in text and not re.search(r"secrets\.\w*dns", text, re.I))
     check("concurrency group env-up-<env>, no cancel",
@@ -437,6 +514,8 @@ def structure_cases():
 def main():
     doctor_cases()
     verdict_cases()
+    changes_cases()
+    f9_changes_cases()
     structure_cases()
     print(f"\n{CASES} checks, {len(FAILURES)} failed")
     return 1 if FAILURES else 0
