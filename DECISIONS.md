@@ -2,8 +2,9 @@
 
 ## Index
 
-163 entries total — 153 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+164 entries total — 154 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-07` — [env-up v6.7.0: optional deploy_register_path, a second register for F5-F8 (A5 split into A5a/A5b)](#2026-12-07--env-up-v670-optional-deploy_register_path-a-second-register-for-f5-f8-a5-split-into-a5aa5b)
 - `2026-12-05` — [CI preflight gets a read-only GH_TOKEN (self-callee rule could not ask GitHub)](#2026-12-05--ci-preflight-gets-a-read-only-gh_token-self-callee-rule-could-not-ask-github)
 - `2026-12-05` — [R16: F9 exposes a changes output; env-up's verdict lists changes outside the target environment](#2026-12-05--r16-f9-exposes-a-changes-output-env-ups-verdict-lists-changes-outside-the-target-environment)
 - `2026-12-05` — [RW fix pass after the staging-by-code doc review (R13 amended, R15, R16)](#2026-12-05--rw-fix-pass-after-the-staging-by-code-doc-review-r13-amended-r15-r16)
@@ -279,6 +280,39 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-07 — env-up v6.7.0: optional deploy_register_path, a second register for F5-F8 (A5 split into A5a/A5b)
+
+**What:** `env-up` gets an optional input `deploy_register_path` (default `''`). F9 and the
+environment checks (A5a) read `register_path`. F6, F5, F7, F8, the deploy checks (A5b),
+`doctor-gcp` (B3/B5/B6) and the verdict (V1-V4) read `deploy_register_path`, falling back to
+`register_path` when it is empty. A4 validates both files when they differ. The old A5 splits into
+A5a (environment register) and A5b (deploy register); with one register both run on the same file,
+so the doctor-github pass count goes from 5 to 6. Minor release, v6.7.0: a caller with one register
+changes nothing.
+
+**Why (owner ruling 2026-12-07, "Second input"):** consumer A keeps two registers on purpose. One
+lists GitHub Environments (F9's input) only; the other lists one environment's deploy wiring (F5-F8's
+input) only. Each file's own guard in that repo forbids the other's content. v6.6.0 passed one
+`register_path` to every job, so A5 refused either file alone (the environment file has no `deploys`
+and no SA modes; the deploy file lists no `environments`). That blocked the consumer's stage
+bring-up. F5-F9 already take a register path each, so the change lives entirely in env-up's wiring
+and doctor.
+
+**Rejected:**
+- A third, merged register generated for env-up: it drifts from its two sources and adds a sync
+  step the consumer must remember.
+- Lifting the consumer's guards so one file holds both: the split is deliberate on their side, and
+  it is their file to rule on.
+- Making the second register required: breaks every one-register caller for no gain.
+
+**Also recorded (docs only):** the App-credential open point is partly answered by a consumer's
+F9 v4.0.0 caller run (2026-10-21): the key arrives in a `uses:` job with no environment while the
+repo shows it only in Environment `repo-admin`. That the App ID works as env-up's `client_id`
+stays INFERRED until the first env-up run.
+
+Plan: `plans/2026-12-07-env-up-deploy-register.md`. Spec: `docs/env-up.md` D3, Inputs, A4/A5a/A5b,
+test cases 5, 5a and 20.
 
 ## 2026-12-05 — CI preflight gets a read-only GH_TOKEN (self-callee rule could not ask GitHub)
 

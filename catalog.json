@@ -3044,6 +3044,12 @@
           "required": false,
           "type": "string"
         },
+        "deploy_register_path": {
+          "default": "",
+          "description": "Optional second register F6/F5/F7/F8, the deploy checks and the verdict read (docs/env-up.md D3); empty = register_path",
+          "required": false,
+          "type": "string"
+        },
         "dns_resolver": {
           "default": "1.1.1.1",
           "description": "Resolver the CNAME check asks",
@@ -3100,7 +3106,7 @@
         },
         "register_path": {
           "default": "repos.yaml",
-          "description": "Path of the register in the caller repo",
+          "description": "Path of the register in the caller repo (F9 and the environment checks; also F5-F8 when deploy_register_path is empty)",
           "required": false,
           "type": "string"
         },
