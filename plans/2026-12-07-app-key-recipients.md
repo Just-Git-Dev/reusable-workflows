@@ -1,6 +1,6 @@
 # Plan draft: which shared workflows may receive an App private key — one generated list + a preflight check
 
-**Status:** DRAFT for owner approval in plan mode (from the 2026-12-07 backlog review, reusable-workflows item 3). Nothing built.
+**Status:** APPROVED by the owner in plan mode 2026-12-07; the open questions below are ANSWERED (rulings C-Q1..C-Q4 in `plans/2026-12-07-next-up-three-items.md`). BUILT on branch feat/key-recipients-catalog.
 **Anchor:** `reusable-workflows/TODO.md:"key-recipient guards"` (owner, 2026-10-21). Size M.
 **Review:** checked by a critic against the code; its 15 findings are folded in (`.scratch/doc-review-app-key-recipients.md`).
 **Public repo:** before any of this is committed here, strip consumer identifiers (only "consumer A" is used below).
