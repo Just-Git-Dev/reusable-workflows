@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# VENDORED from claude-config skills/workflow-preflight @ 88f8c3c50c2f — edit canonical, not this copy
+# VENDORED from claude-config skills/workflow-preflight @ f63b787478cc — edit canonical, not this copy
 """Tests for workflow_preflight.py (W1: lint + parity) — stdlib + PyYAML, no runner to install.
 
 Fixtures are synthetic repos built in temp dirs (no checked-in tree, so the vendored copy of
@@ -2405,7 +2405,62 @@ class AppKeyTests(CallsTests):
         self.text = UNKEYED
         self.caller(with_={}, secrets={"APP_KEY": "${{ secrets.SOMETHING_ELSE }}"})
         rc, out = self.calls()
+        self.assertEqual(rc, 0, out)
         self.assertNotIn("APP_KEY_", out)
+
+    def test_expression_environment_fails(self):
+        self.key_caller(with_={"environment": "${{ inputs.env }}"})
+        rc, out = self.calls()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("APP_KEY_ENV", out)
+
+    def test_inherit_unknown_caller_org_is_cannot_verify(self):
+        self.text = KEYED.replace("required: true", "required: false")  # optional: only the key trace can object
+        self.caller(with_={}, secrets="inherit")
+        rc, out = self.calls(repo="")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("CANNOT-VERIFY", out)
+
+    def test_inherit_unknown_caller_org_without_key_is_not_flagged(self):
+        self.text = UNKEYED.replace("required: true", "required: false")
+        self.caller(with_={}, secrets="inherit")
+        rc, out = self.calls(repo="")
+        self.assertEqual(rc, 0, out)
+
+    def test_inherit_cross_org_adds_no_app_key_finding(self):
+        self.caller(with_={}, secrets="inherit")
+        rc, out = self.calls()  # caller org my-org, callee org Just-Git-Dev
+        self.assertNotIn("APP_KEY_", out)
+
+    def test_lowercase_secret_reference_is_recognised(self):
+        self.key_caller(secrets={"APP_KEY": "${{ secrets.release_app_key }}"})
+        rc, out = self.calls()
+        self.assertEqual(rc, 0, out)
+        self.key_caller(secrets={"APP_KEY": "${{ secrets.release_app_key }}"}, with_={"environment": "stage"})
+        rc, out = self.calls()
+        self.assertIn("APP_KEY_ENV", out)
+
+    def test_lowercase_passed_secret_name_is_not_wrong_secret(self):
+        self.key_caller(name="app_key")
+        rc, out = self.calls()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("APP_KEY_WRONG_SECRET", out)
+
+    def test_environment_input_name_is_case_insensitive(self):
+        self.key_caller(with_={"Environment": "stage"})
+        rc, out = self.calls()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("APP_KEY_ENV", out)
+
+    def test_passed_secret_unresolved_is_cannot_verify_even_if_another_is_found(self):
+        self.text = NESTING.replace("      OUTER_KEY: {required: true}",
+                                    "      OUTER_KEY: {required: true}\n      APP_KEY: {required: false}").replace(
+            "jobs:\n", "jobs:\n  direct:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/create-github-app-token@"
+            "0123456789012345678901234567890123456789\n        with:\n          private-key: ${{ secrets.APP_KEY }}\n", 1)
+        self.key_caller(name="OUTER_KEY")  # inner.yml is not fetchable
+        rc, out = self.calls()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("CANNOT-VERIFY", out)
 
     def test_bad_app_keys_config_is_rejected(self):
         self.cfg(app_keys={"K": {"environments": []}})

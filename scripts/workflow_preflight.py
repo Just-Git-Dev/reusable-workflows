@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# VENDORED from claude-config skills/workflow-preflight @ 300a467c238c — edit canonical, not this copy
+# VENDORED from claude-config skills/workflow-preflight @ a4a7d7ff3527 — edit canonical, not this copy
 """workflow-preflight: stop GitHub Actions failures before push (`lint`, `parity`, `refs`, `calls`, `dispatch-check`, `triggers`).
 
 Canonical copy lives in claude-config `skills/workflow-preflight/scripts/`; repos carry a stamped
@@ -1279,33 +1279,49 @@ def environment_rule(text, load):
 def app_key_findings(where, uses, callee_text, call, app_keys, load, same_org):
     """(findings, cannot_verify) for one remote call whose callee text is `callee_text`. Inert unless the
     call passes a configured key by name, or is a same-org `secrets: inherit`."""
+    # `same_org`: True / False / None (caller org unknown). Secret and input names are case-insensitive.
     sec, name = call["secrets"], uses.split("@")[0]
-    passing = ([(n, k) for n, v in sec.items() for k in app_keys if _uses_expr(v, "secrets", k)]
+    passing = ([(n, k) for n, v in sec.items() for k in app_keys
+                if re.search(r"\bsecrets\.(?:" + re.escape(k) + r")(?![A-Za-z0-9_-])", str(v or ""), re.I)]
                if isinstance(sec, dict) else [])
-    inherit = sec == "inherit" and same_org
+    inherit = sec == "inherit" and same_org is not False  # cross-org inherit passes nothing: no key moves
     if not passing and not inherit:
         return [], []
     try:
         found, unresolved = trace_app_key_secrets(callee_text, load)
+        doc = yaml.safe_load(callee_text)
+        triggers = doc.get("on", doc.get(True)) or {}
+        declared = list(((triggers.get("workflow_call") or {}).get("secrets") or {}))
     except (yaml.YAMLError, AttributeError, TypeError) as e:
         return [], [f"CANNOT-VERIFY {where}: {uses}: the App-key trace could not parse the callee: {e}"]
-    if unresolved and not found:
-        return [], [f"CANNOT-VERIFY {where}: {uses}: App-key trace could not read {unresolved}"]
     out = []
     if inherit:
+        if unresolved and not found:
+            return [], [f"CANNOT-VERIFY {where}: {uses}: App-key trace could not read {unresolved}"]
+        if found and same_org is None:
+            return [], [f"CANNOT-VERIFY {where}: caller org unknown, so `secrets: inherit` into {name} (which mints with "
+                        f"{sorted(found)}) cannot be judged; pass --repo O/R"]
         if found:
             out.append(f"APP_KEY_INHERIT {where}: `secrets: inherit` into {name}, which mints with its secret "
                        f"{sorted(found)}: inherit would hand it every secret, so pass the secrets by name")
         return out, []
+    found_lc = {f.lower() for f in found}
     for n, k in passing:
+        decl = next((d for d in declared if d.lower() == n.lower()), None)
+        if decl is not None and decl not in found:
+            own = []
+            if _flows_to_mint(doc, "secrets", decl, load, TRACE_DEPTH, own) is None and own:
+                return [], [f"CANNOT-VERIFY {where}: {uses}: App-key trace of secrets.{decl} could not read {sorted(set(own))}"]
+        if unresolved and not found:
+            return [], [f"CANNOT-VERIFY {where}: {uses}: App-key trace could not read {unresolved}"]
         if not found:
             out.append(f"APP_KEY_NO_RECIPIENT {where}: {k} is passed as secrets.{n} to {name}, which has no secret "
                        f"input reaching create-github-app-token's private-key")
             continue
-        if n not in found:
+        if n.lower() not in found_lc:
             out.append(f"APP_KEY_WRONG_SECRET {where}: {k} is passed as secrets.{n} to {name}; its App-key secret is {sorted(found)}")
             continue
-        env = call["with"].get("environment")
+        env = next((v for w, v in call["with"].items() if str(w).lower() == "environment"), None)
         if env is None:
             env = environment_rule(callee_text, load)["default"]
         env = str(env)
@@ -1419,7 +1435,7 @@ def cmd_calls(root, args):
                 except CalleeUnavailable:
                     return None
             ak_f, ak_cannot = app_key_findings(where, uses, text, c, app_keys, load,
-                                               bool(caller_org) and callee_org == caller_org)
+                                               (callee_org == caller_org) if caller_org else None)
             findings.extend(ak_f + ak_cannot)
         sec = c["secrets"]
         required = [n for n, d in k["secrets"].items() if d.get("required")]
