@@ -290,12 +290,14 @@ def main():
     hosts = set(re.findall(r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\.(?:com|dev|io|net|org|app|test|local)\b", allsrc))
     check("no domain literal", not (hosts - {"api.cloudflare.com", "github.com", "docs.github.com"}), sorted(hosts))
     check("no org literal beyond the platform's own", not re.search(r"\bacme-org\b", allsrc), "")
-    check("write mint: exactly environments write, secrets read, actions-variables read",
-          perms.get("write") == {"permission-environments": "write", "permission-secrets": "read",
-                                 "permission-actions-variables": "read"}, perms)
-    check("dry mint: exactly environments read, secrets read, actions-variables read",
-          perms.get("dry") == {"permission-environments": "read", "permission-secrets": "read",
-                               "permission-actions-variables": "read"}, perms)
+    # actions: read is the ONLY permission that serves GET repos/{o}/{r}/environments/<env> (the
+    # T3 preflight); environments: write does not (first live run answered 403; docs "Secrets" table).
+    check("write mint: exactly environments write, actions read, secrets read, actions-variables read",
+          perms.get("write") == {"permission-environments": "write", "permission-actions": "read",
+                                 "permission-secrets": "read", "permission-actions-variables": "read"}, perms)
+    check("dry mint: exactly environments read, actions read, secrets read, actions-variables read",
+          perms.get("dry") == {"permission-environments": "read", "permission-actions": "read",
+                               "permission-secrets": "read", "permission-actions-variables": "read"}, perms)
     check("every workflow run: declares shell: bash",
           wf is not None and all(s.get("shell") == "bash" for s in wf["jobs"]["ensure"]["steps"] if "run" in s), "")
     check("no create-environment call in any step body", not re.search(r"-X\s+PUT|--method\s+PUT", allsrc), "")

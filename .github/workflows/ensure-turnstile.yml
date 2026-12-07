@@ -151,7 +151,7 @@ jobs:
 
       # Two mints, one per run kind; exactly one runs. The write token carries environments:write
       # (the permission that writes a secret or variable INSIDE an existing Environment) and nothing
-      # more than the two reads the preflights need. The dry run's token cannot write at all.
+      # more than the three reads the preflights need (docs/ensure-turnstile.md, per-call table). The dry run's token cannot write at all.
       - name: Mint App token (write)
         id: token_write
         if: ${{ !inputs.dry_run && inputs.client_id != '' }}
@@ -162,8 +162,9 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ inputs.secret_repo }},${{ inputs.sitekey_repo }}
           permission-environments: write
+          permission-actions: read  # GET .../environments/<env> (preflight); environments:* does NOT serve it
           permission-secrets: read
-          permission-actions-variables: read
+          permission-actions-variables: read  # not a declared input (runner warns); the action forwards it
 
       - name: Mint App token (read-only, dry run)
         id: token_dry
@@ -175,6 +176,7 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ inputs.secret_repo }},${{ inputs.sitekey_repo }}
           permission-environments: read
+          permission-actions: read
           permission-secrets: read
           permission-actions-variables: read
 
