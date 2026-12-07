@@ -220,17 +220,24 @@ def generator_cases():
         rc, out = run_check()
         check("--check passes on the unmodified tree", rc == 0, out)
 
-        new = wf("app_key", direct("app_key")).replace("name: t", "name: brand-new-key-taker")
-        (tree / ".github" / "workflows" / "brand-new-key-taker.yml").write_text(new)
+        # Repoint an existing mint's private-key to ANOTHER secret the workflow already declares: its
+        # contract (inputs, secrets, jobs) is unchanged, so only `key_recipients` can make catalog.json stale.
+        target = tree / ".github" / "workflows" / "distribute-env-secrets.yml"
+        text = target.read_text()
+        old, new_ref = "private-key: ${{ secrets.app_key }}", "private-key: ${{ secrets.github-token }}"
+        check("fixture: distribute-env-secrets mints with secrets.app_key", text.count(old) == 1, text.count(old))
+        target.write_text(text.replace(old, new_ref))
         rc, out = run_check()
-        check("--check fails when a workflow gains a key input and catalog.json is not regenerated",
+        check("--check fails when only the key secret of a workflow changes and catalog.json is not regenerated",
               rc == 1 and "stale" in out, (rc, out))
 
         p = subprocess.run([sys.executable, str(SCRIPT), "--root", str(tree)], capture_output=True, text=True, timeout=120)
         rc, out = run_check()
         check("regenerating makes --check pass again", p.returncode == 0 and rc == 0, (p.returncode, p.stdout, out))
         fresh = json.loads((tree / "catalog.json").read_text())
-        check("the new workflow is listed once regenerated", "brand-new-key-taker" in fresh["key_recipients"])
+        check("the recipient's secret follows the repointed key",
+              fresh["key_recipients"]["distribute-env-secrets"]["secret"] == "github-token",
+              fresh["key_recipients"].get("distribute-env-secrets"))
 
 
 def main():
