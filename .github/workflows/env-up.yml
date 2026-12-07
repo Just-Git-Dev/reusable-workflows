@@ -142,7 +142,7 @@ concurrency:
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
-  WORKFLOW_VERSION: v6.6.0
+  WORKFLOW_VERSION: v6.7.0
 
 defaults:
   run:
@@ -278,7 +278,7 @@ jobs:
   f9-environments:
     name: F9 environments
     needs: doctor-gcp
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@v6.6.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@v6.7.0
     with:
       register: ${{ inputs.register_path }}
       environment: ${{ inputs.environment }}
@@ -290,7 +290,7 @@ jobs:
   f6-service-accounts:
     name: F6 service accounts
     needs: f9-environments
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-service-accounts.yml@v6.6.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-service-accounts.yml@v6.7.0
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
@@ -301,7 +301,7 @@ jobs:
   f5-wif-link:
     name: F5 WIF link
     needs: f6-service-accounts
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-wif-link.yml@v6.6.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-wif-link.yml@v6.7.0
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
@@ -314,7 +314,7 @@ jobs:
   f7-deploy-scope:
     name: F7 deploy scope
     needs: f5-wif-link
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-deploy-scope.yml@v6.6.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-deploy-scope.yml@v6.7.0
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
@@ -326,7 +326,7 @@ jobs:
   f8-secrets:
     name: F8 secrets
     needs: f7-deploy-scope
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-secrets.yml@v6.6.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-secrets.yml@v6.7.0
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
@@ -341,7 +341,7 @@ jobs:
     name: domain mappings
     needs: f8-secrets
     if: ${{ !failure() && !cancelled() && inputs.domain_mappings != '' }}
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/cloud-run-domain-mapping.yml@v6.6.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/cloud-run-domain-mapping.yml@v6.7.0
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.domain_mapper_service_account }}
@@ -355,7 +355,7 @@ jobs:
     name: Turnstile
     needs: domain-mappings
     if: ${{ !failure() && !cancelled() && inputs.turnstile_widget_name != '' }}
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-turnstile.yml@v6.6.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-turnstile.yml@v6.7.0
     with:
       env: ${{ inputs.env }}
       widget_name: ${{ inputs.turnstile_widget_name }}
