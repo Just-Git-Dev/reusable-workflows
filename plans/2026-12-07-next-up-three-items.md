@@ -50,7 +50,7 @@ Every brief: commit a `wip/` checkpoint first; never run git checkout/restore/st
 
 ## Verification
 - Each builder: red run captured before code; green `make ci` (engine), `make ci` (IP, imports real engine), rw `actionlint` + SHA-pin + `gen_catalog.py --check` + `make ci`, preflight self-tests. State test counts.
-- Live: next new-project dry-run (automahn-staging, on hold) green with no waiver (A); next apply that creates an SA green and the SA holds every role, read back with `get-iam-policy` (B); a consumer's preflight run with the check on, green, plus one seeded wrong-destination fixture red (C). Until then each is "shipped, not proven live".
+- Live: next new-project dry-run (on hold) green with no waiver (A); next apply that creates an SA green and the SA holds every role, read back with `get-iam-policy` (B); a consumer's preflight run with the check on, green, plus one seeded wrong-destination fixture red (C). Until then each is "shipped, not proven live".
 - Queue files ticked with evidence (PR, run id) per item.
 
 ## Out of scope
