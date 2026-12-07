@@ -124,8 +124,14 @@ GCP_ENV = {
 VERDICT_ENV = {"PROJECT_ID": "proj", "REGISTER": "repos.yaml", "ENV_NAME": "stage"}
 
 
-def run(script, env, overrides=(), reg=None, raw_register=None):
-    """Run actions/env-up/<script> with stubs. Returns dict(rc, out, err, log)."""
+def run(script, env, overrides=(), reg=None, raw_register=None, deploy_reg=None):
+    """Run actions/env-up/<script> with stubs. Returns dict(rc, out, err, log).
+
+    deploy_reg (D3, v6.7.0): a dict is written to repos.deploy.yaml, a str is written raw, False
+    leaves the file absent; in all three cases DEPLOY_REGISTER=repos.deploy.yaml. None: no second
+    register, DEPLOY_REGISTER unset (the one-register caller)."""
+    if deploy_reg is not None:
+        env = dict(env, DEPLOY_REGISTER="repos.deploy.yaml")
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / "bin").mkdir()
@@ -139,6 +145,10 @@ def run(script, env, overrides=(), reg=None, raw_register=None):
             (tmp / "repos.yaml").write_text(json.dumps(reg or register()))
         elif raw_register is not False:
             (tmp / "repos.yaml").write_text(raw_register)
+        if isinstance(deploy_reg, dict):
+            (tmp / "repos.deploy.yaml").write_text(json.dumps(deploy_reg))
+        elif isinstance(deploy_reg, str):
+            (tmp / "repos.deploy.yaml").write_text(deploy_reg)
         e = dict(os.environ, PATH=f"{tmp}/bin:{Path(sys.executable).parent}:{os.environ['PATH']}", STUB_LOG=str(tmp / "log"),
                  STUB_TABLE=str(tmp / "table.json"), GITHUB_STEP_SUMMARY=str(tmp / "summary"))
         e.update(env)
@@ -195,8 +205,8 @@ def doctor_cases():
     print("doctor: all present")
     r = gh()
     m = nf(r["out"])
-    check("1a doctor-github all present: rc 0, 'doctor: 5 checks passed'",
-          r["rc"] == 0 and m and m.group(1) == "5", f"rc={r['rc']} {r['out']} {r['err']}")
+    check("1a doctor-github all present: rc 0, 'doctor: 6 checks passed' (A1-A4, A5a, A5b)",
+          r["rc"] == 0 and m and m.group(1) == "6", f"rc={r['rc']} {r['out']} {r['err']}")
     check("1b doctor-github writes nothing", no_writes(r["log"])[0], no_writes(r["log"])[1])
     r = gcp()
     m = nf(r["out"])
@@ -233,23 +243,23 @@ def doctor_cases():
     fails("2 A4 register invalid", gh(reg=register(version=2)), "A4", "fix `repos.yaml`")
     reg = register()
     reg["repos"][2]["environments"] = [{"name": "prod", "branches": ["main"]}]
-    fails("2 A5 no repo lists env", gh(reg=dict(reg, repos=[reg["repos"][2]])), "A5", "add `stage` to `environments`")
+    fails("2 A5a no repo lists env", gh(reg=dict(reg, repos=[reg["repos"][2]])), "A5a", "add `stage` to `environments`")
     reg = register(defaults={"mode": "report"})
     reg["repos"][0]["mode"] = "enforce"
-    e = fails("5 A5 deploys repo in report (inherited)", gh(reg=reg), "A5", "register PR")
-    check("5 A5 names the repo", e and "api" in e[0], e)
+    e = fails("5 A5a deploys repo in report (inherited; A5a judged first)", gh(reg=reg), "A5a", "register PR")
+    check("5 A5a names the repo", e and "api" in e[0], e)
     reg = register()
     reg["repos"].append({"name": "docs", "environments": [{"name": "stage", "branches": ["main"]}], "mode": "report"})
-    e = fails("5 A5 env-listing repo without deploys in report", gh(reg=reg), "A5", "register PR")
-    check("5 A5 names docs", e and "docs" in e[0], e)
+    e = fails("5 A5a env-listing repo without deploys in report", gh(reg=reg), "A5a", "register PR")
+    check("5 A5a names docs", e and "docs" in e[0], e)
     reg = register()
     reg["repos"][2]["environments"] = [{"name": "prod", "branches": ["main"]}]
-    e = fails("5 A5 sitekey repo lacks env", gh(reg=reg), "A5", "add `stage` to `environments`")
-    check("5 A5 names ui", e and "ui" in e[0], e)
+    e = fails("5 A5a sitekey repo lacks env", gh(reg=reg), "A5a", "add `stage` to `environments`")
+    check("5 A5a names ui", e and "ui" in e[0], e)
     reg = register(defaults={"mode": "report"})
     for rp in reg["repos"]:
         rp["mode"] = "enforce"
-    fails("5 A5 F6 unit (defaults.mode) in report", gh(reg=reg), "A5", "register PR")
+    fails("5 A5b F6 unit (defaults.mode) in report", gh(reg=reg), "A5b", "register PR")
 
     fails("2 B1 app_key empty", gcp(env={"APP_KEY": ""}), "B1", "app_key")
     fails("2 B1 both modes", gcp(env={"CRED_GITHUB_TOKEN": "tok"}), "B1", "app_key")
@@ -348,6 +358,82 @@ def gcp_dm_perm():
     request body, so drop the permission for every testIamPermissions call; B4 passes because
     B4 does not ask for it."""
     return gcp([{"m": "testIamPermissions", "out": "@ALLOW-MINUS:run.domainmappings.create"}])
+
+
+def env_register(**kw):
+    """The environment register of a two-register project (D3): `environments` only, no
+    `deploys`, no `service_accounts`, no `defaults` (each repo carries its own mode)."""
+    reg = {"version": 1, "org": "Example-Org", "repos": [
+        {"name": n, "mode": "enforce", "environments": [{"name": "stage", "branches": ["main"]}]}
+        for n in ("root", "api", "ui")]}
+    reg.update(kw)
+    return reg
+
+
+def deploy_register(**kw):
+    """The deploy register of a two-register project (D3): `deploys` and `service_accounts`,
+    `defaults.mode: enforce`, no `environments`."""
+    reg = {"version": 1, "org": "Example-Org", "defaults": {"mode": "enforce"},
+           "service_accounts": [{"name": "api-deployer", "description": "deploys api"}],
+           "repos": [
+               {"name": "api", "deploys": [{"cloud_run": "api", "region": "europe-west1", "env_secret": True,
+                                            "runtime_service_account": "api-run"}]},
+               {"name": "ui", "deploys": [{"cloud_run": "issuer", "region": "europe-west1",
+                                           "runtime_service_account": "issuer-run"}]}]}
+    reg.update(kw)
+    return reg
+
+
+def two_register_cases():
+    print("two registers (D3, deploy_register_path)")
+    r = gh(reg=env_register(), deploy_reg=deploy_register())
+    m = nf(r["out"])
+    check("5a split registers pass doctor-github: rc 0, 6 checks passed",
+          r["rc"] == 0 and m and m.group(1) == "6", f"rc={r['rc']} {r['out']} {r['err']}")
+    e = errors(gh(reg=env_register()))
+    check("5a non-vacuous: the environment register alone fails A5b (F6 resolves to report)",
+          len(e) == 1 and "A5b " in e[0], e)
+    e = errors(gh(reg=deploy_register()))
+    check("5a non-vacuous: the deploy register alone fails A5a (no repo lists stage)",
+          len(e) == 1 and "A5a " in e[0], e)
+
+    reg = env_register()
+    reg["repos"][2]["mode"] = "report"
+    e = fails("5a A5a env-register repo in report, deploy register fine",
+              gh(reg=reg, deploy_reg=deploy_register()), "A5a", "register PR")
+    check("5a A5a names ui", e and "ui" in e[0], e)
+    reg = env_register()
+    reg["repos"][2]["environments"] = [{"name": "prod", "branches": ["main"]}]
+    fails("5a A5a Turnstile sitekey repo lacks stage in the env register",
+          gh(reg=reg, deploy_reg=deploy_register()), "A5a", "add `stage` to `environments`")
+    dreg = deploy_register()
+    dreg["repos"][0]["mode"] = "report"
+    e = fails("5a A5b deploys repo in report in the deploy register",
+              gh(reg=env_register(), deploy_reg=dreg), "A5b", "register PR")
+    check("5a A5b names api", e and "api" in e[0], e)
+    dreg = deploy_register(defaults={"mode": "report"})
+    for rp in dreg["repos"]:
+        rp["mode"] = "enforce"
+    fails("5a A5b F6 in report in the deploy register",
+          gh(reg=env_register(), deploy_reg=dreg), "A5b", "F6")
+    fails("5a A4 deploy register missing", gh(reg=env_register(), deploy_reg=False), "A4", "repos.deploy.yaml")
+    fails("5a A4 deploy register invalid", gh(reg=env_register(), deploy_reg=deploy_register(version=2)),
+          "A4", "repos.deploy.yaml")
+    r = gh(env={"DEPLOY_REGISTER": ""})
+    check("5a empty DEPLOY_REGISTER = one register: rc 0, 6 checks passed",
+          r["rc"] == 0 and nf(r["out"]) and nf(r["out"]).group(1) == "6", r["out"] + r["err"])
+
+    r = gcp(reg=env_register(), deploy_reg=deploy_register())
+    check("5a doctor-gcp reads services from the deploy register: 11 checks, issuer-run probed",
+          r["rc"] == 0 and nf(r["out"]) and nf(r["out"]).group(1) == "11"
+          and "service-accounts describe issuer-run" in r["log"], r["out"] + r["err"])
+    fails("5a B5 fails on a runtime account only the deploy register lists",
+          gcp([{"m": "service-accounts describe issuer-run", "rc": 1, "err": "NOT_FOUND"}],
+              reg=env_register(), deploy_reg=deploy_register()), "B5", "issuer-run")
+    r = verdict([{"m": "secrets describe api-env", "rc": 1, "err": "NOT_FOUND"}],
+                reg=env_register(), deploy_reg=deploy_register())
+    e = errors(r)
+    check("5a verdict reads the deploy register: V4 on api-env", r["rc"] == 1 and e and "V4 " in e[0], e)
 
 
 def verdict_cases():
@@ -506,6 +592,23 @@ def structure_cases():
     check("concurrency group env-up-<env>, no cancel",
           doc.get("concurrency", {}).get("cancel-in-progress") is False
           and "env-up-" in str(doc.get("concurrency", {}).get("group")), doc.get("concurrency"))
+    dri = wc["inputs"].get("deploy_register_path", {})
+    check("20 deploy_register_path is optional, default ''",
+          dri.get("required", False) is False and dri.get("default") == "" and dri.get("type") == "string", dri)
+    fb = "${{ inputs.deploy_register_path || inputs.register_path }}"
+    check("20 F6/F5/F7/F8 pass the deploy register with the register_path fallback",
+          all(jobs[j]["with"].get("register_path") == fb
+              for j in ("f6-service-accounts", "f5-wif-link", "f7-deploy-scope", "f8-secrets")),
+          {j: jobs[j]["with"].get("register_path") for j in ("f6-service-accounts", "f5-wif-link",
+                                                             "f7-deploy-scope", "f8-secrets")})
+    check("20 F9 still gets register_path", jobs["f9-environments"]["with"].get("register") == "${{ inputs.register_path }}",
+          jobs["f9-environments"]["with"].get("register"))
+    envs = {j: [s.get("env", {}) for s in jobs[j]["steps"] if "REGISTER" in s.get("env", {})]
+            for j in ("doctor-github", "doctor-gcp", "verdict")}
+    check("20 doctor-github, doctor-gcp, verdict get REGISTER and DEPLOY_REGISTER through env:",
+          all(v and all(e.get("REGISTER") == "${{ inputs.register_path }}"
+                        and e.get("DEPLOY_REGISTER") == "${{ inputs.deploy_register_path }}" for e in v)
+              for v in envs.values()), envs)
     runs = [s for j in jobs.values() for s in j.get("steps", []) if "run" in s]
     check("every run: body takes values through env:, never ${{ }}",
           all("${{" not in s["run"] for s in runs), [s["run"] for s in runs if "${{" in s["run"]])
@@ -513,6 +616,7 @@ def structure_cases():
 
 def main():
     doctor_cases()
+    two_register_cases()
     verdict_cases()
     changes_cases()
     f9_changes_cases()

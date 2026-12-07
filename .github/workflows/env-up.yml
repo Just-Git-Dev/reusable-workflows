@@ -44,10 +44,15 @@ on:
         type: string
         required: true
       register_path:
-        description: 'Path of the register in the caller repo'
+        description: 'Path of the register in the caller repo (F9 and the environment checks; also F5-F8 when deploy_register_path is empty)'
         type: string
         required: false
         default: repos.yaml
+      deploy_register_path:
+        description: 'Optional second register F6/F5/F7/F8, the deploy checks and the verdict read (docs/env-up.md D3); empty = register_path'
+        type: string
+        required: false
+        default: ''
       environment:
         description: 'The caller environment; must be repo-admin'
         type: string
@@ -173,7 +178,7 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --disable-pip-version-check -r .repos-src/requirements-ci.txt
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
-      - name: Doctor, GitHub side (A1-A5)
+      - name: Doctor, GitHub side (A1-A5b)
         env:
           GH_TOKEN: ${{ github.token }}
           ENV_NAME: ${{ inputs.env }}
@@ -191,6 +196,7 @@ jobs:
           TS_SITEKEY_VAR: ${{ inputs.turnstile_sitekey_variable }}
           TS_ACCOUNT: ${{ inputs.cloudflare_account_id }}
           REGISTER: ${{ inputs.register_path }}
+          DEPLOY_REGISTER: ${{ inputs.deploy_register_path }}
           REPOS_SRC: .repos-src
         run: .repos-src/actions/env-up/doctor-github.sh
 
@@ -253,6 +259,7 @@ jobs:
           DM_SA: ${{ inputs.domain_mapper_service_account }}
           ENV_NAME: ${{ inputs.env }}
           REGISTER: ${{ inputs.register_path }}
+          DEPLOY_REGISTER: ${{ inputs.deploy_register_path }}
           WIF_OUTCOME: ${{ steps.sa.outcome }}
           DM_WIF_OUTCOME: ${{ steps.dm.outcome }}
           DM_TOKEN: ${{ steps.dm.outputs.access_token }}
@@ -288,7 +295,7 @@ jobs:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
       project_id: ${{ inputs.project_id }}
-      register_path: ${{ inputs.register_path }}
+      register_path: ${{ inputs.deploy_register_path || inputs.register_path }}
       environment: ${{ inputs.environment }}
 
   f5-wif-link:
@@ -301,7 +308,7 @@ jobs:
       project_id: ${{ inputs.project_id }}
       project_number: ${{ inputs.project_number }}
       pool: ${{ inputs.pool }}
-      register_path: ${{ inputs.register_path }}
+      register_path: ${{ inputs.deploy_register_path || inputs.register_path }}
       environment: ${{ inputs.environment }}
 
   f7-deploy-scope:
@@ -312,7 +319,7 @@ jobs:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
       project_id: ${{ inputs.project_id }}
-      register_path: ${{ inputs.register_path }}
+      register_path: ${{ inputs.deploy_register_path || inputs.register_path }}
       placeholder_image: ${{ inputs.placeholder_image }}
       environment: ${{ inputs.environment }}
 
@@ -324,7 +331,7 @@ jobs:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
       project_id: ${{ inputs.project_id }}
-      register_path: ${{ inputs.register_path }}
+      register_path: ${{ inputs.deploy_register_path || inputs.register_path }}
       prune: false
       replication: ${{ inputs.replication }}
       environment: ${{ inputs.environment }}
@@ -409,6 +416,7 @@ jobs:
         env:
           PROJECT_ID: ${{ inputs.project_id }}
           REGISTER: ${{ inputs.register_path }}
+          DEPLOY_REGISTER: ${{ inputs.deploy_register_path }}
           ENV_NAME: ${{ inputs.env }}
           F9_CHANGES: ${{ needs.f9-environments.outputs.changes }}
         run: .repos-src/actions/env-up/verdict.sh

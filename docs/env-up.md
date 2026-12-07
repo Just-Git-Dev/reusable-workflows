@@ -104,12 +104,29 @@ So "report → enforce" is the **project's one-time adoption step** (a register 
 report run), done once per project, before its first `env-up`. A project already in `enforce`
 for prod brings up every new environment in `enforce` directly, which is ruling 24's "stage is born
 in the end state". The doctor refuses a run whose register would make the chain a no-op
-(check A5). This keeps the existing rule; nothing is superseded.
+(checks A5a and A5b). This keeps the existing rule; nothing is superseded.
 
 **D3. One register; F5-F8 act on one environment per call, F9 on all.** The register (`repos.yaml`) is project-wide; what
 changes per environment is the GCP project (`project_id`, `project_number`, `pool`) and the
 `repo-admin` identity in it. F5-F8 already take those as inputs, so the same register serves every
 environment. `public: true` is a register key on a `deploys` entry, not an F7 input.
+
+**One register by default, optionally a second one for F5-F8** (owner ruling, 2026-12-07; v6.7.0).
+A project may keep its registers split by role: one file lists the GitHub Environments (F9's
+input) and another lists the deploy wiring of one environment (`deploys`, `service_accounts`,
+`defaults.mode`; F5-F8's input). For example, `repos.yaml` lists `environments` only and
+`deploy/repos.stage.yaml` lists the stage `deploys` only. The optional input
+`deploy_register_path` names the second file. When it is set:
+
+- F9 and the environment checks (A5a) read `register_path`;
+- F6, F5, F7, F8, the deploy checks (A5b), `doctor-gcp` (B3, B5, B6) and the verdict (V1-V4) read
+  `deploy_register_path`;
+- A4 validates both files.
+
+When it is empty (the default), every reader uses `register_path`, exactly as before. A caller with
+one register changes nothing. Neither file is merged into the other: a third, merged file would
+drift from its sources, and each file's own guard (in the consumer) forbids the other's content on
+purpose.
 
 F9 is the exception: it is GitHub-side and takes no environment name (its inputs are `register`,
 `environment` (the caller environment) and `client_id`). It converges **every** environment of
@@ -176,7 +193,8 @@ Turnstile job left on its default would report `would create` forever while env-
 | `project_id` | yes | | doctor, F6, F5, F7, F8, mappings | this environment's GCP project id |
 | `project_number` | yes | | doctor, F5 | digits only |
 | `pool` | yes | | doctor, F5 | the pool id the repo principalSets live in |
-| `register_path` | no | `repos.yaml` | doctor, F9 (`register`), F6, F5, F7, F8 | the register |
+| `register_path` | no | `repos.yaml` | doctor (A4, A5a), F9 (`register`); also every reader of `deploy_register_path` when that is empty | the register (D3). With one register, the only register |
+| `deploy_register_path` | no | `''` (= `register_path`) | doctor (A4, A5b, B3, B5, B6), F6, F5, F7, F8, verdict | the register F5-F8 read, when the project keeps its deploy wiring in a second file (D3). Empty: those readers use `register_path` |
 | `environment` | no | `repo-admin` | all GitHub-gated jobs | the caller environment; must be `repo-admin` |
 | `client_id` | no | `''` | doctor, F9, Turnstile | the automation App's client id (App mode) |
 | `placeholder_image` | no | F7's default | F7 | image a new service is first created with |
@@ -278,7 +296,9 @@ cannot tell "missing" from "I may not look" (a permission error) never reports "
 as `CANNOT-VERIFY` with the error text, except where the table says it warns.
 
 Notation: `P` = `project_id`, `SA` = `service_account`, `R` = region of a `deploys` entry,
-`d` = a `cloud_run` name from the register, `<root>` = the calling repo.
+`d` = a `cloud_run` name from the deploy register, `<root>` = the calling repo. The **environment
+register** is `register_path`; the **deploy register** is `deploy_register_path`, or `register_path`
+when that is empty (D3). With one register both names mean the same file.
 
 ### Job `doctor-github` (no environment; `GITHUB_TOKEN`, `actions: read`)
 
@@ -287,8 +307,9 @@ Notation: `P` = `project_id`, `SA` = `service_account`, `R` = region of a `deplo
 | A1 | run is on `main` | `[ "$GITHUB_REF" = refs/heads/main ]` | "dispatch env-up from `main`: the `repo-admin` identity admits only `main`" |
 | A2 | inputs well-formed | `env` regex and not `repo-admin`/`release`; `project_number` all digits; `pool` `^[a-z0-9-]{4,32}$`; each `domain_mappings` line has exactly 3 fields; `domain_mapper_service_account` set exactly when `domain_mappings` is; Turnstile inputs all set or `turnstile_widget_name` empty; exactly one GitHub credential mode is configured (`client_id` set ⇔ `github-token` not used; checked again with the secret in B1) | "fix input `<name>` in the caller: <rule>" |
 | A3 | Environment `repo-admin` exists on `<root>` with exactly one deployment policy, `main` (branch) | `gh api repos/$GITHUB_REPOSITORY/environments/repo-admin` (HTTP 404 = missing) then `gh api repos/$GITHUB_REPOSITORY/environments/repo-admin/deployment-branch-policies --jq '[.branch_policies[] \| "\(.name):\(.type)"]'` must equal `["main:branch"]` | the two `gh api` commands of [repos-register.md §9](repos-register.md#9-the-repo-admin-environment), "owner, once per project repo; then add `RELEASE_APP_KEY` to it" |
-| A4 | the register exists and is valid | file at `register_path` exists; `python3 .repos-src/scripts/repos_plan.py --feature register --register <path>` (F1's checker, at this workflow's stamped version) exits 0 | "fix `repos.yaml` in `<root>` (F1 output follows)" |
-| A5 | the register makes the chain write | some repo lists `env` under `environments`; **every repo that lists `env` under `environments`** resolves to `mode: enforce` (F9's unit is the repo, so a repo left in `report` would get no Environment `<env>`, and the run would fail only later, at Turnstile); every repo with a `deploys` entry resolves to `mode: enforce`; `defaults.mode` (F6's unit) or every SA entry's `mode` resolves to `enforce`; when `turnstile_widget_name` is set, both `turnstile_secret_repo` and `turnstile_sitekey_repo` list `env` under `environments`. Read with `python3 -c` over the parsed register | "add `<env>` to `environments` of <repo>" / "<repo> is in `report`: read a report run of F5-F9, then switch it to `enforce` by a register PR (repos-register.md §4)" |
+| A4 | the register(s) exist and are valid | the file at `register_path` exists, and so does the file at `deploy_register_path` when it is set and differs; `python3 .repos-src/scripts/repos_plan.py --feature register --register <path>` (F1's checker, at this workflow's stamped version) exits 0 on each | "fix `<path>` in `<root>` (F1 output follows)", naming the file that failed |
+| A5a | the environment register makes F9 write | some repo lists `env` under `environments`; **every repo that lists `env` under `environments`** resolves to `mode: enforce` (F9's unit is the repo, so a repo left in `report` would get no Environment `<env>`, and the run would fail only later, at Turnstile); when `turnstile_widget_name` is set, both `turnstile_secret_repo` and `turnstile_sitekey_repo` list `env` under `environments`. Read by `register_facts.py a5` over the environment register | "add `<env>` to `environments` of <repo>" / "<repo> lists `<env>` but is in `report`: read a report run of F5-F9, then switch it to `enforce` by a register PR (repos-register.md §4)" |
+| A5b | the deploy register makes F5-F8 write | every repo with a `deploys` entry resolves to `mode: enforce`; `defaults.mode` (F6's unit) or every SA entry's `mode` resolves to `enforce`. Read by `register_facts.py a5` over the deploy register (the same call as A5a; A5a is judged first) | "<repo> has a `deploys` entry and is in `report`: ... register PR (repos-register.md §4)" / "F6 (service accounts) resolves to `report`: set `defaults.mode: enforce` ..." |
 
 ### Job `doctor-gcp` (environment `repo-admin`; WIF as `SA`)
 
@@ -316,8 +337,8 @@ What the doctor deliberately does **not** check, and why:
 
 ## The verdict
 
-A read-only job after the last chain step, in `repo-admin`, as `SA`. It re-reads live state and
-fails on the first gap, with its fix:
+A read-only job after the last chain step, in `repo-admin`, as `SA`. It re-reads live state for
+every `cloud_run` entry of the deploy register (D3) and fails on the first gap, with its fix:
 
 | # | Check | Detected by | Fix printed |
 |---|---|---|---|
@@ -359,6 +380,9 @@ jobs:
       project_number: "123456789012"
       pool: github
       client_id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      # register_path defaults to repos.yaml. A project that keeps its deploy wiring in a
+      # second file names it here (D3); F9 keeps reading register_path:
+      # deploy_register_path: deploy/repos.stage.yaml
       domain_mapper_service_account: domain-mapper@example-app-staging.iam.gserviceaccount.com
       domain_mappings: |
         auth.stage.example.dev  issuer  europe-west1
@@ -387,15 +411,26 @@ per-test table. Add the runner to `make step-bodies`. Each case is first seen fa
    of checks that ran (a skipped optional check is counted as skipped, not passed); the call log
    holds no write verb (`create`, `add-iam-policy-binding`, `set`, `-X PUT`, `-X POST` other than
    `testIamPermissions`).
-2. For each row A1-A5 and B1-B11: only that prerequisite missing → exit 1, exactly one `::error::`
+2. For each row A1-A5b and B1-B11: only that prerequisite missing → exit 1, exactly one `::error::`
    line, which names that check's id and its fix text; no check after it was called (the stub log
    ends at that check).
 3. Two prerequisites missing (B5 and B10) → the error names B5 only (first in order).
 4. A3: `repo-admin` exists with policies `main:branch` and `release/*:branch` → fails A3 (exactly
    one policy required).
-5. A5: the repo with `deploys` is `mode: report` (inherited from `defaults`) → fails A5 naming the
-   repo and the register-PR fix. A repo with no `deploys` that lists `env` and is in `report` →
-   fails A5. Turnstile set and `turnstile_sitekey_repo` does not list `env` → fails A5.
+5. A5a/A5b (one register): the repos with `deploys` are `mode: report` (inherited from
+   `defaults`) → fails A5a naming the first such repo that lists `env`, with the register-PR fix
+   (A5a is judged first). A repo with no `deploys` that lists `env` and is in `report` → fails
+   A5a. Turnstile set and `turnstile_sitekey_repo` does not list `env` → fails A5a. `defaults.mode`
+   (F6's unit) in `report` while every repo is `enforce` → fails A5b.
+5a. Two registers (D3): an environment register with `environments` and no `deploys`, and a deploy
+   register with `deploys` and `service_accounts` and no `environments` → A4, A5a and A5b pass.
+   The same two files judged as ONE register (either alone) fail A5a or A5b, so the case is not
+   vacuous. A5a fails on the environment register (a repo listing `env` in `report`; the
+   Turnstile repo not listing `env`) while the deploy register is fine; A5b fails on the deploy
+   register (a `deploys` repo in `report`; F6 in `report`) while the environment register is fine.
+   A4 names the deploy file when it is missing or invalid. `doctor-gcp` and the verdict take their
+   services from the deploy register (B5 probes `<d>-run` of a service only the deploy register
+   lists). An empty `deploy_register_path` behaves exactly as one register.
 6. B3: the stub answers `SERVICE_DISABLED` for `run.googleapis.com` → the fix names
    `baseline.apis`, not a permission; the stub log holds B3's three probes and no
    `testIamPermissions` call (B3 runs before B4).
@@ -446,6 +481,10 @@ per-test table. Add the runner to `make step-bodies`. Each case is first seen fa
     changes list exactly the rows of other environments under the heading; malformed output
     fails the verdict.
 19. No string `cloudflare.com` and no secret whose name contains `DNS` appear in the file.
+20. `deploy_register_path` is an optional input with default `''`. F6, F5, F7 and F8 pass
+    `register_path: ${{ inputs.deploy_register_path || inputs.register_path }}`; F9 passes
+    `register: ${{ inputs.register_path }}`; `doctor-github`, `doctor-gcp` and `verdict` get
+    `DEPLOY_REGISTER: ${{ inputs.deploy_register_path }}` beside `REGISTER` through `env:`.
 
 **Idempotence (DoD item "env-up re-run on a finished stage: zero writes"):** proven live, not in
 a step test: the second run on a finished environment shows `in-sync` only in every F-job summary,
@@ -461,9 +500,15 @@ Verify these before relying on them; each is INFERRED, not measured:
   read token is an App installation token, and F9's job grants `GITHUB_TOKEN` only
   `contents: read`); measure it on the first run.
 - Which copy of `RELEASE_APP_KEY` a caller's `uses:` job (no environment) actually reads: the
-  `repo-admin` Environment secret §9 documents, or a repository/organization-level copy. Confirm
-  from a live run of an existing F9 caller (the app session's check, not this repo's) before
-  B1's fix text is finalised.
+  `repo-admin` Environment secret §9 documents, or a repository/organization-level copy.
+  **Partly answered 2026-12-07** by a consumer's existing F9 v4.0.0 caller: its `uses:` job (no
+  environment of its own) passes `app_id: ${{ vars.RELEASE_APP_ID }}` and
+  `app_key: ${{ secrets.RELEASE_APP_KEY }}`, and its last run (2026-10-21) minted both App tokens,
+  so the key arrived non-empty. That repo shows `RELEASE_APP_KEY` only in Environment
+  `repo-admin`, with no repository-level copy; whether an organization-level copy exists is
+  CANNOT-VERIFY (org secrets answer 403 without `admin:org`). Still INFERRED: that the App ID
+  works as env-up's `client_id` (F9 v4.0.0's input was `app_id`). The consumer's first env-up run
+  settles it; B1 and F9's mint step name the problem if it does not.
 - `repo-admin` and `domain-mapper` authenticate through the same `workload_identity_provider`: the
   access side creates one pool and provider per project and both SAs admit the same `repo-admin`
   Environment subject (from the owner ruling's wording; not measured). If a project uses a

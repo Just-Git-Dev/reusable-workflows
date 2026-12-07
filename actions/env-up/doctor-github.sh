@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# env-up doctor, job `doctor-github` (no environment): checks A1-A5 of docs/env-up.md.
+# env-up doctor, job `doctor-github` (no environment): checks A1-A5b of docs/env-up.md.
 # Read-only. Inputs arrive through the step's env: (never interpolated into the script).
 set -eo pipefail
 # shellcheck source=/dev/null
@@ -64,18 +64,30 @@ policies="$(printf '%s' "$PROBE_OUT" | jq -c . 2>/dev/null || true)"
   || fail A3 "Environment \`repo-admin\` has policies ${policies:-unreadable}, exactly [\"main:branch\"] is required" "$A3_FIX"
 pass A3
 
-# A4: the register exists and is valid (F1's checker, at this workflow's stamped version)
-A4_FIX="fix \`${REGISTER}\` in the calling repo (F1 output follows)"
-[ -f "$REGISTER" ] || fail A4 "\`${REGISTER}\` does not exist" "$A4_FIX"
-probe python3 "$REPOS_SRC/scripts/repos_plan.py" --feature register --register "$REGISTER"
-[ "$PROBE_RC" -eq 0 ] || fail A4 "the register is invalid" "$A4_FIX $(oneline "$PROBE_OUT $PROBE_ERR")"
+# The deploy register (F5-F8, A5b): deploy_register_path, else register_path (D3).
+DEPLOY_REGISTER="${DEPLOY_REGISTER:-$REGISTER}"
+
+# A4: the register(s) exist and are valid (F1's checker, at this workflow's stamped version)
+a4() {
+  local fix="fix \`$1\` in the calling repo (F1 output follows)"
+  [ -f "$1" ] || fail A4 "\`$1\` does not exist" "$fix"
+  probe python3 "$REPOS_SRC/scripts/repos_plan.py" --feature register --register "$1"
+  [ "$PROBE_RC" -eq 0 ] || fail A4 "the register \`$1\` is invalid" "$fix $(oneline "$PROBE_OUT $PROBE_ERR")"
+}
+a4 "$REGISTER"
+[ "$DEPLOY_REGISTER" = "$REGISTER" ] || a4 "$DEPLOY_REGISTER"
 pass A4
 
-# A5: the register makes the chain write
-if problem="$(python3 "$HERE/register_facts.py" a5 "$REGISTER" "$ENV_NAME" "${TS_NAME:+${TS_SECRET_REPO:-}}" "${TS_NAME:+${TS_SITEKEY_REPO:-}}")"; then
-  pass A5
+# A5a (environment register: F9, Turnstile) and A5b (deploy register: F5-F8); A5a is judged first
+if found="$(python3 "$HERE/register_facts.py" a5 "$REGISTER" "$DEPLOY_REGISTER" "$ENV_NAME" "${TS_NAME:+${TS_SECRET_REPO:-}}" "${TS_NAME:+${TS_SITEKEY_REPO:-}}")"; then
+  pass A5a
+  pass A5b
 else
-  fail A5 "the register would make the chain a no-op or fail late" "$problem"
+  case "$found" in
+    A5a\ *) fail A5a "the environment register \`${REGISTER}\` would make F9 a no-op or the chain fail late" "${found#A5a }" ;;
+    A5b\ *) pass A5a; fail A5b "the deploy register \`${DEPLOY_REGISTER}\` would make F5-F8 a no-op" "${found#A5b }" ;;
+    *) fail A5a "CANNOT-VERIFY the registers (register_facts.py a5 failed)" "$(oneline "$found")" ;;
+  esac
 fi
 
 finish doctor-github

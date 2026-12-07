@@ -32,8 +32,9 @@ probe gcloud auth print-access-token
 SA_TOKEN="$PROBE_OUT"
 pass B2
 
-# the register's deploys: "<name> <region> <env_secret> <image_repository>"
-SERVICES="$(python3 "$HERE/register_facts.py" services "$REGISTER")"
+# the deploy register's deploys (deploy_register_path, else register_path; D3):
+# "<name> <region> <env_secret> <image_repository>"
+SERVICES="$(python3 "$HERE/register_facts.py" services "${DEPLOY_REGISTER:-$REGISTER}")"
 IMAGE_REPO=0
 while read -r _ _ _ img; do [ "${img:-0}" = 1 ] && IMAGE_REPO=1; done <<< "$SERVICES"
 

@@ -8,7 +8,8 @@ set -eo pipefail
 : "${REGISTER:=repos.yaml}"
 P="$PROJECT_ID"
 DOM="iam.gserviceaccount.com"
-SERVICES="$(python3 "$HERE/register_facts.py" services "$REGISTER")"
+# the deploy register: deploy_register_path, else register_path (D3)
+SERVICES="$(python3 "$HERE/register_facts.py" services "${DEPLOY_REGISTER:-$REGISTER}")"
 
 while read -r d R env_secret _; do
   [ -n "$d" ] || continue
