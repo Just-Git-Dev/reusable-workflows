@@ -136,6 +136,7 @@ jobs:
       # catalog.json is what a consuming repo's agent reads instead of parsing
       # ~7,500 lines of workflow YAML. It is generated, so the only way it stays
       # true is failing here when someone changes a contract without regenerating.
+      # `make catalog` also runs tests/run_gen_catalog_tests.py (the key_recipients trace).
       - name: catalog.json is current
         run: make catalog
 

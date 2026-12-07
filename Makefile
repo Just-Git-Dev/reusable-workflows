@@ -118,7 +118,9 @@ shellcheck: tools
 	shellcheck $$files
 
 # catalog.json is generated; it stays true only by failing here when a contract changes unregenerated.
+# The generator's own tests run first (key_recipients trace, --check on a copy of the tree).
 catalog: venv
+	$(PY) tests/run_gen_catalog_tests.py
 	$(PY) scripts/gen_catalog.py --check
 
 # A new workflow appears in catalog.json and looks fine while never reaching the README or docs/.

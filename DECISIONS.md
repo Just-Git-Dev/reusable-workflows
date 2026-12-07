@@ -2,8 +2,9 @@
 
 ## Index
 
-166 entries total — 156 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+167 entries total — 157 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-07` — [catalog.json key_recipients: one generated list of workflows that may receive an App private key](#2026-12-07--catalogjson-key_recipients-one-generated-list-of-workflows-that-may-receive-an-app-private-key)
 - `2026-12-07` — [run-db-job docs: migrate Job every release, ledger set check; rollback relies on expand/contract](#2026-12-07--run-db-job-docs-migrate-job-every-release-ledger-set-check-rollback-relies-on-expandcontract)
 - `2026-12-07` — [ensure-turnstile: mint actions:read for the Environment-exists preflight (403 fix)](#2026-12-07--ensure-turnstile-mint-actionsread-for-the-environment-exists-preflight-403-fix)
 - `2026-12-07` — [env-up v6.7.0: optional deploy_register_path, a second register for F5-F8 (A5 split into A5a/A5b)](#2026-12-07--env-up-v670-optional-deploy_register_path-a-second-register-for-f5-f8-a5-split-into-a5aa5b)
@@ -282,6 +283,16 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-07 — catalog.json key_recipients: one generated list of workflows that may receive an App private key
+
+**Context:** 11 shared workflows take a GitHub App private key. Each consumer kept a hand-written test of which shared workflows may receive its key, under which secret name and in which environment, and this repo kept its own hand list in `tests/run_auth_mode_tests.py` (it missed `ensure-turnstile` and `env-up`). A consumer's adoption of `repos-environments` and `env-up` needed hand edits to that list.
+
+**Decision:** `scripts/gen_catalog.py` generates a `key_recipients` section in `catalog.json`: per workflow, the key secret, how it reaches the mint (`direct`, `action:<name>`, `workflow:<file>`) and the environment rule (default name; whether any other name is refused). It is found by tracing the secret into `actions/create-github-app-token`'s `private-key:` input, directly, through a composite action, and through nested `uses:` of other shared workflows, at most 2 hops. The trace (`trace_app_key_secrets`) is pure (workflow text + a loader callback) so the fleet preflight can carry a copy. A callee that cannot be loaded fails the generator; it never reads as "not a key". `tests/run_auth_mode_tests.py` now reads this list. New `tests/run_gen_catalog_tests.py` runs under `make catalog` (so in both `make ci` and ci.yml).
+
+**Why:** one generated list that cannot drift replaces per-consumer and in-repo hand lists. Only `private-key:` is the signal: a key-named secret that is not an App key (an R2 access key) is not listed, and a value handed to a script through `env:` is not followed.
+
+**Not changed:** no workflow input contract; additive catalog section only (release is a separate ask).
 
 ## 2026-12-07 — run-db-job docs: migrate Job every release, ledger set check; rollback relies on expand/contract
 

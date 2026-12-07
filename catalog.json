@@ -487,6 +487,96 @@
       "uses": "Just-Git-Dev/reusable-workflows/actions/sync-bundle-key"
     }
   },
+  "key_recipients": {
+    "distribute-env-secrets": {
+      "environment": {
+        "default": "repo-admin",
+        "refuses_other_names": false
+      },
+      "secret": "app_key",
+      "via": "direct"
+    },
+    "ensure-turnstile": {
+      "environment": {
+        "default": "repo-admin",
+        "refuses_other_names": false
+      },
+      "secret": "app_key",
+      "via": "direct"
+    },
+    "env-up": {
+      "environment": {
+        "default": "repo-admin",
+        "refuses_other_names": true
+      },
+      "secret": "app_key",
+      "via": "workflow:repos-environments.yml"
+    },
+    "release-drafts": {
+      "environment": {
+        "default": "release",
+        "refuses_other_names": false
+      },
+      "secret": "RELEASE_APP_KEY",
+      "via": "direct"
+    },
+    "release-plan": {
+      "environment": {
+        "default": "release",
+        "refuses_other_names": false
+      },
+      "secret": "RELEASE_APP_KEY",
+      "via": "direct"
+    },
+    "release-publish": {
+      "environment": {
+        "default": "release",
+        "refuses_other_names": false
+      },
+      "secret": "RELEASE_APP_KEY",
+      "via": "direct"
+    },
+    "repos-create": {
+      "environment": {
+        "default": "repo-admin",
+        "refuses_other_names": true
+      },
+      "secret": "REPO_ADMIN_APP_KEY",
+      "via": "direct"
+    },
+    "repos-environments": {
+      "environment": {
+        "default": "repo-admin",
+        "refuses_other_names": true
+      },
+      "secret": "app_key",
+      "via": "direct"
+    },
+    "repos-settings": {
+      "environment": {
+        "default": "repo-admin",
+        "refuses_other_names": true
+      },
+      "secret": "REPO_ADMIN_APP_KEY",
+      "via": "direct"
+    },
+    "repos-variables": {
+      "environment": {
+        "default": "repo-admin",
+        "refuses_other_names": true
+      },
+      "secret": "REPO_ADMIN_APP_KEY",
+      "via": "direct"
+    },
+    "rotate-external-secret": {
+      "environment": {
+        "default": "",
+        "refuses_other_names": false
+      },
+      "secret": "app_key",
+      "via": "action:rotate-external-secret"
+    }
+  },
   "workflows": {
     "bootstrap-alerts": {
       "inputs": {
