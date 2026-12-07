@@ -1,0 +1,12 @@
+{
+  "plan_dir": "plans/",
+  "short_lists": [
+    { "file": "TODO.md", "heading": "Index — what to pick up next" }
+  ],
+  "decision_sources": [
+    { "file": "TODO.md", "heading": "Decisions needed" }
+  ],
+  "blocked_sections": [
+    { "file": "TODO.md", "heading": "Waiting / blocked" }
+  ]
+}

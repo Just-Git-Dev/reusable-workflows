@@ -160,6 +160,13 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
       renderer support (`conditionMatchedLog.labelExtractors`) and the `spec_hash` input
       (`alerting/alertgen/render_gmp.py`, `alerting/catalog/gcp-logs.yaml`). Unranked, for the owner.
 
+## Decisions needed
+
+Owner decisions that block an item, one bullet each, naming the item it blocks. `/next-up`
+reads this section (`.next-up.json`) and writes a decision deferred with "later" here.
+
+- none open
+
 ## Waiting / blocked
 
 **On a consumer (live proofs)**
