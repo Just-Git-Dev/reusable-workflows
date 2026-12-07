@@ -2,8 +2,9 @@
 
 ## Index
 
-165 entries total — 155 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+166 entries total — 156 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-07` — [run-db-job docs: migrate Job every release, ledger set check; rollback relies on expand/contract](#2026-12-07--run-db-job-docs-migrate-job-every-release-ledger-set-check-rollback-relies-on-expandcontract)
 - `2026-12-07` — [ensure-turnstile: mint actions:read for the Environment-exists preflight (403 fix)](#2026-12-07--ensure-turnstile-mint-actionsread-for-the-environment-exists-preflight-403-fix)
 - `2026-12-07` — [env-up v6.7.0: optional deploy_register_path, a second register for F5-F8 (A5 split into A5a/A5b)](#2026-12-07--env-up-v670-optional-deploy_register_path-a-second-register-for-f5-f8-a5-split-into-a5aa5b)
 - `2026-12-05` — [CI preflight gets a read-only GH_TOKEN (self-callee rule could not ask GitHub)](#2026-12-05--ci-preflight-gets-a-read-only-gh_token-self-callee-rule-could-not-ask-github)
@@ -281,6 +282,14 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-07 — run-db-job docs: migrate Job every release, ledger set check; rollback relies on expand/contract
+
+**Context:** a fleet rule (owner, 2026-12-07) makes the migrate Job a required step before every service deploy, and has the Job check the migration ledger against the image after migrating.
+
+**Decision:** `docs/run-db-job.md` no longer suggests skipping the migrate Job when `migrations/` is unchanged. It now recommends running it on every release with `max_retries: 0`, a post-migrate ledger-vs-image set check (behind or gap fail, ahead warns), secrets through `set_secrets` rather than `env_vars`, and expand-now-contract-later migrations. `docs/rollback-service.md` says that a rollback never runs a migration and depends on that compatibility rule.
+
+**Why:** a `git diff` gate sees only the commit range, so a fresh or lagging environment would skip migrations it needs, and the Job is where the ledger check runs. Docs only: no input contract changes, so no release.
 
 ## 2026-12-07 — ensure-turnstile: mint actions:read for the Environment-exists preflight (403 fix)
 

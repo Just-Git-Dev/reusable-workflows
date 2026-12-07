@@ -137,6 +137,7 @@ jobs:
       job: <service>-migrate
       image: ${{ needs.build.outputs.image }}
       args: migrate
+      max_retries: 0
       runtime_service_account: <service>-api-run@<consumer-B-project-id>.iam.gserviceaccount.com
       env_vars: ^|^APP_ENV=prod|CMD_LOGS_FILE=/dev/stderr|DB_HOST=${{ vars.DB_HOST }}
       set_secrets: /secrets/app.env=app-secrets:latest
@@ -149,10 +150,27 @@ jobs:
     # ... rolls the service, only reached if migrate exited 0
 ```
 
-To skip the Job when nothing changed, gate it in the caller — a `git diff` over
-`migrations/` in an earlier job, then `if: needs.plan.outputs.migrations_changed == 'true'`.
-Skipping saves the Job's cold start; it is not required for correctness if your
-migration runner is a no-op on nothing-pending.
+**Run the migrate Job on every release; don't skip it when `migrations/` is unchanged.**
+A `git diff` gate only looks at the commit range. A fresh environment, or one that
+missed a release, still has migrations to apply, and the diff never sees them. The
+Job is also where the ledger check below runs. Skipping it would save only the Job's
+cold start.
+
+Recommended for a migrate Job:
+
+- **`max_retries: 0`.** The default is 1. A migration that failed usually fails
+  again, and with some runners the retry also finds the migration lock still held.
+- **Check the ledger against the image after migrating.** The entrypoint compares the
+  migrations recorded as applied with the migrations compiled into the same image,
+  as sets (not highest against highest). It fails when one is missing: either the DB
+  is behind, or there is a gap below the highest applied version that the runner will
+  never fill. It only warns when the DB holds versions the image does not know. That
+  happens when an older release goes out again through this same pipeline (the
+  previous tag re-run), and that deploy should still go through.
+- **Keep secrets out of `env_vars`.** Values passed there are stored in plain text on
+  the Job and printed by `dry_run`. Pass secrets through `set_secrets` (Secret Manager).
+- **Keep every migration usable by the previous image** (expand now, contract later).
+  [`rollback-service`](rollback-service.md) never runs this Job.
 
 ## Example — converge a Scheduler-triggered Job without running it
 
