@@ -46,6 +46,19 @@ Console cannot be guarded by any workflow.
 
 For the forward promotion path, use [`promote-image`](promote-image.md).
 
+**A rollback never runs a migration.** The database stays at the newer schema while
+the older image serves. That is safe only if every migration stays usable by the
+previous image ("expand now, contract later"). Add a column, or make a change the
+previous version tolerates. Drop or rename a column one release later, once no
+running version reads the old name. Example: v1.5 adds `phone`, copies the values,
+writes both columns and reads `phone`, falling back to `legacy_phone` when it is
+empty (rows the old image created during the roll); v1.6 copies again (values the
+old image changed during the roll), then stops reading and writing `legacy_phone`;
+v1.7 drops it. This covers a rollback of ONE release; a target further back may meet a
+schema it cannot use. After a drop that skipped this step, a rollback goes green
+and then serves errors. See
+[`run-db-job`](run-db-job.md) for the migrate Job that runs before each forward deploy.
+
 ## No pin / freeze — by design
 
 This stack is **push-based**: Cloud Run and GKE hold the image they were rolled onto
