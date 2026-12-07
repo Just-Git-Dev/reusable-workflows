@@ -112,14 +112,22 @@ One App token is minted per run, with `owner: <caller's org>` and
 
 | Run | Permissions | Used for |
 |---|---|---|
-| `dry_run: false` | `environments: write`, `secrets: read`, `actions-variables: read` | Environment secret and variable writes (T3); repo- and org-level name listing (T2); reading the live site key (T4) |
-| `dry_run: true` | `environments: read`, `secrets: read`, `actions-variables: read` | the same reads, so the dry-run column of "What it does" is real; no write is possible |
+| `dry_run: false` | `environments: write`, `actions: read`, `secrets: read`, `actions-variables: read` | Environment secret and variable writes (T3); the Environment-exists check (T3); repo- and org-level name listing (T2); reading the live site key (T4) |
+| `dry_run: true` | `environments: read`, `actions: read`, `secrets: read`, `actions-variables: read` | the same reads, so the dry-run column of "What it does" is real; no write is possible |
 
-No `actions: read` is requested. T3's preflight (`GET repos/{o}/{r}/environments/<env>`) is served by
-either `environments: read` or `actions: read`: GitHub's published permission table for "Get an
-environment" lists both the "Environments" and the "Actions" repository permission (checked
-2026-12-05 against the docs' `server-to-server-permissions.json`). The other workflows that mint
-`actions: read` do so for other reads (workflow runs). If the first live run answers 403, add it.
+Which permission serves which call (GitHub's `server-to-server-permissions.json`, read 2026-12-07):
+
+| Call | Permission |
+|---|---|
+| `GET repos/{o}/{r}/environments/<env>` (T3 preflight) | **Actions: read** only; `environments` does not serve it |
+| repo- and org-level secret listings (T2) | Secrets: read |
+| repo- and org-level variable listings (T2) | Variables: read (token key `actions_variables`) |
+| Environment secret list, public key, variable get (T4) | Environments: read |
+| Environment secret and variable writes | Environments: write |
+
+`actions-variables` is not a declared input of `create-github-app-token`, so the runner warns
+"Unexpected input(s)". The action still forwards it: it turns every `INPUT_PERMISSION-*` variable
+into a token permission (`lib/get-permissions-from-inputs.js`), so the warning is expected.
 
 The dry run mints a read token for the same reason F9's `report` mode does
 ([repos-register.md §9](repos-register.md#f9-environments-credential)): `GITHUB_TOKEN` reaches only
@@ -128,10 +136,8 @@ the calling repo, and the preflights read two other repos.
 **App prerequisite (INFERRED, the builder confirms).** The token can carry only permissions the
 installed App holds. The org's automation App holds `Environments: write` by ruling Q2
 ([distribute-env-secrets](distribute-env-secrets.md#credential)). Whether it also holds
-`Secrets: read` and `Variables: read` is not recorded in this repo. Which permissions GitHub
-requires for each endpoint (environment secret/variable write, the repo-level and org-level
-listings) is taken from the distribute-env-secrets precedent and GitHub's permission tables from
-memory, not re-fetched. If the App lacks one, the mint step fails before any read or write; adding
+`Actions: read`, `Secrets: read` and `Variables: read` is not recorded in this repo; the per-call
+table above is read from GitHub's permission data. If the App lacks one, the mint step fails before any read or write; adding
 it is an owner-side App settings change (UI only), as for Q1/Q2.
 
 ## After a secret write

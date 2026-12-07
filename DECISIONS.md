@@ -2,8 +2,9 @@
 
 ## Index
 
-164 entries total — 154 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+165 entries total — 155 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-07` — [ensure-turnstile: mint actions:read for the Environment-exists preflight (403 fix)](#2026-12-07--ensure-turnstile-mint-actionsread-for-the-environment-exists-preflight-403-fix)
 - `2026-12-07` — [env-up v6.7.0: optional deploy_register_path, a second register for F5-F8 (A5 split into A5a/A5b)](#2026-12-07--env-up-v670-optional-deploy_register_path-a-second-register-for-f5-f8-a5-split-into-a5aa5b)
 - `2026-12-05` — [CI preflight gets a read-only GH_TOKEN (self-callee rule could not ask GitHub)](#2026-12-05--ci-preflight-gets-a-read-only-gh_token-self-callee-rule-could-not-ask-github)
 - `2026-12-05` — [R16: F9 exposes a changes output; env-up's verdict lists changes outside the target environment](#2026-12-05--r16-f9-exposes-a-changes-output-env-ups-verdict-lists-changes-outside-the-target-environment)
@@ -280,6 +281,34 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-07 — ensure-turnstile: mint actions:read for the Environment-exists preflight (403 fix)
+
+**What:** both ensure-turnstile App-token mints now also request `actions: read`. The spec
+(docs/ensure-turnstile.md) replaces its "no `actions: read` is requested" paragraph with a
+per-call permission table read from GitHub's `server-to-server-permissions.json`. The
+structural test (case 13) asserts the new exact set.
+
+**RCA (bug fix).**
+- **Symptom:** the first live caller of v6.7.0 (a consumer's env-up run, 2026-12-07) failed at
+  "Preflight, Environments exist": `cannot read Environment 'stage' on <org>/<repo>: Resource not
+  accessible by integration (HTTP 403)`. Nothing was written to Cloudflare or to either repo.
+- **Root cause:** `GET repos/{o}/{r}/environments/{name}` is served ONLY by the repository
+  "Actions" permission (read). GitHub's permission data lists `actions` and nothing else for it,
+  and the REST page says the same. The spec claimed the same data file lists both Environments and
+  Actions, so it requested `environments` only. The code followed the spec; the spec was wrong.
+- **Why it wasn't caught:** the claim was recorded as checked but never read back. The suite
+  stubs `gh`, so no test can see a real permission set. The spec's own fallback ("if the first
+  live run answers 403, add it") turned the live run into the test.
+- **Fix:** add `permission-actions: read` to both mints. Every other call was re-checked against
+  the same data file and is covered: secret listings by Secrets read, variable listings by
+  Variables read (token key `actions_variables`), and Environment reads and writes by Environments.
+  The runner's "Unexpected input 'permission-actions-variables'" warning is cosmetic: the action
+  forwards every `INPUT_PERMISSION-*` variable (`lib/get-permissions-from-inputs.js` at the pinned SHA).
+- **Prevention:** a permission claim in a spec cites the endpoint's entry in GitHub's permission
+  data, read in the same session, as the new table does. Still open: whether the installed App
+  holds Actions, Secrets and Variables read is not recorded here. If it does not, the mint fails
+  first, with a clear error.
 
 ## 2026-12-07 — env-up v6.7.0: optional deploy_register_path, a second register for F5-F8 (A5 split into A5a/A5b)
 
