@@ -68,13 +68,25 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
       secret_audit flags it forever. F8 now refuses a conditional `<d>-env` policy (error, no
       write). Open: the redesign — carry `condition` into state, treat conditional lines as extra,
       `--condition=None` on add. Size M.
-- [ ] `catalog.json` + `scripts/workflow_preflight.py` (fleet) — ship the list of workflows that
-      receive the App private key (workflow, secret input name, required caller environment) with
+- [x] DONE 2026-12-07 on branch feat/key-recipients-catalog (plan `plans/2026-12-07-app-key-recipients.md`):
+      generated `key_recipients` in catalog.json + preflight `calls` check (`app_keys` config). Not
+      done: naming each workflow's `github-token` secret (the approved plan did not include it; see
+      the follow-up line below). Original item: `catalog.json` + `scripts/workflow_preflight.py`
+      (fleet) — ship the list of workflows that receive the App private key (workflow, secret input name, required caller environment) with
       rw, and have workflow-preflight check every caller against it, so projects stop
       hand-maintaining their own key-recipient guards (owner, 2026-10-21; a consumer's guard needed
       a hand exception to adopt `repos-environments`). Since v6 the same list must also name each
       workflow's `github-token` secret. The rw half is `scripts/gen_catalog.py`; the preflight
       check lands in workflow-preflight's upstream and is re-vendored here. Size M.
+- [ ] `key_recipients` follow-ups (critic, 2026-12-07; nothing in today's tree hits them):
+      (a) name each key workflow's `github-token` secret too (asked by the item above, not built);
+      (b) the trace's `uses:` patterns in `scripts/gen_catalog.py` (and its twin in workflow_preflight.py)
+      match only this exact owner/repo capitalisation, and `private-key: ${{ env.X }}` is not
+      followed, so such a recipient drops out of catalog.json silently instead of failing generation;
+      (b2) the trace's `_uses_expr` (both twins) matches `secrets.X` case-sensitively on the callee
+      side, so a callee writing `secrets.app_key` against a declared `APP_KEY` is missed;
+      (c) `environment_rule` assumes the key job runs in `environment: ${{ inputs.environment }}`
+      and nested callees get that input; assert both instead of assuming. Size S.
 - [ ] `cleanup-secret-versions.yml` — adopt Secret Manager **delayed destruction** and drop the
       audit-log clock. `gcloud secrets update <secret> --version-destroy-ttl=30d` (API field
       `version_destroy_ttl`, min 1d / max 1000d) makes a destroy land as `DISABLED` +
