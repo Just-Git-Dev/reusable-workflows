@@ -6,18 +6,17 @@ Ranked by value for effort. Re-triaged 2026-11-13 against `c5131d3`; closed and 
 moved to [TODO-ARCHIVE.md](TODO-ARCHIVE.md) (same log, split by state only). Sizes: S < half a
 day, M about a day, L several.
 
-1. **M** — `TODO.md:"fleet API 5xx alerting standard"` — owner ruling 2026-11-14 (A); the rule shipped in v6.4.0 (#194), what remains is each consumer moving onto it.
-2. **M** — `TODO.md:"follow-ups (critic, 2026-12-07"` — the App-key recipient list shipped in v6.8.0 (#218); these are the parts it left out.
-3. **S** — `TODO.md:"which ref the smoke SPECS come from"` — doc-only; a consumer already failed a rehearsal on it.
-4. **S** — `TODO.md:"bare conditional"` — the Summary-step rule, as a CI grep.
-5. **S** — `TODO.md:"four checks have no dedicated test"` — validate-alerts test gaps.
-6. **M** — `TODO.md:"IAM conditions"` — repos-secrets conditional-binding redesign.
-7. **S** — `TODO.md:"re-check the other ignores"` — zizmor ignores that a fix or a reason can retire.
-8. **S then M** — `TODO.md:"delayed destruction"` — spike (a)-(c) before any build.
-9. **M** — `TODO.md:"Audit the remaining gates"` — derived comparands / assumed scopes.
-10. **M** — `TODO.md:"when they are on an old version"` — needs its three questions answered first.
-11. **L** — `TODO.md:"template-injection: move"` — one workflow per PR.
-12. **S** — `TODO.md:"CI runs the release-flow tests"` — a doc line names the wrong CI job for the release-flow tests.
+1. **M** — `TODO.md:"follow-ups (critic, 2026-12-07"` — the App-key recipient list shipped in v6.8.0 (#218); these are the parts it left out.
+2. **S** — `TODO.md:"which ref the smoke SPECS come from"` — doc-only; a consumer already failed a rehearsal on it.
+3. **S** — `TODO.md:"bare conditional"` — the Summary-step rule, as a CI grep.
+4. **S** — `TODO.md:"four checks have no dedicated test"` — validate-alerts test gaps.
+5. **M** — `TODO.md:"IAM conditions"` — repos-secrets conditional-binding redesign.
+6. **S** — `TODO.md:"re-check the other ignores"` — zizmor ignores that a fix or a reason can retire.
+7. **S then M** — `TODO.md:"delayed destruction"` — spike (a)-(c) before any build.
+8. **M** — `TODO.md:"Audit the remaining gates"` — derived comparands / assumed scopes.
+9. **M** — `TODO.md:"when they are on an old version"` — needs its three questions answered first.
+10. **L** — `TODO.md:"template-injection: move"` — one workflow per PR.
+11. **S** — `TODO.md:"CI runs the release-flow tests"` — a doc line names the wrong CI job for the release-flow tests.
 
 Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 
@@ -133,15 +132,6 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
       `services_rolled`). Add a jobs target (`gcloud run jobs update --update-secrets`), or document
       that jobs must be rolled by the caller. Requested by consumer R, 2026-11-20. Size S.
 
-- [ ] **Make the `service-alerts` catalog the fleet API 5xx alerting standard** (owner ruling
-      2026-11-14, DECISIONS "Fleet API 5xx alerting standard"). The first half shipped in v6.4.0
-      (#194, catalog 1.1.0); the consumer moves in the last sentence remain. Add `logs.gofr_app_5xx` to the
-      `gcp-logs` pack, ON by default (`jsonPayload.message.response>=500` on the service's Cloud
-      Run stdout log, labels `uri`/`status`, rate limit + auto-close 1800 s, severity page);
-      layer 2 is the existing `cloudrun.5xx_ratio`, defaults unchanged. Then each consumer moves
-      onto it, with a positive control per GoFr version, waiting several minutes after the
-      policy is created (see the entry's trap).
-
 - [ ] **Tell callers, in their own run, when they are on an old version.** `WORKFLOW_VERSION`
       ships in every reusable's `env:` (a called workflow cannot discover its own ref at runtime:
       `GITHUB_WORKFLOW_REF`/`_SHA` describe the caller, and there is no `job_workflow_sha`). What
@@ -169,6 +159,9 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
 ## Waiting / blocked
 
 **On a consumer (live proofs)**
+- [ ] Fleet API 5xx standard (`logs.gofr_app_5xx`, v6.4.0; closed here 2026-12-08, see TODO-ARCHIVE):
+      each consumer adopts it, with a positive control per GoFr version, waiting several minutes
+      after the policy is created (DECISIONS "Fleet API 5xx alerting standard").
 - [ ] v6.0.0 ci-green `paths` allowlist: consumer C removes its `"paths_ignore": ["**"]`
       workaround and re-runs its rehearsal; record the run here and in DECISIONS.
 - [ ] v5.1.0 public Cloud Run via F7: on the first adopter's `repos-deploy-scope` run with
