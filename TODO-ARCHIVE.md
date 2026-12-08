@@ -19,6 +19,7 @@ closed items from live sections are archived too, under a dated heading at the e
 - [Archived 2026-11-13 (stamp coverage, -env guard)](#archived-2026-11-13-stamp-coverage--env-guard) — 2 closed
 - [Archived 2026-11-13 (RW1 built)](#archived-2026-11-13-rw1-built) — 1 closed
 - [Archived 2026-12-08 (next-up round closures)](#archived-2026-12-08-next-up-round-closures) — 1 closed
+- [Archived 2026-12-08 (smoke specs ref)](#archived-2026-12-08-smoke-specs-ref) — 1 closed
 
 ## `validate-alerts` executes MQL only — ✅ DONE 2026-09-01 (opened and closed same day)
 
@@ -623,3 +624,16 @@ its original `TODO.md` section. Text is verbatim.
       renders `autoClose: 1800s`; `docs/alertspec.md` (pack table and the 1.1.0 note) shows it on
       by default with an `enabled: false` opt-out. Shipped in PR #194 (merged 2026-11-14) and
       v6.4.0 (#195). The consumer adoption part stays open as a pointer under "On a consumer".
+
+## Archived 2026-12-08 (smoke specs ref)
+
+- [x] `docs/release-flow.md` §Contract checks/Smoke — say which ref the smoke SPECS come from.
+      "Against the resolved refs and images" is silent on it, and a consumer whose e2e specs
+      track its umbrella `main` failed an api-only rehearsal on 2026-10-13: the UI resolved to its
+      LIVE tag, while `main`'s specs already tested unreleased UI screens (23 failures, 0 writes).
+      State the rule: the specs must match the refs under test, and name the caller-side options
+      (specs gated by the minimum UI version they need, with the skip count printed; or specs taken
+      at the commit matching the resolved UI ref). Show the wiring a caller already has:
+      `fromJSON(needs.plan.outputs.resolved).<ui>.ref` into its own smoke workflow, as the caller
+      example does for `backend_ref`. Doc-only; no input-contract change. Size S.
+  Closed 2026-12-08: docs/release-flow.md §Smoke states the rule.
