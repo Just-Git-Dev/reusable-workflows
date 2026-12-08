@@ -52,6 +52,13 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 
 ## Ready — secrets and access workflows
 
+- [ ] Owner ruling 2026-12-08, only the deployed service reads a secret (DECISIONS 2026-12-08):
+      `deploy-cloud-run.yml` step "Read bundle key names" and `cloud-run-update.yml` (same
+      `gcloud secrets versions access` key-name read) must stop reading the bundle during a deploy.
+      Take the key names from the caller's committed `deploy/secret-keys.txt` instead. This is a
+      behaviour change to two consumer-facing workflows, so it gets a plan and a release. Backlog
+      (owner 2026-12-08).
+
 - [ ] `scripts/deploy_env_lint.py` — rule-7 lint/deploy parity is partial: the PR lint reads only
       `deploy/env.*.yaml` + `secret-keys.txt`, but the deploy render (`deploy-cloud-run.yml` /
       `cloud-run-update.yml` "Render env file") applies `secret_looking_keys` to env_file MERGED

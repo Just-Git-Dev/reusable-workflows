@@ -2,8 +2,9 @@
 
 ## Index
 
-167 entries total — 157 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+168 entries total — 158 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-08` — [Owner ruling: only the deployed service reads a secret; a deploy workflow never does](#2026-12-08--owner-ruling-only-the-deployed-service-reads-a-secret-a-deploy-workflow-never-does)
 - `2026-12-07` — [catalog.json key_recipients: one generated list of workflows that may receive an App private key](#2026-12-07--catalogjson-key_recipients-one-generated-list-of-workflows-that-may-receive-an-app-private-key)
 - `2026-12-07` — [run-db-job docs: migrate Job every release, ledger set check; rollback relies on expand/contract](#2026-12-07--run-db-job-docs-migrate-job-every-release-ledger-set-check-rollback-relies-on-expandcontract)
 - `2026-12-07` — [ensure-turnstile: mint actions:read for the Environment-exists preflight (403 fix)](#2026-12-07--ensure-turnstile-mint-actionsread-for-the-environment-exists-preflight-403-fix)
@@ -283,6 +284,21 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-08 — Owner ruling: only the deployed service reads a secret; a deploy workflow never does
+
+**Ruling (owner, 2026-12-08).**
+1. A secret's value is read only by the deployed service at runtime. A workflow that deploys or sets up an environment never reads one, not even to list its key names.
+2. A secret is never read across environments, not even to compare one environment's value with another's.
+3. A bundle holds only the secret part of a setting, for example a database password. The rest of the setting (user, host, database name) is plain per-environment config in `deploy/env.<stage>.yaml`. This restates home 2 and home 3 of `docs/runtime-config.md`.
+
+**Exceptions.** The workflows whose job is to change secret values may read them: `sync-bundle-key` (read the current bundle, change one key, write a new version) and `rotate-signing-keypair`. They do not deploy or set up an environment. An ops job that needs a credential to do its work, such as `neon-backup` reading its database connection secret, may also read it (owner, same day).
+
+**Why it came up.** A consumer's staging deploy checked for config leaked from production by reading the staging bundle as the release identity. Granting that identity read on the bundle was refused: rule 2 forbids the comparison, and a check on the plain per-environment config catches the same leak without opening a secret. If the database host and user are plain config, a leaked production password cannot reach production unless the host is wrong too, and the host is checkable in a committed file.
+
+**What does not change.** IAM. The deploy identity still holds `secretAccessor` on its own bundle, because `sync-bundle-key` runs as that identity. The rule is enforced by what the deploy workflows do, not by a missing permission.
+
+**Not done yet (backlog).** `deploy-cloud-run.yml` ("Read bundle key names") and `cloud-run-update.yml` still read the bundle during a deploy to list its key names. They should take the names from the committed `deploy/secret-keys.txt` instead. `TODO.md:"only the deployed service reads a secret"`.
 
 ## 2026-12-07 — catalog.json key_recipients: one generated list of workflows that may receive an App private key
 
