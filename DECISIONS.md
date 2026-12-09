@@ -2,8 +2,9 @@
 
 ## Index
 
-168 entries total — 158 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+169 entries total — 159 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-09` — [CI verdicts: two unrecorded red runs (Dependabot #201 pin guards, staging-by-code calls preflight)](#2026-12-09--ci-verdicts-two-unrecorded-red-runs-dependabot-201-pin-guards-staging-by-code-calls-preflight)
 - `2026-12-08` — [Owner ruling: only the deployed service reads a secret; a deploy workflow never does](#2026-12-08--owner-ruling-only-the-deployed-service-reads-a-secret-a-deploy-workflow-never-does)
 - `2026-12-07` — [catalog.json key_recipients: one generated list of workflows that may receive an App private key](#2026-12-07--catalogjson-key_recipients-one-generated-list-of-workflows-that-may-receive-an-app-private-key)
 - `2026-12-07` — [run-db-job docs: migrate Job every release, ledger set check; rollback relies on expand/contract](#2026-12-07--run-db-job-docs-migrate-job-every-release-ledger-set-check-rollback-relies-on-expandcontract)
@@ -284,6 +285,13 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-09 — CI verdicts: two unrecorded red runs (Dependabot #201 pin guards, staging-by-code calls preflight)
+
+Two red CI runs in this repo had no recorded verdict. Neither needs action. Checked 2026-12-09 with `cifail --run <id>`.
+
+- **45976566859** (CI on Dependabot #201, 2026-11-27). Two tests failed: `test_service_gates_uses_the_pinned_check_release_gate` and `test_the_mint_action_is_pinned_to_the_proven_sha`. These tests pin the exact SHAs of the mint action and the release gate on purpose, so a bump that changes those SHAs is meant to turn them red until a person reviews it. The 2026-12-01 "Land Dependabot #201" entry moved the pins with the bump. Verdict: red by design, fixed by the #201 landing.
+- **47499211054** (CI on `staging-by-code`, 2026-12-05). `workflow_preflight.py calls` returned 7 CANNOT-VERIFY findings: `gh` had no `GH_TOKEN`, so it could not read the remote callees pinned at v6.6.0. The next push to the branch went green 44 minutes later, and the branch merged as #212. Verdict: fixed on the branch before merge.
 
 ## 2026-12-08 — Owner ruling: only the deployed service reads a secret; a deploy workflow never does
 
