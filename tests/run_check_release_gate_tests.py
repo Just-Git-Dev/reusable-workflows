@@ -73,9 +73,12 @@ def annotated_tag(repo, tag, tag_sha, commit_sha):
 
 
 def run_(id_, status="completed", conclusion="success", started="2026-10-08T10:00:00Z",
-         app="github-actions", name="release-gate"):
-    return {"id": id_, "name": name, "status": status, "conclusion": conclusion,
-            "started_at": started, "app": {"slug": app}}
+         app="github-actions", name="release-gate", completed=None):
+    out = {"id": id_, "name": name, "status": status, "conclusion": conclusion,
+           "started_at": started, "app": {"slug": app}}
+    if completed is not None:
+        out["completed_at"] = completed
+    return out
 
 
 def checks(repo, sha, runs):
@@ -183,6 +186,42 @@ def test_not_finished_is_never_waited_on():
               f"not finished: status={status} (never waited on)", r)
         check(f"{status}: one check-runs read, no polling",
               sum("check-runs" in c[-1] for c in r["calls"]), 1, r)
+
+
+DONE_AT = "2026-12-09T16:26:40Z"
+
+
+def test_stale_in_progress_with_conclusion_and_completed_at_is_finished():
+    """GitHub left a consumer's check-run at status=in_progress with conclusion=success and
+    completed_at set (live 2026-12-09, unchanged 5h): the gate must judge the conclusion."""
+    fx = {**light_tag("org/api", "v1.0.0", SHA_A),
+          **checks("org/api", SHA_A, [run_(1, status="in_progress", conclusion="success",
+                                           completed=DONE_AT)])}
+    r = run([svc()], fx)
+    check("stale success: exit 0", r["rc"], 0, r)
+    check("stale success: reason", reason_of(r, "org/api"), "release-gate succeeded", r)
+    check("stale success: warns", any(ln.startswith("::warning::") and "in_progress" in ln
+                                      for ln in r["out"].splitlines()), True, r)
+
+
+def test_stale_in_progress_with_a_failed_conclusion_fails_on_the_conclusion():
+    fx = {**light_tag("org/api", "v1.0.0", SHA_A),
+          **checks("org/api", SHA_A, [run_(1, status="in_progress", conclusion="failure",
+                                           completed=DONE_AT)])}
+    r = run([svc()], fx)
+    check("stale failure: exit 1", r["rc"], 1, r)
+    check("stale failure: reason", reason_of(r, "org/api"), "conclusion=failure", r)
+
+
+def test_in_progress_with_only_one_of_conclusion_or_completed_at_is_not_finished():
+    for conclusion, completed in (("success", None), (None, DONE_AT)):
+        fx = {**light_tag("org/api", "v1.0.0", SHA_A),
+              **checks("org/api", SHA_A, [run_(1, status="in_progress", conclusion=conclusion,
+                                               completed=completed)])}
+        r = run([svc()], fx)
+        check(f"half ({conclusion},{completed}): exit 1", r["rc"], 1, r)
+        check(f"half ({conclusion},{completed}): reason", reason_of(r, "org/api"),
+              "not finished: status=in_progress (never waited on)", r)
 
 
 def test_neutral_and_skipped_fail():

@@ -32,6 +32,13 @@ release PR. By the time the root release runs, the verdict is already final. So 
 poll. A poller can hang a release for as long as the slowest gate takes, and it hides a
 service that was tagged before its gate finished.
 
+**A run GitHub has finished counts as finished, even if `status` lags.** GitHub can leave a
+check-run's `status` at `in_progress` after the run is over, with `conclusion` and `completed_at`
+already set. This was seen on 2026-12-09, and the state was unchanged five hours later. A run with
+both a `conclusion` and a `completed_at` is treated as finished, whatever `status` says. The gate
+then judges it on its conclusion and prints a `::warning::` naming the contradiction. A run missing
+either field is still not finished.
+
 **Only a finished success passes.** Every other outcome fails: no run at all, `neutral`,
 `skipped`, `cancelled`, `timed_out`, `action_required`, `failure`, or any status other than
 `completed`. Zero services is a failure, never a vacuous pass.
@@ -92,7 +99,7 @@ A table of the same rows is written to the job summary.
 | `tag missing` | The tag does not exist (HTTP 404). |
 | `tag moved: points at <sha>` | The tag resolves to a different commit. |
 | `no release-gate run` | No run with that name from GitHub Actions on the commit. |
-| `not finished: status=<s> (never waited on)` | The newest run is still queued or in progress. |
+| `not finished: status=<s> (never waited on)` | The newest run is still queued or in progress, and has no `conclusion` + `completed_at` yet. |
 | `conclusion=<c>` | The newest run finished, but not with `success`. |
 | `... failed (HTTP <code>)` | An API error. The step fails closed. |
 

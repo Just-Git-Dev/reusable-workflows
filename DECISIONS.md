@@ -2,9 +2,10 @@
 
 ## Index
 
-170 entries total — 36 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+171 entries total — 37 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
 - `2026-12-09` — [Docs review: released work no longer marked pending; DECISIONS archived before 2026-11-01](#2026-12-09--docs-review-released-work-no-longer-marked-pending-decisions-archived-before-2026-11-01)
+- `2026-12-09` — [check-release-gate: a check-run with conclusion and completed_at is finished even when GitHub leaves status in_progress (RCA)](#2026-12-09--check-release-gate-a-check-run-with-conclusion-and-completed_at-is-finished-even-when-github-leaves-status-in_progress-rca)
 - `2026-12-09` — [CI verdicts: two unrecorded red runs (Dependabot #201 pin guards, staging-by-code calls preflight)](#2026-12-09--ci-verdicts-two-unrecorded-red-runs-dependabot-201-pin-guards-staging-by-code-calls-preflight)
 - `2026-12-08` — [Owner ruling: only the deployed service reads a secret; a deploy workflow never does](#2026-12-08--owner-ruling-only-the-deployed-service-reads-a-secret-a-deploy-workflow-never-does)
 - `2026-12-07` — [catalog.json key_recipients: one generated list of workflows that may receive an App private key](#2026-12-07--catalogjson-key_recipients-one-generated-list-of-workflows-that-may-receive-an-app-private-key)
@@ -204,6 +205,21 @@ doc-anchors version-sweep names` green on the branch.
 
 **Not changed:** the comments in `scripts/gen_catalog.py` and `ci.yml` that still say ~7,500
 lines; any workflow file.
+
+## 2026-12-09 — check-release-gate: a check-run with conclusion and completed_at is finished even when GitHub leaves status in_progress (RCA)
+
+**What.** `actions/check-release-gate/check.sh` treats a check-run that has both a `conclusion` and a `completed_at` as finished, whatever its `status` says. It judges the run on its conclusion and prints a `::warning::` naming the contradiction. A run missing either field is still "not finished (never waited on)". Spec: `docs/check-release-gate.md` §Design. Tests: 3 new groups in `tests/run_check_release_gate_tests.py`.
+
+**RCA.**
+- *Symptom:* a consumer's release rehearsal failed `plan / service-gates` with "not finished: status=in_progress (never waited on)" for a service whose gate had passed. The gate workflow run was completed/success, with every job completed.
+- *Root cause:* GitHub left that run's `release-gate` check-run at `status: in_progress` with `conclusion: success` and `completed_at` set. Read live on 2026-12-09; the consumer reported it unchanged five hours later. The check read `status` alone, so a run GitHub had finished counted as running.
+- *Why it wasn't caught:* the spec covered only the consistent states. The tests modelled `in_progress` only with `conclusion: null`, and nothing modelled a contradictory check-run.
+- *Fix:* spec first (the case is now stated), then red tests (the stale success passes with a warning, a stale failure fails on its conclusion, a half state is still not finished), then the code.
+- *Prevention:* the fixtures now model the contradictory state. The warning makes each occurrence visible in the run log, so a repeat shows up.
+
+**Why not wait or re-read.** The gate never polls (§Design: a poller can hang a release). The state was stable for hours, so a re-read after a short wait would not have helped. `conclusion` and `completed_at` are written when the run ends, so both being set is the stronger signal.
+
+**Alternative rejected:** reading the workflow run's status instead. That costs another API call per service, and the check-run is what the gate is defined over.
 
 ## 2026-12-09 — CI verdicts: two unrecorded red runs (Dependabot #201 pin guards, staging-by-code calls preflight)
 
