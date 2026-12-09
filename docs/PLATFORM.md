@@ -7,10 +7,10 @@ they connect end-to-end. Start here, then follow the links into each workflow's 
 > **Audience:** maintainers wiring up CI, deploys, secret rotation, backups, alerts, and
 > cross-repo access for an app repo.
 
-> **v4 notice (pending release).** v4.0.0 flips the pinning and `strict_values`
-> defaults (v5.0.0 then made `sync-bundle-key` merge-only) and adds env-file deploys; see [runtime-config](runtime-config.md) and
-> [MIGRATION-v4](MIGRATION-v4.md). The new workflows in the catalog ship in the same v4.0.0 release
-> (owner ruling 2026-10-21; no v3.10.0); pin the current latest tag until it is cut.
+> **Coming from v3?** v4.0.0 (released) flipped the pinning and `strict_values`
+> defaults (v5.0.0 then made `sync-bundle-key` merge-only) and added env-file deploys; see [runtime-config](runtime-config.md) and
+> [MIGRATION-v4](MIGRATION-v4.md). The new workflows in the catalog shipped in the same v4.0.0 release
+> (owner ruling 2026-10-21; no v3.10.0).
 
 ---
 
@@ -83,7 +83,7 @@ prod)" (private). In short: the owner creates the project, links billing and set
 access side's Provision run creates the service accounts, their roles and the WIF pool (and, once
 that repo's *project baseline* engine work ships, also the project's APIs and KMS keys; designed,
 not yet released); the access side's DNS zone file adds the records; then your root repo calls
-**[`env-up`](env-up.md) `env=<name>`** (*spec, not yet released*). `env-up` checks every
+**[`env-up`](env-up.md) `env=<name>`**. `env-up` checks every
 prerequisite first and stops at the first missing one, naming the fix; then it runs F9
 environments → F6 service accounts → F5 WIF link → F7 deploy scope → F8 secrets → domain mappings →
 Turnstile, each safe to re-run. Why that order: [repos-register.md, "Environment bring-up

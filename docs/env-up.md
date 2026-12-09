@@ -1,8 +1,7 @@
 # env-up
 
-> **Spec — not yet released.** This page is the design of record (2026-12-04) for a workflow that
-> does not exist yet. The builder writes red tests from the "Test cases" section, then
-> `env-up.yml`. Until that file ships, nothing here is implemented.
+> **Released in v6.6.0.** This page is the design of record (2026-12-04) that `env-up.yml` was
+> built from, test-first from the "Test cases" section.
 
 Bring one environment of a project (for example `stage`) from "the project and its access exist"
 to "every per-environment resource the platform owns exists", in one call, in a fixed order, and

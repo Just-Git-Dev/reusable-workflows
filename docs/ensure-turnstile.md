@@ -1,8 +1,8 @@
 # ensure-turnstile
 
-> **Spec — not yet released.** Design of record (2026-12-04) for `ensure-turnstile.yml`, which
-> does not exist yet. Generalised from one consumer's app-local workflow (consumer A); the builder
-> writes red tests from "Test cases", then the workflow.
+> **Released in v6.6.0.** Design of record (2026-12-04) that `ensure-turnstile.yml` was built
+> from, test-first from "Test cases". Generalised from one consumer's app-local workflow
+> (consumer A).
 
 Create (once) the Cloudflare Turnstile widget of one environment, then hand its two halves to
 the repos that need them, **inside GitHub Environment `<env>` only**:

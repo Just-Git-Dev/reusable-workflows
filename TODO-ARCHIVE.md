@@ -599,3 +599,16 @@ its original `TODO.md` section. Text is verbatim.
   `docs/release-flow.md` "Caller-declared pairs"; tests `ParseDeclaredTests`, `LabelsAtTests`
   (`test_waiver.py`), `DeclaredPairs*Tests` (`test_breaking_cli.py`), `test_workflow_breaking.py`;
   DECISIONS 2026-11-13.
+
+## Archived 2026-12-09 (App-key recipient list shipped in v6.8.0, #218 / #219)
+
+- [x] DONE 2026-12-07 on branch feat/key-recipients-catalog (plan `plans/2026-12-07-app-key-recipients.md`):
+      generated `key_recipients` in catalog.json + preflight `calls` check (`app_keys` config). Not
+      done: naming each workflow's `github-token` secret (the approved plan did not include it; see
+      the follow-up line below). Original item: `catalog.json` + `scripts/workflow_preflight.py`
+      (fleet) — ship the list of workflows that receive the App private key (workflow, secret input name, required caller environment) with
+      rw, and have workflow-preflight check every caller against it, so projects stop
+      hand-maintaining their own key-recipient guards (owner, 2026-10-21; a consumer's guard needed
+      a hand exception to adopt `repos-environments`). Since v6 the same list must also name each
+      workflow's `github-token` secret. The rw half is `scripts/gen_catalog.py`; the preflight
+      check lands in workflow-preflight's upstream and is re-vendored here. Size M.
