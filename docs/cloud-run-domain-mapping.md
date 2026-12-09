@@ -1,7 +1,7 @@
 # cloud-run-domain-mapping
 
-> **Spec — not yet released.** Design of record (2026-12-04) for `cloud-run-domain-mapping.yml`,
-> which does not exist yet. The builder writes red tests from "Test cases", then the workflow.
+> **Released in v6.6.0.** Design of record (2026-12-04) that `cloud-run-domain-mapping.yml` was
+> built from, test-first from "Test cases".
 
 Create the Cloud Run **domain mappings** an environment needs, for given
 `(domain, service, region)` triples, and **never write DNS**. Step 6 of [env-up](env-up.md); also

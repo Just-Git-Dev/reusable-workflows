@@ -6,8 +6,8 @@ Ranked by value for effort. Re-triaged 2026-11-13 against `c5131d3`; closed and 
 moved to [TODO-ARCHIVE.md](TODO-ARCHIVE.md) (same log, split by state only). Sizes: S < half a
 day, M about a day, L several.
 
-1. **M** — `TODO.md:"fleet API 5xx alerting standard"` — owner ruling 2026-11-14 (A); next up, plan mode first.
-2. **M** — `TODO.md:"receive the App private key"` — owner-requested 2026-10-21; ends hand-kept key guards.
+1. **M** — `TODO.md:"fleet API 5xx alerting standard"` — owner ruling 2026-11-14 (A); the rule shipped in v6.4.0 (#194), what remains is each consumer moving onto it.
+2. **M** — `TODO.md:"follow-ups (critic, 2026-12-07"` — the App-key recipient list shipped in v6.8.0 (#218); these are the parts it left out.
 3. **S** — `TODO.md:"which ref the smoke SPECS come from"` — doc-only; a consumer already failed a rehearsal on it.
 4. **S** — `TODO.md:"bare conditional"` — the Summary-step rule, as a CI grep.
 5. **S** — `TODO.md:"four checks have no dedicated test"` — validate-alerts test gaps.
@@ -75,18 +75,9 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
       secret_audit flags it forever. F8 now refuses a conditional `<d>-env` policy (error, no
       write). Open: the redesign — carry `condition` into state, treat conditional lines as extra,
       `--condition=None` on add. Size M.
-- [x] DONE 2026-12-07 on branch feat/key-recipients-catalog (plan `plans/2026-12-07-app-key-recipients.md`):
-      generated `key_recipients` in catalog.json + preflight `calls` check (`app_keys` config). Not
-      done: naming each workflow's `github-token` secret (the approved plan did not include it; see
-      the follow-up line below). Original item: `catalog.json` + `scripts/workflow_preflight.py`
-      (fleet) — ship the list of workflows that receive the App private key (workflow, secret input name, required caller environment) with
-      rw, and have workflow-preflight check every caller against it, so projects stop
-      hand-maintaining their own key-recipient guards (owner, 2026-10-21; a consumer's guard needed
-      a hand exception to adopt `repos-environments`). Since v6 the same list must also name each
-      workflow's `github-token` secret. The rw half is `scripts/gen_catalog.py`; the preflight
-      check lands in workflow-preflight's upstream and is re-vendored here. Size M.
 - [ ] `key_recipients` follow-ups (critic, 2026-12-07; nothing in today's tree hits them):
-      (a) name each key workflow's `github-token` secret too (asked by the item above, not built);
+      (a) name each key workflow's `github-token` secret too (asked by the original item, now in
+      TODO-ARCHIVE.md "Archived 2026-12-09", and not built);
       (b) the trace's `uses:` patterns in `scripts/gen_catalog.py` (and its twin in workflow_preflight.py)
       match only this exact owner/repo capitalisation, and `private-key: ${{ env.X }}` is not
       followed, so such a recipient drops out of catalog.json silently instead of failing generation;
@@ -143,7 +134,8 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
       that jobs must be rolled by the caller. Requested by consumer R, 2026-11-20. Size S.
 
 - [ ] **Make the `service-alerts` catalog the fleet API 5xx alerting standard** (owner ruling
-      2026-11-14, DECISIONS "Fleet API 5xx alerting standard"). Add `logs.gofr_app_5xx` to the
+      2026-11-14, DECISIONS "Fleet API 5xx alerting standard"). The first half shipped in v6.4.0
+      (#194, catalog 1.1.0); the consumer moves in the last sentence remain. Add `logs.gofr_app_5xx` to the
       `gcp-logs` pack, ON by default (`jsonPayload.message.response>=500` on the service's Cloud
       Run stdout log, labels `uri`/`status`, rate limit + auto-close 1800 s, severity page);
       layer 2 is the existing `cloudrun.5xx_ratio`, defaults unchanged. Then each consumer moves

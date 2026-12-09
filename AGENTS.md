@@ -9,7 +9,7 @@ workflow, every input, its type, default and whether it is required. Prose can d
 file cannot. Per-workflow prose lives in `docs/<workflow>.md`, and the *why* behind any
 behaviour lives in `DECISIONS.md`.
 
-Do **not** read the workflow YAML to learn a contract. The files run to ~7,500 lines and
+Do **not** read the workflow YAML to learn a contract. The files run to ~20,000 lines and
 `catalog.json` already holds the answer.
 
 ## 1. Resolve the version to pin
