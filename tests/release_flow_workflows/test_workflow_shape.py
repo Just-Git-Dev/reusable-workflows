@@ -47,6 +47,10 @@ class EveryWorkflowTests(unittest.TestCase):
                 if not m:
                     continue
                 examined += 1
+                if m.group(1).startswith("Just-Git-Dev/reusable-workflows/"):
+                    # our own ref: the exact release tag the stamp sweeps, never a SHA (2026-12-10)
+                    self.assertRegex(m.group(1), r"@v\d+\.\d+\.\d+$", f"{n}: {ln.strip()}")
+                    continue
                 self.assertRegex(m.group(1), wf.SHA_RE, f"{n}: {ln.strip()}")
                 self.assertRegex(m.group(2), r"#\s*v\d+\.\d+\.\d+", f"{n}: no version comment: {ln.strip()}")
         self.assertGreaterEqual(examined, 39)
@@ -219,8 +223,12 @@ class PlanTests(unittest.TestCase):
     def test_service_gates_uses_the_pinned_check_release_gate(self):
         steps = self.jobs["service-gates"]["steps"]
         gate = steps[-1]
+        # The gate runs from the SAME release as this workflow (2026-12-10): a SHA pin was never
+        # swept by the release stamp, so v6.8.1 shipped calling gate v6.4.1 without its fix.
+        version = re.search(r"^  WORKFLOW_VERSION: (v\d+\.\d+\.\d+)$", wf.text("release-plan.yml"), re.M)
+        self.assertIsNotNone(version, "release-plan.yml has no WORKFLOW_VERSION stamp")
         self.assertEqual(gate["uses"], "Just-Git-Dev/reusable-workflows/actions/check-release-gate"
-                                       "@e13d4ab30592f37219951b73c1ca68477976006b")
+                                       f"@{version.group(1)}")
         self.assertEqual(gate["with"]["services"], "${{ steps.s.outputs.services }}")
         self.assertEqual(gate["with"]["token"], "${{ steps.app.outputs.token || secrets.github-token }}")
         _, s = wf.step_by_id(self.jobs["service-gates"], "s")
