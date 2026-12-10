@@ -123,7 +123,7 @@ check_tag() {
 
 # check_gate <repo> <sha> — sets REASON on failure, returns 1.
 check_gate() {
-  local repo="$1" sha="$2" newest status conclusion
+  local repo="$1" sha="$2" newest status conclusion completed_at
   if ! api "repos/${repo}/commits/${sha}/check-runs?check_name=${CHECK_NAME_Q}&filter=all&per_page=100" \
        --paginate; then
     REASON="check-runs lookup failed (${API_ERR})"
@@ -144,6 +144,13 @@ check_gate() {
   fi
   status="$(jq -r '.status // "unknown"' <<<"$newest")"
   conclusion="$(jq -r '.conclusion // "none"' <<<"$newest")"
+  completed_at="$(jq -r '.completed_at // empty' <<<"$newest")"
+  # GitHub can leave `status` at in_progress after the run is over (seen 2026-12-09: conclusion
+  # and completed_at set, status unchanged 5h later). Both set = finished; judge the conclusion.
+  if [[ "$status" != "completed" && "$conclusion" != "none" && -n "$completed_at" ]]; then
+    echo "::warning::${repo}@${sha:0:12}: GitHub reports ${CHECK_NAME} status=${status} but conclusion=${conclusion}, completed_at=${completed_at}; treating it as finished"
+    status="completed"
+  fi
   if [[ "$status" != "completed" ]]; then
     REASON="not finished: status=${status} (never waited on)"
     return 1
