@@ -50,6 +50,7 @@ notable ones:
 | `wrangler_environment` | `''` | `--env`. |
 | `wrangler_version` | `''` | Empty ⇒ from your lockfile. Prefer empty. |
 | `dry_run` | `false` | `wrangler deploy --dry-run`: builds and validates, uploads nothing. |
+| `build_cache` | `false` | allow setup-node's automatic package-manager cache (it turns itself on only when `package.json`'s `packageManager` or `devEngines.packageManager` names npm; yarn and pnpm do not auto-cache, so for them `build_cache` has no effect here). Off by default — see [Build cache](#build-cache) |
 | `smoke_url` / `smoke_expect` / `smoke_status` | `''` / `''` / `200` | Skipped when the deploy was skipped or dry. |
 
 **Secrets:** `cloudflare_api_token` (required) needs **Account → Workers Scripts → Edit**.
@@ -88,6 +89,12 @@ Three behaviours worth knowing, each covered by a step test:
 The checkout is unconditionally `fetch-depth: 0`. Making the depth depend on `watch_paths`
 would leave the skip quietly wrong for anyone who set it — a shallow clone has no previous
 tag, so every run would look like a first release.
+
+## Build cache
+
+A GitHub Actions cache entry written by any run on the default branch (for example a dispatched rehearsal, or any other workflow that runs on the default branch or the release ref and writes the same cache key or scope, such as a test job or one triggered by `pull_request_target`, `issue_comment` or `workflow_run`) is restored by the next real deploy. That deploy is the job that ships what it builds, and it holds the Cloudflare API token, so a poisoned entry ends up in production (cache poisoning). The default is therefore off; the cost is slower builds. With it off, setup-node runs with `package-manager-cache: false`. Set `build_cache: true` to restore it, only if you accept that risk, and after checking every workflow that writes to that cache key or scope on the ref the deploy reads.
+
+Example: `with: { build_cache: true }` for a worker whose `package.json` `packageManager` names npm.
 
 ## Copy-paste: deploy a worker on every release tag
 

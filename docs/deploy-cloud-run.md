@@ -96,9 +96,16 @@ Two things this depends on, both worth confirming per repo before converting:
 | `image` | input | `''` | deploy a **prebuilt** image instead of building: digest reference only (`…@sha256:<64 hex>`), a tag is refused. See [Deploy a prebuilt image](#deploy-a-prebuilt-image-image-v410) |
 | `build_only` | input | `false` | build **and push**, then stop — no Cloud Run mutation, no Deployment record. See below |
 | `dry_run` | input | `false` | build only — **no push**, no Cloud Run mutation |
+| `build_cache` | input | `false` | restore/save the BuildKit `type=gha` layer cache. Off by default — see [Build cache](#build-cache) |
 | `env_file`, `generated_env`, `env_secret`, `env_mount_path`, `pin_env`, `manifest_retention_days` | input | see [Runtime config (v4)](#runtime-config-v4) | env file, bundle pin, labels and manifest |
 
 No secrets: WIF is keyless. `id-token: write` is set by the reusable.
+
+## Build cache
+
+A GitHub Actions cache entry written by any run on the default branch (for example a dispatched rehearsal, or any other workflow that runs on the default branch or the release ref and writes the same cache key or scope, such as a test job or one triggered by `pull_request_target`, `issue_comment` or `workflow_run`) is restored by the next real deploy. That deploy holds deploy credentials (`id-token: write`) and ships what it builds, so a poisoned entry ends up in production (cache poisoning). The default is therefore off; the cost is slower builds. With it on, the buildx step uses `cache-from: type=gha` and `cache-to: type=gha,mode=max`; with it off, neither is passed. Set `build_cache: true` to restore it, only if you accept that risk, and after checking every workflow that writes to that cache key or scope on the ref the deploy reads.
+
+Example: `with: { build_cache: true }` on a release workflow whose default-branch cache is only written by trusted runs.
 
 ## Outputs
 

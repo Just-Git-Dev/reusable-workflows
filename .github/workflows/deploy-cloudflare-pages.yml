@@ -68,8 +68,17 @@ on:
         type: string
         required: false
         default: '24'
+      build_cache:
+        description: >-
+          Restore and save the build cache. Default FALSE: a cache entry written by any
+          default-branch run (a dispatched rehearsal, say) would be restored by a real deploy
+          that holds deploy credentials and ships what it builds (cache poisoning). Set true
+          only if you accept that risk; builds are slower with it off.
+        type: boolean
+        required: false
+        default: false
       node_cache:
-        description: 'setup-node cache backend (npm | yarn | pnpm). Empty string disables caching.'
+        description: 'setup-node cache backend (npm | yarn | pnpm). Empty string disables caching. Only applies when build_cache is true.'
         type: string
         required: false
         default: 'npm'
@@ -217,7 +226,9 @@ jobs:
         id: setup
         with:
           node-version: ${{ inputs.node_version }}
-          cache: ${{ inputs.node_cache }}
+          cache: ${{ inputs.build_cache && inputs.node_cache || '' }}
+          # setup-node auto-enables caching from package.json's packageManager; off unless opted in.
+          package-manager-cache: ${{ inputs.build_cache }}
           cache-dependency-path: ${{ inputs.cache_dependency_path || format('{0}/package-lock.json', inputs.working_directory) }}
           # Empty ⇒ setup-node skips auth entirely (no .npmrc, no NPM_CONFIG_USERCONFIG),
           # so callers without a private registry keep exactly today's behaviour.
@@ -231,7 +242,7 @@ jobs:
       # built against the old ABI.
       - name: Restore node_modules
         id: node_modules_cache
-        if: ${{ inputs.cache_node_modules }}
+        if: ${{ inputs.build_cache && inputs.cache_node_modules }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ inputs.working_directory }}/node_modules

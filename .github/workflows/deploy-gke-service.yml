@@ -114,6 +114,15 @@ on:
         type: string
         required: false
         default: 'false'
+      build_cache:
+        description: >-
+          Restore and save the build cache. Default FALSE: a cache entry written by any
+          default-branch run (a dispatched rehearsal, say) would be restored by a real deploy
+          that holds deploy credentials and ships what it builds (cache poisoning). Set true
+          only if you accept that risk; builds are slower with it off.
+        type: boolean
+        required: false
+        default: false
       cache_scope:
         description: 'BuildKit gha cache scope. Empty ⇒ image_name. Give each service
           its own scope so parallel matrix legs do not evict one another''s cache
@@ -305,6 +314,7 @@ jobs:
 
       - name: Resolve cache scope
         id: cache
+        if: ${{ inputs.build_cache }}
         env:
           CACHE_SCOPE: ${{ inputs.cache_scope }}
           IMAGE_NAME: ${{ inputs.image_name }}
@@ -325,8 +335,9 @@ jobs:
           tags: ${{ steps.ref.outputs.image }}
           provenance: ${{ inputs.provenance }}
           sbom: ${{ inputs.sbom }}
-          cache-from: type=gha,scope=${{ steps.cache.outputs.scope }}
-          cache-to: type=gha,mode=max,scope=${{ steps.cache.outputs.scope }}
+          # Empty string ⇒ no cache (build_cache is off by default).
+          cache-from: ${{ inputs.build_cache && format('type=gha,scope={0}', steps.cache.outputs.scope) || '' }}
+          cache-to: ${{ inputs.build_cache && format('type=gha,mode=max,scope={0}', steps.cache.outputs.scope) || '' }}
 
       - name: Get GKE credentials
         uses: google-github-actions/get-gke-credentials@3da1e46a907576cefaa90c484278bb5b259dd395 # v3.0.0

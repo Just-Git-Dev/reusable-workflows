@@ -19,9 +19,10 @@ cannot hold deploy credentials, so those runs would only fail noisily.
 | `install_command` | input | `''` | optional install run *before* `build_command`. Empty ⇒ today's behaviour (`build_command` installs too). Required by `cache_node_modules` |
 | `output_dir` | input | `dist` | static assets, relative to `working_directory` |
 | `node_version` | input | `24` | any setup-node spec: `24`, `22`, `lts/*`. Defaults to the **active LTS**; Node 20 is EOL (2026-04-30) |
-| `node_cache` | input | `npm` | `npm`/`yarn`/`pnpm`; empty string disables caching |
+| `node_cache` | input | `npm` | `npm`/`yarn`/`pnpm`; empty string disables caching. Applies only when `build_cache` is true |
 | `cache_dependency_path` | input | `<working_directory>/package-lock.json` | lockfile the cache keys on |
-| `cache_node_modules` | input | `false` | cache the installed tree and skip `install_command` on an exact hit — see [Caching node_modules](#caching-node_modules) |
+| `cache_node_modules` | input | `false` | cache the installed tree and skip `install_command` on an exact hit. Applies only when `build_cache` is true — see [Caching node_modules](#caching-node_modules) |
+| `build_cache` | input | `false` | master switch for every cache in this workflow (setup-node's package-manager cache and the `node_modules` cache). Off by default — see [Build cache](#build-cache) |
 | `npm_registry_url` | input | `''` | private npm registry the build authenticates against. Empty ⇒ untouched — see [Private registries](#private-registries) |
 | `npm_registry_scope` | input | `''` | package scope routed there, e.g. `@acme`. Optional for GitHub Packages |
 | `npm_auth_token` | **secret** | — | optional; token for `npm_registry_url`, exposed to the build step as `NODE_AUTH_TOKEN` |
@@ -38,6 +39,12 @@ cannot hold deploy credentials, so those runs would only fail noisily.
 ## Outputs
 
 `deployment_url` — the URL of the deployment this run produced.
+
+## Build cache
+
+A GitHub Actions cache entry written by any run on the default branch (for example a dispatched rehearsal, or any other workflow that runs on the default branch or the release ref and writes the same cache key or scope, such as a test job or one triggered by `pull_request_target`, `issue_comment` or `workflow_run`) is restored by the next real deploy. That deploy is the job that ships what it builds, and it holds the Cloudflare API token, so a poisoned entry ends up in production (cache poisoning). The default is therefore off; the cost is slower builds. With it off, `node_cache` and `cache_node_modules` restore and save nothing (the check that rejects `cache_node_modules` without `install_command` still runs), setup-node's automatic package-manager caching is disabled too (`package-manager-cache: false`), and `install_command` (when set; the default is empty) always runs. With it on, `node_cache` and `cache_node_modules` behave as documented. Set `build_cache: true` to restore it, only if you accept that risk, and after checking every workflow that writes to that cache key or scope on the ref the deploy reads.
+
+Example: `with: { build_cache: true, node_cache: npm }`.
 
 ## Caching node_modules
 

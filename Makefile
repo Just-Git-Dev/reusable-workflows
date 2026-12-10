@@ -249,6 +249,7 @@ preflight: tools
 	python3 scripts/workflow_preflight.py parity
 	python3 scripts/workflow_preflight.py calls
 	python3 scripts/workflow_preflight.py refs --static
+	python3 scripts/workflow_preflight.py caches
 
 # zizmor security audit of the workflows and composite actions, default persona, policy in
 # zizmor.yml. --offline: the online audits need a token, and a PR from a fork must not be handed

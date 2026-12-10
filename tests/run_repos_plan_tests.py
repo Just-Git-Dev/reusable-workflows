@@ -559,13 +559,15 @@ def r20_visibility_difference_is_drift_in_every_mode_and_never_a_write():
         for frm, to in (("private", "internal"), ("internal", "private"), ("public", "private"),
                         ("public", "internal")):
             r = reg([{"name": "payments-api", "mode": mode, "visibility": to}])
-            a = plan("settings", r, st(**{"payments-api": live(visibility=frm, default_branch="main")}))
+            a = plan("settings", r, st(**{"payments-api": live(visibility=frm, default_branch="main",
+                                                               security=_sec("enabled", "enabled"))}))
             assert a == [{"feature": "settings", "repo": "payments-api", "action": "drift",
                           "details": {"would": "update-repo", "field": "visibility", "from": frm,
                                       "to": to}}], (mode, frm, to, a)
     # defaults.visibility behaves the same, and a matching visibility stays in-sync
     r = reg([{"name": "payments-api", "mode": "enforce"}], defaults={"visibility": "private"})
-    a = plan("settings", r, st(**{"payments-api": live(visibility="public", default_branch="main")}))
+    a = plan("settings", r, st(**{"payments-api": live(visibility="public", default_branch="main",
+                                                       security=_sec("enabled", "enabled"))}))
     assert verbs(a) == ["drift"] and a[0]["details"]["field"] == "visibility", a
     a = plan("settings", r, st(**{"payments-api": live(visibility="private", default_branch="main")}))
     assert verbs(a) == ["in-sync"], a
@@ -594,6 +596,102 @@ def settings_unknown_setting_keys_are_ignored():
     a = plan("settings", r, st(**{"payments-api": live(visibility="private",
                                                        default_branch="main", settings={})}))
     assert verbs(a) == ["in-sync"], a
+
+
+# ---------------------------------------------------------------- F3 secret_scanning (F-055)
+
+def _sec(ss="disabled", pp="disabled"):
+    return {"secret_scanning": ss, "secret_scanning_push_protection": pp}
+
+
+def _ss_plan(vis, want=None, mode="enforce", security=_sec(), **extra):
+    entry = {"name": "payments-api", "mode": mode}
+    if want is not None:
+        entry["settings"] = {"secret_scanning": want}
+    kw = dict(visibility=vis, default_branch="main", **extra)
+    if security is not None:
+        kw["security"] = security
+    r = reg([entry])
+    del r["defaults"]["visibility"]   # the register states none, so a live public repo is no drift
+    return plan("settings", r, st(**{"payments-api": live(**kw)}))
+
+
+def _ss_update(to, frm):
+    return [{"feature": "settings", "repo": "payments-api", "action": "update-repo",
+             "details": {"field": "secret_scanning", "from": frm, "to": to}}]
+
+
+@case
+def ss_public_repo_absent_key_wants_it_enabled():
+    assert _ss_plan("public") == _ss_update(True, False)
+
+
+@case
+def ss_private_repo_absent_key_has_no_opinion():
+    assert verbs(_ss_plan("private")) == ["in-sync"]
+
+
+@case
+def ss_private_repo_explicit_true_is_an_update():
+    assert _ss_plan("private", want=True) == _ss_update(True, False)
+
+
+@case
+def ss_public_repo_explicit_false_updates_to_disabled():
+    a = _ss_plan("public", want=False, security=_sec("enabled", "enabled"))
+    assert a == _ss_update(False, True), a
+
+
+@case
+def ss_one_of_the_two_fields_off_is_still_an_update():
+    assert _ss_plan("public", security=_sec("enabled", "disabled")) == _ss_update(True, False)
+
+
+@case
+def ss_already_enabled_is_in_sync():
+    assert verbs(_ss_plan("public", security=_sec("enabled", "enabled"))) == ["in-sync"]
+    assert verbs(_ss_plan("private", want=False)) == ["in-sync"]
+
+
+@case
+def ss_missing_live_security_is_cannot_verify_never_drift_or_update():
+    for sec in (None, {}, {"secret_scanning": "enabled"}):
+        for mode in ("report", "enforce"):
+            a = _ss_plan("public", mode=mode, security=sec)
+            assert a == [{"feature": "settings", "repo": "payments-api", "action": "unsupported",
+                          "details": {"key": "secret_scanning",
+                                      "reason": "cannot-verify: the live repo did not return "
+                                                "security_and_analysis"}}], a
+
+
+@case
+def ss_private_no_opinion_ignores_missing_live_security():
+    assert verbs(_ss_plan("private", security=None)) == ["in-sync"]
+
+
+@case
+def ss_report_mode_is_drift():
+    a = _ss_plan("public", mode="report")
+    assert a == [{"feature": "settings", "repo": "payments-api", "action": "drift",
+                  "details": {"would": "update-repo", "field": "secret_scanning",
+                              "from": False, "to": True}}], a
+
+
+@case
+def ss_non_boolean_value_is_refused():
+    refused("settings", reg([{"name": "payments-api", "settings": {"secret_scanning": "yes"}}]),
+            st(**{"payments-api": live(visibility="public", default_branch="main")}),
+            who="payments-api")
+
+
+@case
+def ss_defaults_apply_and_schema_knows_the_key():
+    r = reg([{"name": "payments-api", "mode": "enforce"}],
+            defaults={"settings": {"secret_scanning": True}})
+    a = plan("settings", r, st(**{"payments-api": live(visibility="private", default_branch="main",
+                                                       security=_sec())}))
+    assert a == _ss_update(True, False), a
+    assert "secret_scanning" in _schema()["$defs"]["settings"]["properties"]
 
 
 @case

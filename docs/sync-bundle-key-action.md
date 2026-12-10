@@ -135,6 +135,20 @@ runs `::add-mask::` on every value it derives from the JSON. Each script receive
 through `env:`, never through `${{ }}` in a `run:` body (zizmor enforces it), and every script is
 under `make shellcheck`.
 
+**Why the whole `secrets` context, and the scanner alert it raises.** `secrets_json:
+${{ toJSON(secrets) }}` hands the action every secret the job can see, not only the ones it
+needs. That is deliberate: the action picks `payload_json`, or the key names listed in
+`secret_keys_file`, out of the JSON at run time, and a key name read from a file cannot be
+written as a static `secrets.NAME` in YAML. The values stay masked and only the selected keys
+leave the action's step. Scanners still flag the line: zizmor reports it as
+`overprovisioned-secrets`, and a consumer running its own scanner may see an equivalent alert.
+The workflow form carries the same line, with an inline reason and
+`# zizmor: ignore[overprovisioned-secrets]` (`.github/workflows/sync-bundle-key.yml`, the
+"Sync keys into the bundle" step). A caller that copies the job template above dismisses the
+alert the same way: keep the line, add that inline ignore comment with a one-line reason, or
+list the file and line under `rules.overprovisioned-secrets.ignore` in its `zizmor.yml`. If
+another scanner flags it, dismiss it there as "used by design" with the same reason.
+
 ## Layout (for the next action that copies this pattern)
 
 ```text

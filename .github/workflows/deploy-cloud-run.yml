@@ -144,6 +144,15 @@ on:
         type: number
         required: false
         default: 20
+      build_cache:
+        description: >-
+          Restore and save the build cache. Default FALSE: a cache entry written by any
+          default-branch run (a dispatched rehearsal, say) would be restored by a real deploy
+          that holds deploy credentials and ships what it builds (cache poisoning). Set true
+          only if you accept that risk; builds are slower with it off.
+        type: boolean
+        required: false
+        default: false
       dry_run:
         description: 'Build only: do not push the image and do not mutate Cloud Run.'
         type: boolean
@@ -453,8 +462,9 @@ jobs:
           tags: ${{ steps.ref.outputs.tags }}
           provenance: ${{ inputs.provenance }}
           sbom: ${{ inputs.sbom }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Empty string ⇒ build-push-action's list input parses to no entries ⇒ no cache.
+          cache-from: ${{ inputs.build_cache && 'type=gha' || '' }}
+          cache-to: ${{ inputs.build_cache && 'type=gha,mode=max' || '' }}
 
       # The secret-looking rule is the PR-time lint's own file at this workflow's version
       # (docs/deploy-env-lint.md rule 7), so the lint and the deploy cannot disagree.
