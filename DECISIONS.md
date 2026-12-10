@@ -208,7 +208,9 @@ hygiene, not suppressed. Plan: `plans/2026-12-10-security-findings-f052-f055.md`
   `secrets-named:` line is now `named-slots:`; the call/contract keys that fed `finish()` were
   renamed off secret-like names; the callee cache write goes through `write_public_cache()`; test
   fixtures renamed. The `SECRET_VALUE` canary stays on purpose. **Proof is the alerts closing on
-  the next analysis of main**, not the tests; until then F-052 is unverified.
+  the next analysis of main**, not the tests; until then F-052 is unverified. **Result (2026-12-10,
+  analysis of a3b58b7):** #14, #25, #26 (shipped code) and #13 closed as fixed; #10-#12 (test
+  fixture writes) stayed open and were dismissed "used in tests" (owner ruling). 0 open alerts.
 - **F-054: a build cache restored in a publish/deploy job is a finding.** New preflight check
   `caches` (PUBLISH_CACHE / UNRESOLVED / WAIVER_INVALID). A publish job is the owner's
   definition: `id-token: write`, or `packages: write`, or `contents: write` plus a tag/release step,
