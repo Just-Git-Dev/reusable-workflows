@@ -292,7 +292,11 @@ The steps are strictly serial, although only F6 → {F5, F7, F8} is a hard depen
 Checks run in this order; the **first** failure prints one `::error::` line naming the check, what
 was found, and the fix (which workflow or hand step, in which repo), then exits `1`. A check that
 cannot tell "missing" from "I may not look" (a permission error) never reports "missing": it fails
-as `CANNOT-VERIFY` with the error text, except where the table says it warns.
+as `CANNOT-VERIFY` with the error text, except where the table says it warns. `NOT_FOUND` in
+the table means "gcloud says the resource is absent", whatever its wording: the API status
+`NOT_FOUND`, "was not found" / "not found", or gcloud run's own `Cannot find <kind> [<name>]`
+(for example `ERROR: (gcloud.run.services.describe) Cannot find service [issuer].`). Any other
+failed read is `CANNOT-VERIFY`.
 
 Notation: `P` = `project_id`, `SA` = `service_account`, `R` = region of a `deploys` entry,
 `d` = a `cloud_run` name from the deploy register, `<root>` = the calling repo. The **environment

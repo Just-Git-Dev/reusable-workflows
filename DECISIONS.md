@@ -2,8 +2,9 @@
 
 ## Index
 
-173 entries total — 39 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+174 entries total — 40 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-10` — [env-up doctor: gcloud run's 'Cannot find service [X]' means missing, not CANNOT-VERIFY (RCA)](#2026-12-10--env-up-doctor-gcloud-runs-cannot-find-service-x-means-missing-not-cannot-verify-rca)
 - `2026-12-10` — [Consumer security findings F-052..F-055: CodeQL on, preflight caches check, deploy build cache opt-in, secret_scanning register key](#2026-12-10--consumer-security-findings-f-052f-055-codeql-on-preflight-caches-check-deploy-build-cache-opt-in-secret_scanning-register-key)
 - `2026-12-10` — [Own actions and workflows are pinned by exact tag only: release-plan shipped v6.8.1 with the pre-fix gate (RCA)](#2026-12-10--own-actions-and-workflows-are-pinned-by-exact-tag-only-release-plan-shipped-v681-with-the-pre-fix-gate-rca)
 - `2026-12-09` — [check-release-gate: a check-run with conclusion and completed_at is finished even when GitHub leaves status in_progress (RCA)](#2026-12-09--check-release-gate-a-check-run-with-conclusion-and-completed_at-is-finished-even-when-github-leaves-status-in_progress-rca)
@@ -177,6 +178,17 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-10 — env-up doctor: gcloud run's 'Cannot find service [X]' means missing, not CANNOT-VERIFY (RCA)
+
+**RCA.**
+- **Symptom:** a consumer's env-up stage run failed in `doctor (gcp)` with `B6 CANNOT-VERIFY service issuer …: ERROR: (gcloud.run.services.describe) Cannot find service [issuer].` while rebuilding stage from empty, the exact case B6 exists for (F7 creates the service). Every later job skipped.
+- **Root cause:** `missing()` in `actions/env-up/lib.sh` matched only `NOT_FOUND|was not found|not found`. gcloud run reports an absent service as `Cannot find service [X]`, so an absent service read as "I may not look" and B6 failed instead of going on to the act-as check. The verdict's V3 shares the helper and would have said CANNOT-VERIFY too.
+- **Why it wasn't caught:** every fixture used a synthetic `NOT_FOUND` stderr, not gcloud's real wording, and the spec's table said "is `NOT_FOUND`", which reads like a literal string. No run had yet started from an empty project with the doctor on.
+- **Fix:** the spec (`docs/env-up.md`, above the B-check table) now defines `NOT_FOUND` as "gcloud says the resource is absent, whatever its wording" and names `Cannot find <kind> [<name>]`; `missing()` also matches `Cannot find [a-z -]+ \[`. New tests use the real stderr from the failed run for B6 (pass, and fail-on-policy) and V3; three were red before the fix (129 checks, 3 failed), all green after.
+- **Prevention:** TODO: fixtures carry real gcloud stderr per resource kind (services, jobs, secrets, service accounts, domain mappings), captured from live runs, instead of a synthetic `NOT_FOUND`.
+
+The `Cannot find` wording for kinds other than a service (jobs, domain mappings) is inferred from the same gcloud run phrasing, not observed.
 
 ## 2026-12-10 — Consumer security findings F-052..F-055: CodeQL on, preflight caches check, deploy build cache opt-in, secret_scanning register key
 
