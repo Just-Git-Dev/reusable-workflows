@@ -7,16 +7,15 @@ moved to [TODO-ARCHIVE.md](TODO-ARCHIVE.md) (same log, split by state only). Siz
 day, M about a day, L several.
 
 1. **M** — `TODO.md:"follow-ups (critic, 2026-12-07"` — the App-key recipient list shipped in v6.8.0 (#218); these are the parts it left out.
-2. **S** — `TODO.md:"which ref the smoke SPECS come from"` — doc-only; a consumer already failed a rehearsal on it.
-3. **S** — `TODO.md:"bare conditional"` — the Summary-step rule, as a CI grep.
-4. **S** — `TODO.md:"four checks have no dedicated test"` — validate-alerts test gaps.
-5. **M** — `TODO.md:"IAM conditions"` — repos-secrets conditional-binding redesign.
-6. **S** — `TODO.md:"re-check the other ignores"` — zizmor ignores that a fix or a reason can retire.
-7. **S then M** — `TODO.md:"delayed destruction"` — spike (a)-(c) before any build.
-8. **M** — `TODO.md:"Audit the remaining gates"` — derived comparands / assumed scopes.
-9. **M** — `TODO.md:"when they are on an old version"` — needs its three questions answered first.
-10. **L** — `TODO.md:"template-injection: move"` — one workflow per PR.
-11. **S** — `TODO.md:"CI runs the release-flow tests"` — a doc line names the wrong CI job for the release-flow tests.
+2. **S** — `TODO.md:"bare conditional"` — the Summary-step rule, as a CI grep.
+3. **S** — `TODO.md:"four checks have no dedicated test"` — validate-alerts test gaps.
+4. **M** — `TODO.md:"IAM conditions"` — repos-secrets conditional-binding redesign.
+5. **S** — `TODO.md:"re-check the other ignores"` — zizmor ignores that a fix or a reason can retire.
+6. **S then M** — `TODO.md:"delayed destruction"` — spike (a)-(c) before any build.
+7. **M** — `TODO.md:"Audit the remaining gates"` — derived comparands / assumed scopes.
+8. **M** — `TODO.md:"when they are on an old version"` — needs its three questions answered first.
+9. **L** — `TODO.md:"template-injection: move"` — one workflow per PR.
+10. **S** — `TODO.md:"CI runs the release-flow tests"` — a doc line names the wrong CI job for the release-flow tests.
 
 Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 
@@ -38,16 +37,6 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 - [ ] `docs/release-flow.md` §Testing says CI runs the release-flow tests "in `step-bodies`". The
       Makefile runs them in the `release-flow` target, and `step-bodies` lists no release-flow
       runner (`Makefile:170-175`). Fix the sentence. Found while planning RW1. Size S.
-
-- [ ] `docs/release-flow.md` §Contract checks/Smoke — say which ref the smoke SPECS come from.
-      "Against the resolved refs and images" is silent on it, and a consumer whose e2e specs
-      track its umbrella `main` failed an api-only rehearsal on 2026-10-13: the UI resolved to its
-      LIVE tag, while `main`'s specs already tested unreleased UI screens (23 failures, 0 writes).
-      State the rule: the specs must match the refs under test, and name the caller-side options
-      (specs gated by the minimum UI version they need, with the skip count printed; or specs taken
-      at the commit matching the resolved UI ref). Show the wiring a caller already has:
-      `fromJSON(needs.plan.outputs.resolved).<ui>.ref` into its own smoke workflow, as the caller
-      example does for `backend_ref`. Doc-only; no input-contract change. Size S.
 
 ## Ready — secrets and access workflows
 

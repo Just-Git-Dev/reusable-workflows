@@ -46,6 +46,21 @@ caller's own `release.yml`, in between the shared ones:
 2. **Smoke.** Usually the project's own `e2e.yml`, called as a workflow, against the resolved
    refs and images.
 
+   **The smoke specs must match the refs under test.** If the specs come from a different commit
+   than the images, they test screens the images do not have. Two ways a caller can keep them
+   in step:
+
+   - (a) Gate each spec by the minimum UI version it needs, and print the skip count, so a
+     skipped spec is visible and not silent.
+   - (b) Check out the specs at the commit that matches the resolved UI ref.
+
+   The caller already has the wiring. It passes the resolved ref into its own smoke workflow, the
+   same way the caller example below passes `backend_ref`
+   (`docs/release-flow.md`, job `smoke`):
+   `fromJSON(needs.plan.outputs.resolved).<ui>.ref`. This prevents a real failure: in an api-only
+   rehearsal the UI resolved to its live tag, while the specs on `main` already tested unreleased
+   UI screens (23 failures, 0 writes). No input contract changes.
+
 Any other pre-draft job the caller adds (for example pulling the candidate images) works the
 same way: list it in `needs:`, and the drafts stage refuses to run unless it succeeded.
 
