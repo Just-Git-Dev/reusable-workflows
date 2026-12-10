@@ -620,7 +620,7 @@ jobs:
           permission-contents: read
 
       - name: Every listed service's release gate is green on its tagged sha
-        uses: Just-Git-Dev/reusable-workflows/actions/check-release-gate@e13d4ab30592f37219951b73c1ca68477976006b # v6.4.1
+        uses: Just-Git-Dev/reusable-workflows/actions/check-release-gate@v6.8.1
         with:
           token: ${{ steps.app.outputs.token || secrets.github-token }}
           services: ${{ steps.s.outputs.services }}

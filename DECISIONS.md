@@ -4,7 +4,7 @@
 
 171 entries total — 37 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
-- `2026-12-09` — [Docs review: released work no longer marked pending; DECISIONS archived before 2026-11-01](#2026-12-09--docs-review-released-work-no-longer-marked-pending-decisions-archived-before-2026-11-01)
+- `2026-12-10` — [Own actions and workflows are pinned by exact tag only: release-plan shipped v6.8.1 with the pre-fix gate (RCA)](#2026-12-10--own-actions-and-workflows-are-pinned-by-exact-tag-only-release-plan-shipped-v681-with-the-pre-fix-gate-rca)
 - `2026-12-09` — [check-release-gate: a check-run with conclusion and completed_at is finished even when GitHub leaves status in_progress (RCA)](#2026-12-09--check-release-gate-a-check-run-with-conclusion-and-completed_at-is-finished-even-when-github-leaves-status-in_progress-rca)
 - `2026-12-09` — [CI verdicts: two unrecorded red runs (Dependabot #201 pin guards, staging-by-code calls preflight)](#2026-12-09--ci-verdicts-two-unrecorded-red-runs-dependabot-201-pin-guards-staging-by-code-calls-preflight)
 - `2026-12-08` — [Owner ruling: only the deployed service reads a secret; a deploy workflow never does](#2026-12-08--owner-ruling-only-the-deployed-service-reads-a-secret-a-deploy-workflow-never-does)
@@ -176,7 +176,19 @@
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
 
-## 2026-12-09 — Docs review: released work no longer marked pending; DECISIONS archived before 2026-11-01
+## 2026-12-10 — Own actions and workflows are pinned by exact tag only: release-plan shipped v6.8.1 with the pre-fix gate (RCA)
+
+**What.** `release-plan.yml` calls `actions/check-release-gate@vX.Y.Z` (the release's own tag, swept by `stamp_version.py`) instead of a commit SHA. `scripts/check_pinned_actions.py` now FAILS a SHA pin of this repo's own action or workflow; the exact tag is required. The shape test checks the gate ref equals the workflow's own `WORKFLOW_VERSION`.
+
+**RCA.**
+- *Symptom:* v6.8.1 was cut to ship the #224 gate fix, but `release-plan.yml` at v6.8.1 still pinned `check-release-gate@e13d4ab` (v6.4.1), whose `check.sh` has no `completed_at` logic. A consumer running the release flow would not get the fix. Found by a read-only diff before any consumer moved (2026-12-10).
+- *Root cause:* this one own-action ref was a SHA pin maintained by Dependabot (#201 bumped it 3.7.0 to 6.4.1). `stamp_version.py` sweeps only the `@vX.Y.Z` form, so a release never refreshed it, and Dependabot moves it only after a release exists.
+- *Why it wasn't caught:* the pin checker explicitly accepted an own SHA pin ("own action SHA passes"), and the shape test asserted the exact stale SHA. Nothing compared the gate code release-plan runs with the gate code the same release ships.
+- *Fix:* tag form for the one SHA-pinned own ref (it was the only one: grep over `.github`, `actions`, docs); the stamp now counts it (91 doc pins, was 90). Red first: the two "own SHA" checker cases flipped to fail and failed against the old checker.
+- *Prevention:* the checker refuses own SHA pins everywhere, and the shape test ties the gate to the workflow's own version.
+
+**Release.** Owner 2026-12-10: cut v6.8.2 on main AND a v3.8.2 backport (the check.sh fix plus this repin, cut from v3.8.1), so a consumer still on v3.8.1 gets the gate fix without the v6.0.0 input breaks.
+: released work no longer marked pending; DECISIONS archived before 2026-11-01
 
 **Context:** a review of the steering docs (owner request 2026-12-09) found text that described
 shipped work as pending, and a decision log nine times over its size rule.
