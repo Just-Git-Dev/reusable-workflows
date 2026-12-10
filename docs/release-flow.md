@@ -240,10 +240,10 @@ merge ──► plan ──► [caller: contracts, images…] ──► drafts �
      read the file at the sha, the YAML does not parse, PyYAML is missing, `push` is not a
      trigger, `push` lists only `tags`/`tags-ignore`, both `paths` and `paths-ignore` are set,
      a filter is not a list of strings, or a `paths-ignore` pattern starts with `!`. `on: push`
-     and `on: [push, ...]` are push with no filter. A `paths_ignore` that services.json still
-     declares must equal the file's `on.push.paths-ignore` exactly (same list, same order); the
-     file is then read even when a run exists, and a mismatch fails with both values. Since
-     v6.0.0; earlier versions trusted services.json and could not model `paths`.
+     and `on: [push, ...]` are push with no filter. The workflow file is the only source of the
+     filter: since v7.0.0 a services.json `ci` entry that still declares `paths_ignore` is a
+     config error (see *Upgrading to v7* below). Since v6.0.0; earlier versions trusted
+     services.json and could not model `paths`.
 
      The drafts job re-runs ci-green just before the first write, but it holds a write token
      and installs nothing, so it never parses a workflow file. Plan's ci-green writes every
@@ -381,7 +381,7 @@ takes `allowed`, and a config naming a repo outside it is refused.
     {"repo": "backend", "kind": "image", "order": 1, "deploy_workflow": "deploy.yml",
      "image": "backend/core", "health_url": "https://gateway.example.test/.well-known/health",
      "health": {"path": "data.status", "expect": "UP"},
-     "ci": [{"workflow": "ci.yml", "paths_ignore": ["**.md", "docs/**"]}]},
+     "ci": [{"workflow": "ci.yml"}]},
     {"repo": "webapp", "kind": "pages", "order": 2, "deploy_workflow": "deploy.yml",
      "ci": [{"workflow": "test.yml"}]},
     {"repo": "desktop", "kind": "download", "order": 3, "deploy_workflow": "release.yml",
@@ -411,7 +411,7 @@ Per service:
 | `repo`, `order` | all | repo name (in `owner`) and its unique publish position |
 | `kind` | all | `image`, `pages` or `download` (below) |
 | `deploy_workflow` | all | file name of the workflow that deploys on `release: published` and sets `run-name` to `deploy_run_name` |
-| `ci` | all | `[{workflow, paths_ignore?}]`; each workflow's push run at the listed sha must be green. The path filter is read from the workflow file (*ci-green* above); `paths_ignore` is optional and, when given, must equal the file's `on.push.paths-ignore` |
+| `ci` | all | `[{workflow}]`; each workflow's push run at the listed sha must be green. The path filter is read from the workflow file (*ci-green* above). `paths_ignore` was **removed in v7.0.0**: an entry that declares it (any value, even `[]`) fails `config-check` with "drop paths_ignore; the workflow file's on.push.paths-ignore is read" |
 | `image` | `image` (required) | image path under `gar_registry` |
 | `health_url` | `image` (required) | unauthenticated GET after the deploy |
 | `health` | `image` (optional) | `{"path": "data.status", "expect": "UP"}` (the default): the health response must be HTTP 200 with the JSON value at the dotted `path` equal to `expect` |
@@ -426,6 +426,24 @@ What **live** means per kind, after the publish:
   `published-deploy-failed`: the Release is public, so the version is burned.
 
 `image`-only keys on another kind, or `assets` on a non-`download` service, are config errors.
+
+### Upgrading to v7
+
+v7.0.0 has one breaking change: `paths_ignore` in a `ci` entry is a config error. Before
+v7 it was optional, and the only thing it could still do was disagree with the workflow file
+(ci-green has read `on.push.paths-ignore` from the file since v6.0.0).
+
+Upgrade in **two PRs, in this order**, because `release-pr-check` reads services.json from the
+PR's BASE commit:
+
+1. On your current v6 pin, delete every `"paths_ignore": [...]` from `releases/services.json`
+   and merge. v6 accepts a `ci` entry without it.
+2. Then bump the pin to `v7.0.0` in a second PR.
+
+Done in one PR, the v7 check reads the base config, which still has `paths_ignore`, and
+fails. For example, `{"workflow": "tests.yml", "paths_ignore": ["**.md"]}` becomes
+`{"workflow": "tests.yml"}`; if `tests.yml` should skip docs-only pushes, put
+`paths-ignore: ['**.md']` under its own `on.push`.
 
 ## The manifest
 

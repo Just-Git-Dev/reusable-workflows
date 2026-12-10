@@ -5,7 +5,7 @@
     {"repo": "core", "kind": "image", "order": 1, "deploy_workflow": "deploy.yml",
      "health_url": "https://auth.example.test/.well-known/health", "image": "backend/core",
      "ci": [
-       {"workflow": "tests.yml", "paths_ignore": ["**.md", "docs/**"]},
+       {"workflow": "tests.yml"},
        {"workflow": "deploy.yml"},
        {"workflow": "changelog-hygiene.yml"},
        {"workflow": "workflow-hygiene.yml"}

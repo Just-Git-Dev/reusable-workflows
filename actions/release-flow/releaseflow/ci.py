@@ -10,8 +10,8 @@ to be green, and require of every file changed between it and the sha:
   paths-ignore: it matches a glob (so the push was rightly skipped);
   paths: it is NOT selected (globs in order, last match wins, `!` excludes).
 No run and no filter is "missing". A trigger that cannot be read or is not modelled fails
-closed with the reason. A services.json `paths_ignore`, when declared, must equal the file's
-`paths-ignore` exactly. All failures are collected, and the number of (repo, workflow) pairs
+closed with the reason. (services.json cannot declare a filter: config.py rejects
+`paths_ignore` since v7.0.0.) All failures are collected, and the number of (repo, workflow) pairs
 examined is returned: a check that examined nothing proves nothing, so the caller treats 0 as
 a failure.
 """
@@ -135,24 +135,15 @@ def filter_key(repo, wf, sha):
     return f"{repo}/{wf}@{sha}"
 
 
-def _check_one(reader, base, repo, sha, wf, declared, get_filter):
-    """`declared` is services.json's paths_ignore (a tuple), or None when it declares none."""
+def _check_one(reader, base, repo, sha, wf, get_filter):
     label = f"{repo}@{sha[:8]} {wf}"
     run = _newest_run(reader, base, wf, sha)
-    if run and declared is None:
+    if run:
         return _verdict(run, label)  # the filter cannot matter: no file read
     try:
         kind, globs = get_filter(wf)
     except TriggerError as ex:
         return f"{label}: cannot use the push trigger: {ex}"
-    if declared is not None:
-        got = list(globs) if kind == "paths-ignore" else None
-        if got != list(declared):
-            return (f"{label}: services.json paths_ignore {list(declared)} does not match the "
-                    f"workflow's on.push.paths-ignore {got}; drop paths_ignore from "
-                    "services.json (the workflow file is read) or make them equal")
-    if run:
-        return _verdict(run, label)
     if kind is None:
         return f"{label}: missing (no push run at this commit)"
     cur = sha
@@ -213,10 +204,10 @@ def check(reader, cfg, entries, handed=None, read=None):
             continue
         base = f"repos/{cfg.owner}/{e.repo}"
         get_filter = _filter_source(reader, base, e.repo, e.sha, handed, read)
-        for wf, ignore in svc.ci:
+        for wf in svc.ci:
             examined += 1
             try:
-                bad = _check_one(reader, base, e.repo, e.sha, wf, ignore, get_filter)
+                bad = _check_one(reader, base, e.repo, e.sha, wf, get_filter)
             except gh.GitHubError as ex:
                 bad = f"{e.repo}@{e.sha[:8]} {wf}: cannot read CI state: {ex}"
             if bad:

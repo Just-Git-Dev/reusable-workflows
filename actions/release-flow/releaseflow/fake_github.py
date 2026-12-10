@@ -253,7 +253,7 @@ CFG_DICT = {
     "services": [
         {"repo": "core", "kind": "image", "order": 1, "deploy_workflow": "deploy.yml",
          "health_url": "https://auth.example/health", "image": "backend/core",
-         "ci": [{"workflow": "tests.yml", "paths_ignore": ["**.md", "docs/**"]},
+         "ci": [{"workflow": "tests.yml"},
                 {"workflow": "changelog-hygiene.yml"}]},
         {"repo": "gateway", "kind": "image", "order": 2, "deploy_workflow": "deploy.yml",
          "health_url": "https://gateway.example/health", "image": "backend/gateway",
@@ -309,16 +309,20 @@ def ci_run(created="2026-10-08T00:00:00Z", status="completed", conclusion="succe
             "html_url": f"https://github.com/consumer-a-org/x/actions/runs/{n}"}
 
 
+# The `on.push` filter each fake workflow file carries (the file is the only source of it;
+# services.json cannot declare one since v7.0.0). Unlisted workflows have no path filter.
+FILE_PUSH = {("core", "tests.yml"): {"paths-ignore": ["**.md", "docs/**"]}}
+
+
 def green_ci(fake, repo, sha, cfg_dict=None):
     """A successful push run of every CI workflow cfg lists for `repo`, at `sha`, and a
-    workflow file at `sha` whose trigger agrees with cfg (paths-ignore when cfg declares it)."""
+    workflow file at `sha` whose push trigger is FILE_PUSH's (no filter when unlisted)."""
     for s in (cfg_dict or CFG_DICT)["services"]:
         if s["repo"] == repo:
             for w in s.get("ci", []):
                 fake.repo(repo).ci_runs[(w["workflow"], sha)] = [ci_run()]
                 workflow_file(fake, repo, w["workflow"], sha,
-                              {"paths-ignore": w["paths_ignore"]} if "paths_ignore" in w
-                              else None)
+                              FILE_PUSH.get((repo, w["workflow"])))
 
 
 def plan_ci_filters(fake):

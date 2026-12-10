@@ -2,8 +2,9 @@
 
 ## Index
 
-174 entries total — 40 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+175 entries total — 41 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-10` — [release-flow v7.0.0: services.json ci[].paths_ignore is a config error (owner ruling)](#2026-12-10--release-flow-v700-servicesjson-cipaths_ignore-is-a-config-error-owner-ruling)
 - `2026-12-10` — [env-up doctor: gcloud run's 'Cannot find service [X]' means missing, not CANNOT-VERIFY (RCA)](#2026-12-10--env-up-doctor-gcloud-runs-cannot-find-service-x-means-missing-not-cannot-verify-rca)
 - `2026-12-10` — [Consumer security findings F-052..F-055: CodeQL on, preflight caches check, deploy build cache opt-in, secret_scanning register key](#2026-12-10--consumer-security-findings-f-052f-055-codeql-on-preflight-caches-check-deploy-build-cache-opt-in-secret_scanning-register-key)
 - `2026-12-10` — [Own actions and workflows are pinned by exact tag only: release-plan shipped v6.8.1 with the pre-fix gate (RCA)](#2026-12-10--own-actions-and-workflows-are-pinned-by-exact-tag-only-release-plan-shipped-v681-with-the-pre-fix-gate-rca)
@@ -178,6 +179,40 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-10 — release-flow v7.0.0: services.json ci[].paths_ignore is a config error (owner ruling)
+
+**Context.** Since v6.0.0 ci-green reads each workflow's push path filter (`on.push.paths` /
+`on.push.paths-ignore`) from the workflow file at the listed sha. The services.json `ci[].paths_ignore`
+field stayed optional, and when declared it had to equal the file exactly. Its only remaining effect
+was a second place to state the filter, one that could disagree with the file. Consumer C's
+rehearsal failed on exactly that mismatch; it has since dropped all four of its declarations.
+
+**Decision (owner ruling 2026-12-10, "Error now").** Any `paths_ignore` in a `ci` entry, any value
+including `[]` and `["**"]`, is a config error: "drop paths_ignore; the workflow file's
+on.push.paths-ignore is read". A `ci` entry now allows only `workflow`, and `Service.ci` is a
+tuple of file names. ci-green always reads the file. The declared-vs-file comparison and its test
+are gone. The fake's per-workflow filter moved from the config fixture into
+`fake_github.FILE_PUSH`.
+
+**Why an error and not a silent ignore.** An ignored field would let a consumer believe its
+declaration still meant something. `config-check` already runs offline, with no token, on the
+release PR (`release-pr-check.yml`), so the mistake fails there rather than mid-rehearsal.
+
+**Breaking, so v7.0.0.** It narrows the services.json input contract. Nothing else rides along: the
+queued "strict_values default-on next major" carry-over was stale (default-on since v4.0.0,
+`sync-bundle-key.yml`).
+
+**Migration trap: base-config order.** `release-pr-check` reads services.json from the BASE commit.
+So a consumer must drop `paths_ignore` in one PR on its v6 pin, then bump to v7 in a later PR.
+Done in a single PR, the v7 check rejects the base config. This is written up in
+`docs/release-flow.md` "Upgrading to v7".
+
+**Alternatives rejected.** (a) A deprecation warning in v6.x first: the owner ruled "error now", and
+the field already fails loudly when it disagrees with the file. (b) Keep the field but require `[]`:
+that keeps a meaningless knob in the contract.
+
+Plan: `plans/2026-12-10-v7-reject-paths-ignore.md`.
 
 ## 2026-12-10 — env-up doctor: gcloud run's 'Cannot find service [X]' means missing, not CANNOT-VERIFY (RCA)
 
