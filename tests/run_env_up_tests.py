@@ -291,6 +291,14 @@ def doctor_cases():
     check("8 B6 service present, policy lacks SA -> passes", r["rc"] == 0, r["out"] + r["err"])
     r = gcp([nf_svc])
     check("8 B6 service missing, policy has SA -> passes", r["rc"] == 0, r["out"] + r["err"])
+    # Real gcloud stderr for an absent Cloud Run service (a consumer's env-up run, 2026-12-10):
+    # gcloud run says "Cannot find service [X]", never NOT_FOUND. It must read as missing.
+    real_nf_svc = {"m": "run services describe issuer", "rc": 1,
+                   "err": "ERROR: (gcloud.run.services.describe) Cannot find service [issuer]."}
+    r = gcp([real_nf_svc])
+    check("8 B6 real gcloud 'Cannot find service' wording is missing, not CANNOT-VERIFY",
+          r["rc"] == 0 and "CANNOT-VERIFY" not in r["out"] + r["err"], r["out"] + r["err"])
+    fails("2/8 B6 real wording, policy lacks SA", gcp([real_nf_svc, lacking]), "B6", "act_as: repo-admin")
     fails("2 B7", gcp([{"m": "workload-identity-pools describe", "rc": 1, "err": "NOT_FOUND"}]), "B7", "`wif`")
     r = gcp([{"m": "workload-identity-pools describe", "rc": 1, "err": "PERMISSION_DENIED"}])
     check("9 B7 PERMISSION_DENIED warns and exits 0",
@@ -451,6 +459,11 @@ def verdict_cases():
     r = verdict([{"m": "run services describe issuer", "rc": 1, "err": "NOT_FOUND"}])
     errs = errors(r)
     check("V3 service missing", r["rc"] == 1 and "V3 " in errs[0] and "F7" in errs[0], errs)
+    r = verdict([{"m": "run services describe issuer", "rc": 1,
+                  "err": "ERROR: (gcloud.run.services.describe) Cannot find service [issuer]."}])
+    errs = errors(r)
+    check("V3 real gcloud 'Cannot find service' wording -> does not exist",
+          r["rc"] == 1 and errs and "V3 " in errs[0] and "does not exist" in errs[0], errs)
     r = verdict([{"m": "secrets describe api-env", "rc": 1, "err": "NOT_FOUND"}])
     errs = errors(r)
     check("V4 secret missing", r["rc"] == 1 and "V4 " in errs[0] and "f8 job log" in errs[0], errs)

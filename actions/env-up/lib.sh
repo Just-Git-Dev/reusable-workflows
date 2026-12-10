@@ -30,7 +30,9 @@ probe() {
   rm -f "$o" "$e"
 }
 
-missing() { printf '%s' "$PROBE_ERR" | /usr/bin/grep -qiE 'NOT_FOUND|was not found|not found'; }
+# missing: gcloud says the resource is absent. gcloud run words it "Cannot find service [x]",
+# never NOT_FOUND (docs/env-up.md, the paragraph above the B-check table).
+missing() { printf '%s' "$PROBE_ERR" | /usr/bin/grep -qiE 'NOT_FOUND|was not found|not found|Cannot find [a-z -]+ \['; }
 api_disabled() { printf '%s' "$1" | /usr/bin/grep -qE 'SERVICE_DISABLED|has not been used in project'; }
 
 # cannot_verify <id> <what> <fix>: a failed read that is not "missing" never says "missing".

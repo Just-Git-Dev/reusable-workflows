@@ -123,6 +123,10 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
 
 ## Ready — new capability
 
+- [ ] **env-up test fixtures carry REAL gcloud stderr per resource kind** (`tests/run_env_up_tests.py`):
+      services, jobs, secrets, service accounts, WIF pools, domain mappings, each captured from a
+      live run, replacing the synthetic `NOT_FOUND` strings. The synthetic text hid that gcloud run
+      says `Cannot find service [X]` (DECISIONS 2026-12-10 env-up RCA). Size S.
 - [ ] **Alert rule kinds for a Cloud Run JOB** (`alertspec/v1`, `service-alerts`): (a) a failed
       execution (non-zero exit, including a lock-wait exit code), and (b) a log-absence rule: no
       `<success line>` log entry in N hours (e.g. 26 h for a daily job). Consumer R's prod go-live
