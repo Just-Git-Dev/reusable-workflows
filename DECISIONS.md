@@ -2,8 +2,9 @@
 
 ## Index
 
-109 entries total — 99 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+110 entries total — 100 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-10` — [v3.8.2 backport: check-release-gate stale-status fix, gate pinned by release tag](#2026-12-10--v382-backport-check-release-gate-stale-status-fix-gate-pinned-by-release-tag)
 - `2026-10-20` — [cleanup-secret-versions: pass etag verbatim (quotes kept) and fail when no mutation succeeded](#2026-10-20--cleanup-secret-versions-pass-etag-verbatim-quotes-kept-and-fail-when-no-mutation-succeeded)
 - `2026-10-20` — [sync-bundle-key: value-safety guards and an opt-in strict_values mode](#2026-10-20--sync-bundle-key-value-safety-guards-and-an-opt-in-strict_values-mode)
 - `2026-10-20` — [Secret values come only from GitHub secrets; no hand writes to Secret Manager](#2026-10-20--secret-values-come-only-from-github-secrets-no-hand-writes-to-secret-manager)
@@ -113,6 +114,14 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-10 — v3.8.2 backport: check-release-gate stale-status fix, gate pinned by release tag
+
+**What.** A patch release on branch `release/v3`, cut from v3.8.1, for consumers still on v3. It carries (1) the check-release-gate fix from main #224: a check-run with a `conclusion` and `completed_at` is finished even when GitHub leaves `status: in_progress` (spec, code and tests copied unchanged); (2) `release-plan.yml` calls `actions/check-release-gate@v3.8.2` instead of the v3.7.0 SHA, so the fix actually runs (main's RCA, 2026-12-10: a SHA pin is never swept by the release stamp, which is how main's v6.8.1 shipped without it). No input, output or `RELEASE_FLOW_TREE` change (a9e9029 unchanged). Owner ruling 2026-12-10: cut v6.8.2 and this v3.8.2.
+
+(3) `scripts/check_pinned_actions.py` and its tests are main's current copy (own refs need the exact tag; a SHA fails), wired into `make pinned`; the v3 checker required a SHA for every ref and refused the repin.
+
+**How it was released (deviation).** `release.yml` checks out `main` only, so it cannot cut a tag on this branch. The same gate it runs (`stamp_version.py --check --expect v3.8.2`) and `make ci` were run on this tree before tagging, a PR into `release/v3` ran CI, and the annotated tag was pushed alone. The GitHub Release is published with `--latest=false` so v6.x stays "Latest". This v3 stamp sweeps doc pins only, so the release-plan gate pin was set by hand; the shape test ties it to `WORKFLOW_VERSION`.
 
 ## 2026-10-20 — cleanup-secret-versions: pass etag verbatim (quotes kept) and fail when no mutation succeeded
 

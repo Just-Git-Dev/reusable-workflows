@@ -194,6 +194,7 @@ alert-catalog: venv
 # locally the grep errored and the step still passed.
 pinned: venv
 	$(PY) scripts/check_pinned_actions.py .github/workflows actions
+	$(PY) tests/run_pinned_actions_tests.py
 
 # The gate's own tests: ci.yml == make ci, and the pre-push hook guards.
 ci-gate-tests: venv
