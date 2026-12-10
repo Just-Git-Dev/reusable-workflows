@@ -18,6 +18,7 @@ closed items from live sections are archived too, under a dated heading at the e
 - [Archived 2026-11-13 (TODO re-org + read-state fix)](#archived-2026-11-13-todo-re-org--read-state-fix) — 12 closed
 - [Archived 2026-11-13 (stamp coverage, -env guard)](#archived-2026-11-13-stamp-coverage--env-guard) — 2 closed
 - [Archived 2026-11-13 (RW1 built)](#archived-2026-11-13-rw1-built) — 1 closed
+- [Archived 2026-12-08 (next-up round closures)](#archived-2026-12-08-next-up-round-closures) — 1 closed
 
 ## `validate-alerts` executes MQL only — ✅ DONE 2026-09-01 (opened and closed same day)
 
@@ -612,3 +613,13 @@ its original `TODO.md` section. Text is verbatim.
       a hand exception to adopt `repos-environments`). Since v6 the same list must also name each
       workflow's `github-token` secret. The rw half is `scripts/gen_catalog.py`; the preflight
       check lands in workflow-preflight's upstream and is re-vendored here. Size M.
+
+## Archived 2026-12-08 (next-up round closures)
+
+- [x] **Make the `service-alerts` catalog the fleet API 5xx alerting standard** (owner ruling
+      2026-11-14). Closed 2026-12-08 on validated evidence (next-up round, owner: "validate and
+      decide"): `alerting/catalog/gcp-logs.yaml` holds `logs.gofr_app_5xx` (severity page, rate
+      limit 1800s); the golden policy `tests/alertgen/golden/gmp/policy-logs-gofr_app_5xx.yaml`
+      renders `autoClose: 1800s`; `docs/alertspec.md` (pack table and the 1.1.0 note) shows it on
+      by default with an `enabled: false` opt-out. Shipped in PR #194 (merged 2026-11-14) and
+      v6.4.0 (#195). The consumer adoption part stays open as a pointer under "On a consumer".

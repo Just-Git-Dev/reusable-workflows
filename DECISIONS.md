@@ -2,12 +2,13 @@
 
 ## Index
 
-171 entries total — 37 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+172 entries total — 38 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
 - `2026-12-10` — [Own actions and workflows are pinned by exact tag only: release-plan shipped v6.8.1 with the pre-fix gate (RCA)](#2026-12-10--own-actions-and-workflows-are-pinned-by-exact-tag-only-release-plan-shipped-v681-with-the-pre-fix-gate-rca)
 - `2026-12-09` — [check-release-gate: a check-run with conclusion and completed_at is finished even when GitHub leaves status in_progress (RCA)](#2026-12-09--check-release-gate-a-check-run-with-conclusion-and-completed_at-is-finished-even-when-github-leaves-status-in_progress-rca)
 - `2026-12-09` — [CI verdicts: two unrecorded red runs (Dependabot #201 pin guards, staging-by-code calls preflight)](#2026-12-09--ci-verdicts-two-unrecorded-red-runs-dependabot-201-pin-guards-staging-by-code-calls-preflight)
 - `2026-12-08` — [Owner ruling: only the deployed service reads a secret; a deploy workflow never does](#2026-12-08--owner-ruling-only-the-deployed-service-reads-a-secret-a-deploy-workflow-never-does)
+- `2026-12-08` — [next-up round 2026-12-08: smoke-specs doc approved; 5xx standard and App-key entries closed](#2026-12-08--next-up-round-2026-12-08-smoke-specs-doc-approved-5xx-standard-and-app-key-entries-closed)
 - `2026-12-07` — [catalog.json key_recipients: one generated list of workflows that may receive an App private key](#2026-12-07--catalogjson-key_recipients-one-generated-list-of-workflows-that-may-receive-an-app-private-key)
 - `2026-12-07` — [run-db-job docs: migrate Job every release, ledger set check; rollback relies on expand/contract](#2026-12-07--run-db-job-docs-migrate-job-every-release-ledger-set-check-rollback-relies-on-expandcontract)
 - `2026-12-07` — [ensure-turnstile: mint actions:read for the Environment-exists preflight (403 fix)](#2026-12-07--ensure-turnstile-mint-actionsread-for-the-environment-exists-preflight-403-fix)
@@ -257,6 +258,18 @@ Two red CI runs in this repo had no recorded verdict. Neither needs action. Chec
 **What does not change.** IAM. The deploy identity still holds `secretAccessor` on its own bundle, because `sync-bundle-key` runs as that identity. The rule is enforced by what the deploy workflows do, not by a missing permission.
 
 **Not done yet (backlog).** `deploy-cloud-run.yml` ("Read bundle key names") and `cloud-run-update.yml` still read the bundle during a deploy to list its key names. They should take the names from the committed `deploy/secret-keys.txt` instead. `TODO.md:"only the deployed service reads a secret"`.
+
+## 2026-12-08 — next-up round 2026-12-08: smoke-specs doc approved; 5xx standard and App-key entries closed
+
+**What:** `/next-up` round 2026-12-08 across the devops workspace (this repo + infra-provisioning). Queue: `plans/next-up-2026-12-08.md` (this repo: item 4); sibling `infra-provisioning/plans/next-up-2026-12-08.md` (items 1-3).
+
+**Why:** the owner's backlog review. Eight ranked entries were examined (4 per repo, alternating by rank). The owner approved item 4 here (the smoke-specs ref rule in `docs/release-flow.md`, to a local commit) and items 1-3 in infra-provisioning.
+
+**Closures in this repo:**
+- "receive the App private key": proven done. It was already ticked DONE 2026-12-07 (PR #218, v6.8.0 #219, `catalog.json` `key_recipients`); only its stale Index rank line is removed.
+- "fleet API 5xx alerting standard": closed on validated evidence after the owner said "validate and decide" (catalog rule `logs.gofr_app_5xx`, golden `autoClose: 1800s`, `docs/alertspec.md` default-on; PR #194, v6.4.0 #195). The consumer adoption part stays as a pointer under Waiting / blocked "On a consumer". The entry moved to TODO-ARCHIVE.
+
+**Ruling recorded:** a looks-done item is validated with evidence and decided without asking whenever the evidence can settle it (owner 2026-12-08); the `next-up` skill now says so (claude-config 59ac5ff7).
 
 ## 2026-12-07 — catalog.json key_recipients: one generated list of workflows that may receive an App private key
 
