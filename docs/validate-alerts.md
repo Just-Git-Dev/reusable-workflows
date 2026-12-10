@@ -125,7 +125,7 @@ permissions:
 
 jobs:
   validate:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/validate-alerts.yml@v6.8.2
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/validate-alerts.yml@v6.9.0
     with:
       # Omit the three GCP inputs to run the offline lint only.
       gcp_project: my-gcp-project

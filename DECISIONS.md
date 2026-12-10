@@ -218,7 +218,8 @@ hygiene, not suppressed. Plan: `plans/2026-12-10-security-findings-f052-f055.md`
   `security_and_analysis` is `cannot-verify` (reported through the existing `unsupported` verb),
   never drift. No new App permission: the PATCH needs `administration: write`, which the apply
   token already holds (GitHub OpenAPI; App-token read of the field is inferred, proven by the
-  first live run).
+  first live run). Owner ruling (2026-12-10): an explicit `secret_scanning: false` stays allowed on
+  a public repo; the register owner may turn scanning off deliberately, and the planner applies it.
 - **F-053:** doc only, `docs/sync-bundle-key-action.md` "How secrets are handled": why the whole
   `secrets` context is passed and how a caller dismisses the alert.
 
