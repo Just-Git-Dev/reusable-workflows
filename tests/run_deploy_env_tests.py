@@ -558,10 +558,53 @@ def public_cases():
               (r["rc"], r["calls"], r["out"][:200]))
 
 
+BUNDLE = "Read bundle key names"
+G_DENIED = 'echo "ERROR: (gcloud.secrets.versions.access) PERMISSION_DENIED" >&2; exit 1'
+
+
+def bundle_key_cases(workflow, job, run, check_fn, label):
+    """Owner ruling 2026-12-08: a deploy never reads a secret, not even for its key names. The
+    names come from the caller's committed secret_keys_file (docs/runtime-config.md item 3)."""
+    doc = yaml.safe_load(workflow.read_text())
+    inputs = (doc.get("on") or doc.get(True))["workflow_call"]["inputs"]
+    check_fn(f"{label}: input secret_keys_file defaults to deploy/secret-keys.txt",
+             inputs.get("secret_keys_file", {}).get("default") == "deploy/secret-keys.txt",
+             str(inputs.get("secret_keys_file")))
+    steps = doc["jobs"][job]["steps"]
+    readers = [s.get("name") or s.get("uses") for s in steps if "secrets versions access" in str(s.get("run", ""))]
+    check_fn(f"{label}: no step reads a secret value (secrets versions access)", not readers, str(readers))
+    body = next((s["run"] for s in steps if s.get("name") == BUNDLE and "run" in s), None)
+    if body is None:
+        check_fn(f"{label}: step '{BUNDLE}' exists", False)
+        return
+    base = {"SECRET_KEYS_FILE": "deploy/secret-keys.txt", "ENV_SECRET": "svc-env", "ENV_VERSION": "9"}
+    r = run(body, {**base, "_files": {"deploy/secret-keys.txt": "# c\nDB_PASSWORD\n\n  API_KEY  \n"}},
+            gcloud=G_DENIED)
+    check_fn(f"{label}: key names come from the committed file, in file order",
+             r["rc"] == 0 and r["outputs"].get("keys") == "DB_PASSWORD,API_KEY", f"{r['out']} {r['outputs']}")
+    check_fn(f"{label}: the deploy identity makes no gcloud call (bundle never read)",
+             "gcloud" not in r["calls"], r["calls"])
+    r = run(body, {**base, "_files": {"deploy/secret-keys.txt": "API_KEY\nDB_PASSWORD=hunter2\n"}},
+            gcloud=G_DENIED)
+    check_fn(f"{label}: a KEY=value line is skipped with a warning, its value never printed",
+             r["rc"] == 0 and r["outputs"].get("keys") == "API_KEY" and "::warning" in r["out"]
+             and "hunter2" not in r["out"] + str(r["outputs"]), f"{r['out']} {r['outputs']}")
+    r = run(body, dict(base), gcloud=G_DENIED)
+    check_fn(f"{label}: missing file -> rc 0, keys empty, a notice names the path",
+             r["rc"] == 0 and r["outputs"].get("keys", "") == "" and "keys" in r["outputs"]
+             and "::notice" in r["out"] and "deploy/secret-keys.txt" in r["out"], f"{r['out']} {r['outputs']}")
+    for bad in ("../x", "/etc/passwd", "deploy/../../x"):
+        r = run(body, {**base, "SECRET_KEYS_FILE": bad}, gcloud=G_DENIED)
+        check_fn(f"{label}: secret_keys_file {bad!r} is refused", r["rc"] != 0 and "keys" not in r["outputs"],
+                 f"{r['out']} {r['outputs']}")
+
+
 def main():
     for fn in (input_cases, image_cases, render_cases, pin_cases, label_cases, manifest_cases, forward_cases,
                public_cases):
         fn()
+    print("\ndeploy-cloud-run · bundle key names (never read the bundle)")
+    bundle_key_cases(DEPLOY, "deploy", run_body, check, "deploy-cloud-run")
     pin = extract_step(PIN)
     if pin is not None:
         guard_cases(pin, run_body, check, ("DEPLOY_FLAGS", "EXTRA"), "deploy-cloud-run")

@@ -82,13 +82,14 @@ traceable as a deploy.
 `env_file` and the older `env_vars` / `env_vars_mode` inputs describe the same variables, so they
 are **mutually exclusive**: a run that gives both (a non-blank `env_vars` together with `env_file`)
 is refused up front, naming both inputs, before anything is applied. `generated_env`,
-`env_secret`, `env_mount_path`, `pin_env` and `manifest_retention_days` behave as in
-deploy-cloud-run; the current pin is read only from a MOUNTED bundle volume or env ref, as
+`env_secret`, `env_mount_path`, `secret_keys_file`, `pin_env` and `manifest_retention_days` behave as in
+deploy-cloud-run (the update never reads the bundle: its key names come from the committed
+`secret_keys_file`, see [deploy-cloud-run § Manifest](deploy-cloud-run.md#manifest)); the current pin is read only from a MOUNTED bundle volume or env ref, as
 [deploy-cloud-run § Pinning the bundle](deploy-cloud-run.md#pinning-the-bundle) states (unmounted
 volume: warned and ignored; two disagreeing pins: refused). The revision labels and the pinned bundle mount are folded into the caller's own
 `labels` / `secrets` lists, so they are never lost to a second `--update-labels` /
-`--update-secrets` flag. A run with `env_file` checks out the caller's repository at the triggering
-ref to read the file.
+`--update-secrets` flag. A run with `env_file` or `env_secret` checks out the caller's repository at
+the triggering ref to read the env file and the secret keys file.
 
 ## `extra_args`
 

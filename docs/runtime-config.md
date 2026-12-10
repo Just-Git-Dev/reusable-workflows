@@ -109,7 +109,9 @@ Every revision carries these labels:
    **source** (`configs/.env`, env file, bundle `<deployable>-env:<N>`, generated), with the value
    only for non-secrets and `(secret)` otherwise.
 3. The same run uploads `config-manifest.json` as an artifact, holding the commit, the image
-   digest, the revision, the bundle version, and the keys with their sources. Retention follows
+   digest, the revision, the bundle version, and the keys with their sources. The bundle rows
+   come from the committed `deploy/secret-keys.txt` (the deploy never reads the bundle), so
+   rotator-written keys are absent from them. Retention follows
    the `manifest_retention_days` input (default 400); the repository's own maximum artifact
    retention must be at least that, or GitHub caps it.
 4. The key list is also committed: `deploy/secret-keys.txt` (names of the keys the sync reads; rotator-written keys are not listed) and
