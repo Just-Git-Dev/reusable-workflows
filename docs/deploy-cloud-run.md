@@ -97,7 +97,7 @@ Two things this depends on, both worth confirming per repo before converting:
 | `build_only` | input | `false` | build **and push**, then stop — no Cloud Run mutation, no Deployment record. See below |
 | `dry_run` | input | `false` | build only — **no push**, no Cloud Run mutation |
 | `build_cache` | input | `false` | restore/save the BuildKit `type=gha` layer cache. Off by default — see [Build cache](#build-cache) |
-| `env_file`, `generated_env`, `env_secret`, `env_mount_path`, `pin_env`, `manifest_retention_days` | input | see [Runtime config (v4)](#runtime-config-v4) | env file, bundle pin, labels and manifest |
+| `env_file`, `generated_env`, `env_secret`, `env_mount_path`, `secret_keys_file`, `pin_env`, `manifest_retention_days` | input | see [Runtime config (v4)](#runtime-config-v4) | env file, bundle pin, labels and manifest |
 
 No secrets: WIF is keyless. `id-token: write` is set by the reusable.
 
@@ -286,6 +286,7 @@ v3 caller must change.
 | `generated_env` | `''` | newline `KEY=VALUE` pairs the workflow produces (e.g. `APP_VERSION`), merged into the file |
 | `env_secret` | `''` | the bundle secret name, `<d>-env` |
 | `env_mount_path` | — | path where the service mounts the bundle |
+| `secret_keys_file` | `deploy/secret-keys.txt` | committed list of the bundle's key NAMES (one per line, `#` comments), the same file [sync-bundle-key](sync-bundle-key.md) uses. Feeds only the manifest's bundle rows; see [Manifest](#manifest). Must be a relative path without `..` |
 | `pin_env` | `true` | see [Pinning the bundle](#pinning-the-bundle) |
 | `manifest_retention_days` | `400` | retention of the `config-manifest.json` artifact |
 
@@ -352,7 +353,12 @@ you can therefore read back the commit, the bundle version and the env file it s
 
 The deploy writes `config-manifest.json`: the commit, the image digest, the revision, the
 `env_secret` version `N`, and the keys with their source (file, generated or bundle) and, for
-non-secret keys, their value. It is shown as a table in the run summary and uploaded as an
+non-secret keys, their value. **The deploy never reads the bundle**, not even for its key names: the
+bundle rows are the names in the caller's committed `secret_keys_file`, so the deploy identity
+needs no accessor role on the bundle secret. Keys only the rotator writes are not in that file and
+so not in the manifest. A missing file is not an error: the manifest has no bundle rows and the run
+prints a notice naming the path; a line that is not a bare key name is skipped with a warning and
+never printed. It is shown as a table in the run summary and uploaded as an
 artifact for `manifest_retention_days`. Secret values never appear. The repository's own maximum
 artifact retention must be at least that many days, or the upload is capped by it; raising it is a
 repository setting.

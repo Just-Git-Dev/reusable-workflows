@@ -164,6 +164,14 @@ on:
         type: string
         required: false
         default: ''
+      secret_keys_file:
+        description: >-
+          Committed list of the bundle's key NAMES, one per line (# comments allowed), read from
+          the caller's checkout (same file and default as sync-bundle-key). Feeds only the config
+          manifest's bundle rows; the deploy never reads the bundle. Missing file: no bundle rows.
+        type: string
+        required: false
+        default: 'deploy/secret-keys.txt'
       env_mount_path:
         description: 'Path where the service mounts the bundle (required with env_secret).'
         type: string
@@ -284,7 +292,8 @@ jobs:
 
       # Runtime config (v4): see docs/cloud-run-update.md "Env file, labels and manifest".
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ inputs.env_file != '' }}
+        # env_secret: the bundle key names come from the caller's committed secret_keys_file.
+        if: ${{ inputs.env_file != '' || inputs.env_secret != '' }}
         with:
           persist-credentials: false
 
@@ -467,13 +476,34 @@ jobs:
         id: bundle
         if: ${{ !inputs.dry_run && steps.pin.outputs.env_version != '' }}
         env:
-          ENV_SECRET: ${{ inputs.env_secret }}
-          ENV_VERSION: ${{ steps.pin.outputs.env_version }}
-          PROJECT: ${{ inputs.gcp_project }}
+          SECRET_KEYS_FILE: ${{ inputs.secret_keys_file }}
         run: |
-          # Key NAMES only (the part before '='); values never leave the pipe.
-          KEYS="$(gcloud secrets versions access "$ENV_VERSION" --secret="$ENV_SECRET" --project="$PROJECT" \
-                    | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | paste -sd, -)"
+          # Key NAMES for the config manifest, from the caller's committed list. A deploy never
+          # reads a secret, not even for its key names (DECISIONS 2026-12-08 ruling), so the
+          # deploy identity needs no accessor on the bundle. Keys only the rotator writes are
+          # not in this file and so not in the manifest (docs/runtime-config.md item 3).
+          case "$SECRET_KEYS_FILE" in
+            /*|..|../*|*/..|*/../*)
+              echo "::error::secret_keys_file must be a relative path inside the repo, without '..' (got '$SECRET_KEYS_FILE')"
+              exit 1 ;;
+          esac
+          if [ -L "$SECRET_KEYS_FILE" ]; then
+            echo "::error::secret_keys_file '$SECRET_KEYS_FILE' is a symlink; commit a plain file"
+            exit 1
+          fi
+          if [ ! -f "$SECRET_KEYS_FILE" ]; then
+            echo "::notice::$SECRET_KEYS_FILE not found in the checkout: the config manifest lists no bundle keys"
+            echo "keys=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Same parse as scripts/deploy_env_lint.py: strip; skip blank and '#' lines. A line
+          # that is not a bare key name is skipped (never echoed: it could be a pasted value).
+          KEYS="$(awk '{ gsub(/^[ \t\r]+|[ \t\r]+$/, "") }
+                       $0 == "" || /^#/ { next }
+                       /^[A-Za-z_][A-Za-z0-9_]*$/ { print; next }
+                       { bad++ }
+                       END { if (bad) printf "::warning::%d line(s) of the secret keys file skipped: not a key name\n", bad > "/dev/stderr" }' \
+                    "$SECRET_KEYS_FILE" | paste -sd, -)"
           echo "keys=$KEYS" >> "$GITHUB_OUTPUT"
 
       - name: Apply the configuration

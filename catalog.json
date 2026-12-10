@@ -1949,6 +1949,12 @@
           "required": false,
           "type": "string"
         },
+        "secret_keys_file": {
+          "default": "deploy/secret-keys.txt",
+          "description": "Committed list of the bundle's key NAMES, one per line (# comments allowed), read from the caller's checkout (same file and default as sync-bundle-key). Feeds only the config manifest's bundle rows; the deploy never reads the bundle. Missing file: no bundle rows.",
+          "required": false,
+          "type": "string"
+        },
         "secrets": {
           "default": "",
           "description": "Newline-separated secret mounts, in gcloud's own syntax: ENV_NAME=secret-name:version (as an environment variable) /path/to/file=secret-name:version (mounted as a file)",
@@ -2191,6 +2197,12 @@
         "sbom": {
           "default": "false",
           "description": "docker/build-push-action `sbom:` value. Default `false` reproduces buildx's own default (buildx does not emit an SBOM unless asked).",
+          "required": false,
+          "type": "string"
+        },
+        "secret_keys_file": {
+          "default": "deploy/secret-keys.txt",
+          "description": "Committed list of the bundle's key NAMES, one per line (# comments allowed), read from the caller's checkout (same file and default as sync-bundle-key). Feeds only the config manifest's bundle rows; the deploy never reads the bundle. Missing file: no bundle rows.",
           "required": false,
           "type": "string"
         },

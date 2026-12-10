@@ -194,6 +194,12 @@ def manifest_cases():
 def main():
     for fn in (input_cases, validate_cases, render_cases, pin_cases, apply_cases, manifest_cases):
         fn()
+    print("\ncloud-run-update · bundle key names (never read the bundle)")
+    D.bundle_key_cases(UPDATE, "update", D.run_body, check, "cloud-run-update")
+    co = [s for s in load()["jobs"]["update"]["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")
+          and "reusable-workflows" not in str(s.get("with", {}).get("repository", ""))]
+    check("the caller is checked out when env_secret is set (secret_keys_file lives there)",
+          any("env_secret" in str(s.get("if", "")) for s in co), str([s.get("if") for s in co]))
     pin = step_body("Pin env bundle")
     if pin is not None:
         D.guard_cases(pin, D.run_body, check, ("EXTRA", "SECRETS"), "cloud-run-update")

@@ -2,8 +2,9 @@
 
 ## Index
 
-175 entries total — 41 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+176 entries total — 42 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-10` — [Deploys take bundle key names from the committed secret-keys.txt, never the bundle (RCA, v7.1.0)](#2026-12-10--deploys-take-bundle-key-names-from-the-committed-secret-keystxt-never-the-bundle-rca-v710)
 - `2026-12-10` — [release-flow v7.0.0: services.json ci[].paths_ignore is a config error (owner ruling)](#2026-12-10--release-flow-v700-servicesjson-cipaths_ignore-is-a-config-error-owner-ruling)
 - `2026-12-10` — [env-up doctor: gcloud run's 'Cannot find service [X]' means missing, not CANNOT-VERIFY (RCA)](#2026-12-10--env-up-doctor-gcloud-runs-cannot-find-service-x-means-missing-not-cannot-verify-rca)
 - `2026-12-10` — [Consumer security findings F-052..F-055: CodeQL on, preflight caches check, deploy build cache opt-in, secret_scanning register key](#2026-12-10--consumer-security-findings-f-052f-055-codeql-on-preflight-caches-check-deploy-build-cache-opt-in-secret_scanning-register-key)
@@ -179,6 +180,41 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-10 — Deploys take bundle key names from the committed secret-keys.txt, never the bundle (RCA, v7.1.0)
+
+**Owner, 2026-12-10:** build it now, keep the 2026-12-08 ruling, no IAM change. Released as v7.1.0
+(an added input with a default; the manifest stays informational).
+
+**RCA.**
+- **Symptom:** consumer C's stage deploy (one service's `stage.yml` run 48581453947, RW v6.9.1) failed
+  PERMISSION_DENIED at `deploy-cloud-run` step "Read bundle key names".
+- **Root cause:** that step (and its copy in `cloud-run-update`) ran `gcloud secrets versions access`
+  on the env bundle as the DEPLOY identity, only to list key names for `config-manifest.json`.
+  Consumer C's stage bundle policy grants accessor only to the run SA (+ deployer/rotator) as the
+  2026-12-08 ruling requires, so the deploy was correctly refused. The ruling had logged this
+  step as the one place the workflows still broke it ("Not done yet" item, backlogged).
+- **Why it wasn't caught:** the step tests stub gcloud to succeed, so they never modelled a deploy
+  identity without accessor. No consumer ran the ruling's exact IAM until 2026-12-10.
+- **Fix:** both workflows take a new input `secret_keys_file` (default `deploy/secret-keys.txt`,
+  the same file and default as `sync-bundle-key`). The step reads key names from the caller's
+  checkout with no gcloud call. The parse matches `scripts/deploy_env_lint.py` (strip, skip blank and
+  `#`); a non-name line (e.g. a pasted `KEY=value`) is skipped with a warning and never printed. A
+  missing file is a notice, not a failure, because the names were informational. An absolute
+  path, a `..` path or a symlink is refused. `cloud-run-update` now also checks out the caller
+  when `env_secret` is set, not only when `env_file` is.
+- **Prevention:** `bundle_key_cases` in `tests/run_deploy_env_tests.py` (also run for
+  cloud-run-update) runs the step against a gcloud stub that returns PERMISSION_DENIED and asserts
+  no gcloud call. It also asserts statically that no step of either workflow contains
+  `secrets versions access`, so a key-name read cannot come back unnoticed.
+
+**Trade-off accepted:** the manifest's bundle rows are now "the keys the sync writes", not every
+key in the bundle. Keys only the rotator writes are absent. Listing them would need the value
+read the ruling forbids. Documented in `docs/runtime-config.md` item 3 and `docs/deploy-cloud-run.md`
+§ Manifest. The "Pin env bundle" step still runs `gcloud secrets versions list` (metadata only, no
+value), which the ruling allows.
+
+This closes the 2026-12-08 ruling's "Not done yet" line. The old entry is not edited.
 
 ## 2026-12-10 — release-flow v7.0.0: services.json ci[].paths_ignore is a config error (owner ruling)
 
