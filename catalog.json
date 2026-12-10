@@ -2020,6 +2020,12 @@
           "required": false,
           "type": "string"
         },
+        "build_cache": {
+          "default": false,
+          "description": "Restore and save the build cache. Default FALSE: a cache entry written by any default-branch run (a dispatched rehearsal, say) would be restored by a real deploy that holds deploy credentials and ships what it builds (cache poisoning). Set true only if you accept that risk; builds are slower with it off.",
+          "required": false,
+          "type": "boolean"
+        },
         "build_only": {
           "default": false,
           "description": "Build and push the image, then stop \u2014 no Cloud Run mutation, no GitHub Deployment record. Use on `main` to publish image:<commit-sha> for a later promote-image run to retag. Mirrors promote-image.yml's `deploy_target: none`.",
@@ -2242,6 +2248,12 @@
           "required": false,
           "type": "string"
         },
+        "build_cache": {
+          "default": false,
+          "description": "Restore and save the build cache. Default FALSE: a cache entry written by any default-branch run (a dispatched rehearsal, say) would be restored by a real deploy that holds deploy credentials and ships what it builds (cache poisoning). Set true only if you accept that risk; builds are slower with it off.",
+          "required": false,
+          "type": "boolean"
+        },
         "build_command": {
           "default": "npm ci && npm run build",
           "description": "Shell command that produces the static output, run in working_directory.",
@@ -2274,7 +2286,7 @@
         },
         "node_cache": {
           "default": "npm",
-          "description": "setup-node cache backend (npm | yarn | pnpm). Empty string disables caching.",
+          "description": "setup-node cache backend (npm | yarn | pnpm). Empty string disables caching. Only applies when build_cache is true.",
           "required": false,
           "type": "string"
         },
@@ -2382,6 +2394,12 @@
     },
     "deploy-cloudflare-worker": {
       "inputs": {
+        "build_cache": {
+          "default": false,
+          "description": "Restore and save the build cache. Default FALSE: a cache entry written by any default-branch run (a dispatched rehearsal, say) would be restored by a real deploy that holds deploy credentials and ships what it builds (cache poisoning). Set true only if you accept that risk; builds are slower with it off.",
+          "required": false,
+          "type": "boolean"
+        },
         "dry_run": {
           "default": false,
           "description": "Run `wrangler deploy --dry-run`: builds and validates the worker and its bindings, uploads nothing. The default is FALSE because a caller wires this to a tag push and means it; pass true from a workflow_dispatch to rehearse.",
@@ -2534,6 +2552,12 @@
           "description": "Newline-separated docker build args.",
           "required": false,
           "type": "string"
+        },
+        "build_cache": {
+          "default": false,
+          "description": "Restore and save the build cache. Default FALSE: a cache entry written by any default-branch run (a dispatched rehearsal, say) would be restored by a real deploy that holds deploy credentials and ships what it builds (cache poisoning). Set true only if you accept that risk; builds are slower with it off.",
+          "required": false,
+          "type": "boolean"
         },
         "cache_scope": {
           "default": "",
@@ -2761,6 +2785,12 @@
           "description": "Newline-separated docker build args.",
           "required": false,
           "type": "string"
+        },
+        "build_cache": {
+          "default": false,
+          "description": "Restore and save the build cache. Default FALSE: a cache entry written by any default-branch run (a dispatched rehearsal, say) would be restored by a real deploy that holds deploy credentials and ships what it builds (cache poisoning). Set true only if you accept that risk; builds are slower with it off.",
+          "required": false,
+          "type": "boolean"
         },
         "cache_scope": {
           "default": "",

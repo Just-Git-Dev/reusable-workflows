@@ -95,6 +95,15 @@ on:
         type: string
         required: false
         default: ''
+      build_cache:
+        description: >-
+          Restore and save the build cache. Default FALSE: a cache entry written by any
+          default-branch run (a dispatched rehearsal, say) would be restored by a real deploy
+          that holds deploy credentials and ships what it builds (cache poisoning). Set true
+          only if you accept that risk; builds are slower with it off.
+        type: boolean
+        required: false
+        default: false
       dry_run:
         description: >-
           Run `wrangler deploy --dry-run`: builds and validates the worker and its bindings,
@@ -262,6 +271,8 @@ jobs:
         if: steps.changed.outputs.skip != 'true'
         with:
           node-version: ${{ inputs.node_version }}
+          # setup-node auto-enables caching from package.json's packageManager; off unless opted in.
+          package-manager-cache: ${{ inputs.build_cache }}
 
       - name: Install
         if: steps.changed.outputs.skip != 'true' && inputs.install_command != ''

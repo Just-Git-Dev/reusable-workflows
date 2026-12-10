@@ -125,7 +125,8 @@ F1 validates against it; every planner validates the parts it reads before plann
   - `default_branch` (string, non-empty)
   - `settings` (object; v1 keys: `delete_branch_on_merge`, `allow_auto_merge`,
     `allow_squash_merge`, `allow_merge_commit`, `allow_rebase_merge`, `has_issues`, `has_wiki`,
-    `has_projects` — all boolean; other keys are ignored)
+    `has_projects`, `secret_scanning` — all boolean; other keys are ignored). `secret_scanning`
+    drives BOTH secret scanning and its push protection (see F3 below)
   - `variables` (object, keys `^[A-Z_][A-Z0-9_]*$` and not starting with `GITHUB_`, values
     string). Secrets never go here.
   - `gcp` (object): `service_accounts` (array of SA names, pattern below, unique)
@@ -268,7 +269,20 @@ difference is always `drift{would: "update-repo", field: "visibility", from, to}
 The report token holds `administration:read` beside `metadata:read` so the merge-setting fields
 (`allow_*`, `delete_branch_on_merge`) can be read; it can write nothing. (Whether `metadata:read`
 alone would return those fields is not stated in GitHub's permission table, which lists
-`GET /repos/{owner}/{repo}` under Metadata only; unverified, so the broader read is requested.) A `default_branch` that does not exist in the repo is reported, never created.
+`GET /repos/{owner}/{repo}` under Metadata only; unverified, so the broader read is requested.)
+A `default_branch` that does not exist in the repo is reported, never created.
+
+`settings.secret_scanning: true|false` drives secret scanning and push protection together
+(`security_and_analysis.secret_scanning` and `.secret_scanning_push_protection`, both `enabled` or both
+`disabled`, by one `update-repo{field: secret_scanning, from, to}` that PATCHes the nested
+`security_and_analysis` object). Absent, the want is `true` when the LIVE repo is public and no opinion
+(in-sync, no change) when it is private or internal. An explicit `true` on a private repo needs a paid
+GitHub Advanced Security / Secret Protection licence: without it the PATCH is refused and the apply
+fails loudly, so set it only where the licence exists. `false` wants both disabled. `from` is `true`
+only if both are enabled (want `true`) or if either is enabled (want `false`). If the live repo does not
+return `security_and_analysis`, or either `status` field, the result for this key is
+`unsupported{key: secret_scanning, reason: "cannot-verify: ..."}`, never drift and never an update. The
+write uses the same `administration:write` token as every F3 write.
 
 **F4 — repo variables.** Same report/enforce for the NON-secret repository variables listed.
 Variables live but not listed are not managed (left alone, not reported). Never deletes a
@@ -602,7 +616,7 @@ partial plan:** one error refuses the whole run.
 | `in-sync` | `{}` — emitted once per examined repo (or SA) with nothing to do, so a summary can list every repo examined |
 | `skip` | `{"reason": string}` — e.g. `"exists"`, `"rename already done"` |
 | `drift` | `{"would": <write verb>, ...that verb's details}` — a difference in `report` mode; and in ANY mode: (F3) every `visibility` difference, because visibility is never written, and (F7) `would: "remove-public-invoker"` for a public service whose entry has no `public: true`, because F7 never removes a grant |
-| `unsupported` | `{"key": string, "reason": string}` — something this org, plan or feature cannot honour: branch protection, or (F7) `key: "gke"`, a `deploys` entry the feature does not act on |
+| `unsupported` | `{"key": string, "reason": string}` — something this org, plan or feature cannot honour: branch protection, (F3) `key: "secret_scanning"` when the live repo does not return its `security_and_analysis` status (cannot-verify), or (F7) `key: "gke"`, a `deploys` entry the feature does not act on |
 | `unregistered-binding` | `{"service_account": string, "role": string, "member": string}` — F5: a binding on a registered SA that the register does not list; reported, never removed |
 | `needs-jgd` | `{"resource_type": "iam.serviceAccount", "resource": string, "role": "roles/iam.serviceAccountUser", "member": string, "needs": string}` — F7: a line on the runtime SA `<d>-run`'s policy that the access-provisioning side must declare (`deployed_by: <d>-deployer`, or `act_as: repo-admin` while a service is still to be created); reported in both modes, never written. F8 uses the same verb for a missing runtime SA, with `{"resource_type": "iam.serviceAccount", "resource": "<d>-run@<project>...", "needs": "service account <d>-run"}` (no `role`/`member`) |
 | `unmanaged-environment` | `{"environment": string}` — F9: an environment exists on a registered repo and the register does not list it; reported in both modes, never changed or deleted |

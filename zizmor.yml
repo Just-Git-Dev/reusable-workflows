@@ -66,6 +66,8 @@ rules:
       - action.yml
   cache-poisoning:
     ignore:
-      # Cloudflare Pages deploy publishes a build the caller's own job just made; the cache here
-      # is the caller's package-manager cache, keyed on its lockfile.
+      # Cloudflare Pages deploy publishes a build the caller's own job just made. Every cache here
+      # (setup-node, actions/cache) is OFF unless the caller sets build_cache: true, so the
+      # poisoning path is an explicit opt-in; zizmor reads the steps statically and still flags
+      # them (checked 2026-12-10), hence the ignore stays.
       - deploy-cloudflare-pages.yml

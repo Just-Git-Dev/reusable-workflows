@@ -2,8 +2,9 @@
 
 ## Index
 
-172 entries total — 38 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+173 entries total — 39 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-10` — [Consumer security findings F-052..F-055: CodeQL on, preflight caches check, deploy build cache opt-in, secret_scanning register key](#2026-12-10--consumer-security-findings-f-052f-055-codeql-on-preflight-caches-check-deploy-build-cache-opt-in-secret_scanning-register-key)
 - `2026-12-10` — [Own actions and workflows are pinned by exact tag only: release-plan shipped v6.8.1 with the pre-fix gate (RCA)](#2026-12-10--own-actions-and-workflows-are-pinned-by-exact-tag-only-release-plan-shipped-v681-with-the-pre-fix-gate-rca)
 - `2026-12-09` — [check-release-gate: a check-run with conclusion and completed_at is finished even when GitHub leaves status in_progress (RCA)](#2026-12-09--check-release-gate-a-check-run-with-conclusion-and-completed_at-is-finished-even-when-github-leaves-status-in_progress-rca)
 - `2026-12-09` — [CI verdicts: two unrecorded red runs (Dependabot #201 pin guards, staging-by-code calls preflight)](#2026-12-09--ci-verdicts-two-unrecorded-red-runs-dependabot-201-pin-guards-staging-by-code-calls-preflight)
@@ -176,6 +177,53 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-10 — Consumer security findings F-052..F-055: CodeQL on, preflight caches check, deploy build cache opt-in, secret_scanning register key
+
+**Context.** A consumer ran CodeQL and zizmor on its repos and reported four findings whose fix
+belongs here (fleet register F-052..F-055). The owner asked for them to be fixed as code
+hygiene, not suppressed. Plan: `plans/2026-12-10-security-findings-f052-f055.md`.
+
+**Decisions.**
+- **CodeQL default setup is ON for this repo** (owner, 2026-12-10). The first analysis raised 26
+  alerts. Six are F-052 (the vendored `workflow_preflight.py` and its tests). The rest were
+  triaged: `actions/env-up/register_facts.py:92` renamed (`ts_secret_repo` held a repo name, never a
+  secret; nothing ever leaked); 13 test-helper alerts dismissed "used in tests" (a generic
+  `check()` printing fixture detail, temp-dir fixture writes); 5 `incomplete-url-substring`
+  alerts dismissed "false positive" (they assert on log text, they sanitise no URL); the
+  `sync-bundle-key.yml:221` `toJSON(secrets)` alert dismissed "won't fix" (F-053, by design).
+- **F-052:** fixed by restructuring in the canonical preflight, then re-vendored: the
+  `secrets-named:` line is now `named-slots:`; the call/contract keys that fed `finish()` were
+  renamed off secret-like names; the callee cache write goes through `write_public_cache()`; test
+  fixtures renamed. The `SECRET_VALUE` canary stays on purpose. **Proof is the alerts closing on
+  the next analysis of main**, not the tests; until then F-052 is unverified.
+- **F-054: a build cache restored in a publish/deploy job is a finding.** New preflight check
+  `caches` (PUBLISH_CACHE / UNRESOLVED / WAIVER_INVALID). A publish job is the owner's
+  definition: `id-token: write`, or `packages: write`, or `contents: write` plus a tag/release step,
+  or a docker push / gcloud deploy step; job permissions win, else workflow permissions. It keys on
+  job permissions and steps because zizmor's `cache-poisoning` keys on release triggers, which a
+  `workflow_call` body never has. Enforced here (`caches.enforce: true`).
+- **The five deploy workflows turn the build cache off by default** (owner Q-A, option A): new
+  input `build_cache` (default false) gates buildx `cache-from`/`cache-to`, setup-node `cache:`
+  and `package-manager-cache`, and the node_modules `actions/cache` step. setup-node v7.1.0
+  caches automatically when package.json names npm (`package-manager-cache` defaults true,
+  read from its action.yml at the pinned SHA), so the worker deploy needed the gate too though it
+  had no `cache:` line. The three buildx jobs are waived as UNRESOLVED in
+  `.workflow-preflight.json`: the value is decided by the caller at run time. zizmor's
+  `cache-poisoning` ignore for deploy-cloudflare-pages stays (it reads steps statically; reason
+  updated). Callers lose cache speed until they opt in. Minor release.
+- **F-055: `settings.secret_scanning` in the repos register** drives secret scanning and push
+  protection together. Absent: enabled for a live public repo, no opinion for a private one
+  (needs a paid licence; an explicit `true` there fails the apply loudly). Missing live
+  `security_and_analysis` is `cannot-verify` (reported through the existing `unsupported` verb),
+  never drift. No new App permission: the PATCH needs `administration: write`, which the apply
+  token already holds (GitHub OpenAPI; App-token read of the field is inferred, proven by the
+  first live run).
+- **F-053:** doc only, `docs/sync-bundle-key-action.md` "How secrets are handled": why the whole
+  `secrets` context is passed and how a caller dismisses the alert.
+
+**Rejected.** Suppression comments for F-052 (owner: fix, don't hide). Waiving the deploy caches
+with caches left on (Q-A option B: the risk stays).
 
 ## 2026-12-10 — Own actions and workflows are pinned by exact tag only: release-plan shipped v6.8.1 with the pre-fix gate (RCA)
 

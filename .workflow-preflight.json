@@ -5,6 +5,14 @@
   },
   "local_gate": "make ci",
   "adopted": "2026-10-21",
+  "caches": {
+    "enforce": true,
+    "waivers": [
+      {"job": "deploy-cloud-run.yml:deploy", "code": "UNRESOLVED", "reason": "cache-from/to gated on the build_cache input, default false (owner ruling 2026-12-10, F-054); a caller opts in and accepts the risk"},
+      {"job": "deploy-cluster-keyed.yml:deploy", "code": "UNRESOLVED", "reason": "cache-from/to gated on the build_cache input, default false (owner ruling 2026-12-10, F-054); a caller opts in and accepts the risk"},
+      {"job": "deploy-gke-service.yml:deploy", "code": "UNRESOLVED", "reason": "cache-from/to gated on the build_cache input, default false (owner ruling 2026-12-10, F-054); a caller opts in and accepts the risk"}
+    ]
+  },
   "self_callee": {
     "repo": "Just-Git-Dev/reusable-workflows",
     "version_file": ".github/workflows/env-up.yml",

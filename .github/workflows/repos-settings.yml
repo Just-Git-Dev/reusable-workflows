@@ -162,7 +162,7 @@ jobs:
             [ -n "$n" ] || continue
             if body=$(gh api "repos/$ORG/$n" 2> "$RUNNER_TEMP/gh.err"); then
               # A renamed repo answers its old name with a redirect to the new one: not the same name, not "exists".
-              entry=$(jq -c --arg n "$n" 'if (.name | ascii_downcase) == ($n | ascii_downcase) then {exists: true, description: (.description // ""), visibility: .visibility, default_branch: .default_branch, settings: {delete_branch_on_merge, allow_auto_merge, allow_squash_merge, allow_merge_commit, allow_rebase_merge, has_issues, has_wiki, has_projects}} else {exists: false} end' <<<"$body")
+              entry=$(jq -c --arg n "$n" 'if (.name | ascii_downcase) == ($n | ascii_downcase) then {exists: true, description: (.description // ""), visibility: .visibility, default_branch: .default_branch, settings: {delete_branch_on_merge, allow_auto_merge, allow_squash_merge, allow_merge_commit, allow_rebase_merge, has_issues, has_wiki, has_projects}, security: (.security_and_analysis | if type == "object" then {secret_scanning: .secret_scanning.status, secret_scanning_push_protection: .secret_scanning_push_protection.status} else null end)} else {exists: false} end' <<<"$body")
             elif grep -q "HTTP 404" "$RUNNER_TEMP/gh.err"; then
               entry='{"exists":false}'
             else
@@ -238,7 +238,9 @@ jobs:
             d=$(jq -c .details <<<"$a")
             case "$verb" in
               update-repo)
-                jq -n --arg f "$(jq -r .field <<<"$d")" --argjson t "$(jq -c .to <<<"$d")" '{($f): $t}' \
+                # secret_scanning is one register key but two nested API fields (the scanner and its push protection)
+                jq -n --arg f "$(jq -r .field <<<"$d")" --argjson t "$(jq -c .to <<<"$d")" \
+                  'if $f == "secret_scanning" then ($t | if . then "enabled" else "disabled" end) as $s | {security_and_analysis: {secret_scanning: {status: $s}, secret_scanning_push_protection: {status: $s}}} else {($f): $t} end' \
                   | gh api -X PATCH "repos/$ORG/$repo" --input - > /dev/null ;;
               *) continue ;;
             esac

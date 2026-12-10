@@ -41,7 +41,7 @@ def services(reg):
                        bool(d.get("image_repository")))
 
 
-def a5a(reg, env, ts_secret_repo, ts_sitekey_repo):
+def a5a(reg, env, verify_repo, widget_repo):
     """The environment register makes F9 (and Turnstile's Environment writes) write."""
     repos = reg.get("repos") or []
     listing = [r for r in repos if lists_env(r, env)]
@@ -50,7 +50,7 @@ def a5a(reg, env, ts_secret_repo, ts_sitekey_repo):
     for r in listing:
         if mode_of(reg, r) != "enforce":
             return "%s lists `%s` but is in `report`: read a report run of F5-F9, then switch it to `enforce` by a register PR (repos-register.md section 4)" % (r.get("name"), env)
-    for what, name in (("turnstile_secret_repo", ts_secret_repo), ("turnstile_sitekey_repo", ts_sitekey_repo)):
+    for what, name in (("turnstile_secret_repo", verify_repo), ("turnstile_sitekey_repo", widget_repo)):
         if name:
             r = next((x for x in repos if x.get("name") == name), None)
             if r is None or not lists_env(r, env):
@@ -70,9 +70,9 @@ def a5b(reg):
     return None
 
 
-def a5(env_reg, deploy_reg, env, ts_secret_repo, ts_sitekey_repo):
+def a5(env_reg, deploy_reg, env, verify_repo, widget_repo):
     """("A5a"|"A5b", reason) for the first failure, A5a judged first; None when both pass."""
-    problem = a5a(env_reg, env, ts_secret_repo, ts_sitekey_repo)
+    problem = a5a(env_reg, env, verify_repo, widget_repo)
     if problem:
         return "A5a", problem
     problem = a5b(deploy_reg)
@@ -87,9 +87,9 @@ def main(argv):
             print(name, region, int(es), int(img))
         return 0
     if len(argv) == 7 and argv[1] == "a5":
-        found = a5(load(argv[2]), load(argv[3]), argv[4], argv[5], argv[6])
-        if found:
-            print("%s %s" % found)
+        hit = a5(load(argv[2]), load(argv[3]), argv[4], argv[5], argv[6])
+        if hit:
+            print("%s %s" % (hit[0], hit[1]))
             return 1
         return 0
     print(__doc__, file=sys.stderr)

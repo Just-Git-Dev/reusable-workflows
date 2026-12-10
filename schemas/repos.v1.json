@@ -46,7 +46,8 @@
         "allow_rebase_merge": {"type": "boolean"},
         "has_issues": {"type": "boolean"},
         "has_wiki": {"type": "boolean"},
-        "has_projects": {"type": "boolean"}
+        "has_projects": {"type": "boolean"},
+        "secret_scanning": {"type": "boolean"}
       }
     },
     "defaults": {

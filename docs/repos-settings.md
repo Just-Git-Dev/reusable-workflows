@@ -8,12 +8,23 @@ decision is `scripts/repos_plan.py --feature settings`.
 
 | Plan entry | Meaning | Applied by |
 |---|---|---|
-| `update-repo{field, from, to}` | one differing field (enforce) | `PATCH repos/<org>/<repo>` with `{field: to}` |
+| `update-repo{field, from, to}` | one differing field (enforce) | `PATCH repos/<org>/<repo>` with `{field: to}` (for `secret_scanning`, the nested `security_and_analysis` body) |
 | `drift{would: update-repo, ...}` | the same, in report mode | nothing |
 | `in-sync` | nothing differs | nothing |
 | `skip` | the repo does not exist | nothing |
+| `unsupported{key: secret_scanning, reason}` | cannot-verify: the live repo did not return `security_and_analysis` or one of its `status` fields | nothing |
 
-Only keys the register states are compared: `description`, `visibility`, `default_branch` (a repo's
+Not yet observed live: that the report token receives `security_and_analysis`, and that GitHub refuses the PATCH on a private repo without the licence. The first live run proves both; until then treat them as expected, not confirmed.
+
+**`settings.secret_scanning`** (boolean) drives secret scanning and push protection together; absent,
+it is wanted `true` on a live public repo and ignored (no opinion) on a private or internal one; an explicit value in the register is compared on any visibility. An explicit `true` on a
+private repo needs a paid GitHub Advanced Security / Secret Protection licence, and the apply then
+fails loudly. When the live repo does not return `security_and_analysis`, or either of its two `status` fields, the plan holds
+`unsupported{key: secret_scanning, reason: "cannot-verify: ..."}`, never drift or an update. The apply
+PATCHes `{security_and_analysis: {secret_scanning: {status}, secret_scanning_push_protection: {status}}}`
+with the same `administration:write` token as the other fields. See [repos-register.md](repos-register.md).
+
+Only keys the register states are compared (the one exception is `secret_scanning`, which is wanted `true` on a live public repo when the register omits it, see above): `description`, `visibility`, `default_branch` (a repo's
 own value, else `defaults`) and the boolean `settings` keys of the contract (a repo's `settings`
 merged over `defaults.settings`; other keys are ignored). **Visibility is never written**, in
 either direction: a difference is reported as `drift{would: update-repo, field: visibility}` in

@@ -31,6 +31,10 @@ VAR_RE =re.compile(r"^(?!GITHUB_)[A-Z_][A-Z0-9_]*$")
 BOOL_SETTINGS = ("delete_branch_on_merge", "allow_auto_merge", "allow_squash_merge",
                  "allow_merge_commit", "allow_rebase_merge", "has_issues", "has_wiki",
                  "has_projects")
+# One key drives both secret scanning and its push protection (a boolean like the others, but
+# planned apart: its live state comes from security_and_analysis and its default follows visibility).
+SECRET_SCANNING = "secret_scanning"
+SECURITY_FIELDS = ("secret_scanning", "secret_scanning_push_protection")
 # Keys each feature reads, besides `name`; used only to scope validation (7.2).
 FEATURE_KEYS = {
     "create": ("status", "rename_from", "mode", "visibility", "default_branch", "description"),
@@ -142,7 +146,7 @@ def check_keys(who, node, keys, errs):
         if not isinstance(s, dict):
             errs.append(err(who, "settings must be a mapping"))
         else:
-            for k in BOOL_SETTINGS:
+            for k in BOOL_SETTINGS + (SECRET_SCANNING,):
                 if k in s and not isinstance(s[k], bool):
                     errs.append(err(who, f"settings.{k} must be a boolean"))
     if "variables" in keys and "variables" in node:
@@ -291,6 +295,26 @@ def plan_create(reg, state):
     return out
 
 
+def plan_secret_scanning(name, live, want_s):
+    """None when in sync or no opinion; an `unsupported` action when the live state cannot be read;
+    else {"from": bool, "to": bool}. Absent key: want on for a live public repo, no opinion otherwise."""
+    if SECRET_SCANNING in want_s:
+        want = want_s[SECRET_SCANNING]
+    elif live.get("visibility") == "public":
+        want = True
+    else:
+        return None
+    sec = live.get("security")
+    got = [sec.get(f) if isinstance(sec, dict) else None for f in SECURITY_FIELDS]
+    if any(g not in ("enabled", "disabled") for g in got):
+        return action("settings", name, "unsupported", {
+            "key": SECRET_SCANNING,
+            "reason": "cannot-verify: the live repo did not return security_and_analysis"})
+    # want on: both must be enabled; want off: neither may be enabled
+    frm = all(g == "enabled" for g in got) if want else any(g == "enabled" for g in got)
+    return None if frm == want else {"from": frm, "to": want}
+
+
 def plan_settings(reg, state):
     out = []
     for r in reg["repos"]:
@@ -310,7 +334,12 @@ def plan_settings(reg, state):
         for k in BOOL_SETTINGS:
             if k in want_s and live_s.get(k) != want_s[k]:
                 diffs.append((k, live_s.get(k), want_s[k]))
-        if not diffs:
+        ss = plan_secret_scanning(name, live, want_s)
+        if ss is not None and "action" in ss:
+            out.append(ss)
+        elif ss is not None:
+            diffs.append((SECRET_SCANNING, ss["from"], ss["to"]))
+        if not diffs and ss is None:
             out.append(action("settings", name, "in-sync"))
         for field, frm, to in diffs:
             if field == "visibility":
