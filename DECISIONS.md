@@ -221,6 +221,8 @@ lines; any workflow file.
 
 **Alternative rejected:** reading the workflow run's status instead. That costs another API call per service, and the check-run is what the gate is defined over.
 
+**Release.** Shipped in v6.8.1 (owner, 2026-12-10: "cut patch release" so the consumer can pin the fix). The stamp PR touches only version pins.
+
 ## 2026-12-09 — CI verdicts: two unrecorded red runs (Dependabot #201 pin guards, staging-by-code calls preflight)
 
 Two red CI runs in this repo had no recorded verdict. Neither needs action. Checked 2026-12-09 with `cifail --run <id>`.
