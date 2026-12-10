@@ -24,8 +24,31 @@ an image between environments, [`promote-image`](promote-image.md).
 ## Create-or-update, then execute
 
 The Job definition is converged idempotently — `gcloud run jobs describe` decides
-between `create` and `update`, so the first run in a fresh project and the two
-hundredth run behave identically and neither needs a bootstrap step.
+between `create` and `update`, so neither the first run in a fresh project nor a
+re-run needs a bootstrap step.
+
+### What an update keeps and what it replaces
+
+The converge is **not fully declarative**: an input you leave empty is *omitted*, not
+sent empty, so the result depends on whether the Job already existed.
+
+| Input | Given, Job exists (`update`) | Empty, Job exists (`update`) | Job missing (`create`) |
+|---|---|---|---|
+| `env_vars` | `--set-env-vars`: **replaces every env var** on the Job; one not listed is removed | flag omitted: the Job's current env vars are **kept** | only the listed vars |
+| `set_secrets` | `--set-secrets`: **replaces every secret ref** on the Job | kept | only the listed refs |
+| `args` | replaced | kept (`--args=` would clear them, so it is never sent) | image entrypoint decides |
+| `runtime_service_account` | replaced | kept | the project's **default** compute SA |
+| `image`, `cpu`, `memory`, `max_retries`, `task_timeout` | always sent, so always set | (these always have a value) | set |
+
+Two consequences:
+
+- **List every env var on every run.** Passing only the one var you are changing
+  removes all the others from the Job. There is no merge mode (`--update-env-vars`) here.
+- **Emptying an input does not remove the setting.** To drop every env var from an
+  existing Job, clear it by hand (`gcloud run jobs update <job> --clear-env-vars`) or
+  pass the flag through `job_flags`. Otherwise a Job created by hand or by an older
+  caller keeps settings that this caller never sends. Set `runtime_service_account`
+  explicitly, so a first run in a fresh project does not land on the default SA.
 
 Execution then runs with `--wait`. **A non-zero task exit fails the workflow**, which
 is the whole point: a caller gating a service roll on `needs:` must not proceed past a
@@ -77,7 +100,7 @@ answer into the baseline the forward-only guard reads back.
 | `image` | (req) | Fully-qualified image ref. Typically the `image` output of a `deploy-cloud-run` build |
 | `args` | `''` | Container args, gcloud's comma-delimited list (e.g. `migrate`). Empty ⇒ flag omitted, image entrypoint decides |
 | `runtime_service_account` | `''` | SA the **task** runs as. Distinct from `service_account`, which is the deployer. Empty ⇒ project default |
-| `env_vars` | `''` | Passed verbatim to `--set-env-vars`. Use gcloud's custom-delimiter form for values containing commas: `^\|^K=V\|K2=V2` |
+| `env_vars` | `''` | Passed verbatim to `--set-env-vars`, which **replaces** all of an existing Job's env vars; empty keeps them. See [What an update keeps and what it replaces](#what-an-update-keeps-and-what-it-replaces). Use gcloud's custom-delimiter form for values containing commas: `^\|^K=V\|K2=V2` |
 | `set_secrets` | `''` | Passed verbatim to `--set-secrets` (e.g. `/secrets/app.env=app-secrets:latest`) |
 | `cpu` | `1` | Task CPU |
 | `memory` | `512Mi` | Task memory |
