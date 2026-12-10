@@ -85,7 +85,7 @@ class CheckTests(unittest.TestCase):
         out = check(f, [E("gateway", "v1.0.0", SHA_B)])[0]
         self.assertTrue(any("missing" in m and "ci.yml" in m for m in out), out)
 
-    def test_run_present_and_nothing_declared_reads_no_file(self):
+    def test_run_present_reads_no_file(self):
         f = FakeGitHub()
         f.repo("gateway").ci_runs[("ci.yml", SHA_B)] = [ci_run()]  # no workflow file served
         self.assertEqual(check(f, [E("gateway", "v1.0.0", SHA_B)]), ([], 1))
@@ -162,8 +162,8 @@ class CheckTests(unittest.TestCase):
 class TriggerFilterTests(unittest.TestCase):
     """The push path filter is read from the workflow file at the listed sha (v6.0.0).
 
-    core's changelog-hygiene.yml declares nothing in services.json, so it exercises the
-    file-sourced filter; core's tests.yml declares paths_ignore ["**.md", "docs/**"]."""
+    core's changelog-hygiene.yml file has no filter by default (each test writes one); core's
+    tests.yml file carries paths-ignore ["**.md", "docs/**"] (fake_github.FILE_PUSH)."""
 
     WF = "changelog-hygiene.yml"
 
@@ -299,20 +299,6 @@ class TriggerFilterTests(unittest.TestCase):
             self.assertEqual(len(out), 1, (handed, out))
             self.assertIn("plan handed over no usable filter", out[0])
 
-    def test_declared_paths_ignore_must_equal_the_file(self):
-        f = FakeGitHub()
-        green_ci(f, "core", SHA_A)  # runs exist; the file agrees with services.json
-        self.assertEqual(check(f, [E("core", "v1.0.0", SHA_A)])[0], [])
-        for push in ({"paths-ignore": ["**.md"]},                    # differs
-                     {"paths-ignore": ["docs/**", "**.md"]},         # same set, other order
-                     {"paths": ["CHANGELOG.md"]},                    # consumer C's workaround
-                     None):                                          # no filter at all
-            workflow_file(f, "core", "tests.yml", SHA_A, push)
-            out = check(f, [E("core", "v1.0.0", SHA_A)])[0]
-            self.assertEqual(len(out), 1, (push, out))
-            self.assertIn("services.json", out[0])
-            self.assertIn("'docs/**'", out[0], "names the declared value")
-
 
 class CommandTests(unittest.TestCase):
     def call(self, argv, f):
@@ -375,17 +361,12 @@ class ConfigCiTests(unittest.TestCase):
     def test_real_file_ci(self):
         cfg = config.load(Path(__file__).resolve().parent / "testdata" / "services.json")
         got = {s.repo: list(s.ci) for s in cfg.services}
-        # None = not declared (the workflow file decides); a tuple = declared, checked against it
-        self.assertEqual(got["core"], [("tests.yml", ("**.md", "docs/**")),
-                                         ("deploy.yml", None),
-                                         ("changelog-hygiene.yml", None),
-                                         ("workflow-hygiene.yml", None)])
-        self.assertEqual([w for w, _ in cfg.service("gateway").ci],
-                         ["ci.yml", "deploy.yml", "changelog-hygiene.yml"])
-        self.assertEqual([w for w, _ in cfg.service("web").ci],
-                         ["test.yml", "changelog-hygiene.yml", "workflow-hygiene.yml"])
-        self.assertEqual([w for w, _ in cfg.service("site").ci],
-                         ["changelog-hygiene.yml", "workflow-hygiene.yml"])
+        # positive control: a real-shaped file with no paths_ignore loads under v7
+        self.assertEqual(got["core"], ["tests.yml", "deploy.yml", "changelog-hygiene.yml",
+                                       "workflow-hygiene.yml"])
+        self.assertEqual(got["gateway"], ["ci.yml", "deploy.yml", "changelog-hygiene.yml"])
+        self.assertEqual(got["web"], ["test.yml", "changelog-hygiene.yml", "workflow-hygiene.yml"])
+        self.assertEqual(got["site"], ["changelog-hygiene.yml", "workflow-hygiene.yml"])
 
     def test_bad_ci_entry(self):
         d = json.loads(json.dumps(CFG_DICT))
@@ -395,8 +376,23 @@ class ConfigCiTests(unittest.TestCase):
         d["services"][0]["ci"] = [{"paths_ignore": []}]
         with self.assertRaises(config.ConfigError):
             config.from_dict(d)
-        d["services"][0]["ci"] = [{"workflow": "t.yml", "paths_ignore": []}]
-        self.assertEqual(config.from_dict(d).service("core").ci, (("t.yml", ()),))
+        d["services"][0]["ci"] = [{"workflow": "t.yml", "extra": 1}]
+        with self.assertRaises(config.ConfigError):
+            config.from_dict(d)
+        d["services"][0]["ci"] = [{"workflow": "t.yml"}]
+        self.assertEqual(config.from_dict(d).service("core").ci, ("t.yml",))
+
+    def test_paths_ignore_is_rejected_v7(self):
+        """v7.0.0: the workflow file is the only source of the push filter, so any
+        services.json paths_ignore (even [] or a match-all) is a config error naming it."""
+        d = json.loads(json.dumps(CFG_DICT))
+        for ign in ([], ["**"], ["**.md", "docs/**"]):
+            d["services"][0]["ci"] = [{"workflow": "t.yml", "paths_ignore": ign}]
+            with self.assertRaises(config.ConfigError) as cm:
+                config.from_dict(d)
+            msg = str(cm.exception)
+            self.assertIn("drop paths_ignore", msg, ign)
+            self.assertIn("on.push.paths-ignore is read", msg, ign)
 
 
 if __name__ == "__main__":

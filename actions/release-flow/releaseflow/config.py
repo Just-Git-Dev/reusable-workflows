@@ -57,7 +57,7 @@ class Service(NamedTuple):
     deploy_workflow: str
     health_url: Optional[str]
     image: Optional[str]
-    # H8: workflows whose push run at a listed sha must be green: ((file, (paths_ignore...)), ...)
+    # H8: workflow files whose push run at a listed sha must be green: (file, ...)
     ci: tuple = ()
     health: Optional[Health] = None   # image services only (default applied by the loader)
     assets: tuple = ()                # download services only
@@ -200,16 +200,15 @@ def from_dict(d) -> Config:
                               f"not {kind}")
         ci = []
         for w in raw.get("ci", []):
-            # paths_ignore absent -> None: ci-green reads the filter from the workflow file.
-            # Present -> a tuple that must equal the file's on.push.paths-ignore (ci.py).
-            ign = w.get("paths_ignore", []) if isinstance(w, dict) else None
+            # v7.0.0: ci-green reads the push filter from the workflow file only, so a
+            # declared paths_ignore could only ever disagree with it. Any value is an error.
+            if isinstance(w, dict) and "paths_ignore" in w:
+                raise ConfigError(f"{where}: ci entry {w!r}: drop paths_ignore; the workflow "
+                                  "file's on.push.paths-ignore is read (removed in v7.0.0)")
             if not isinstance(w, dict) or not isinstance(w.get("workflow"), str) \
-                    or not w["workflow"] or not isinstance(ign, list) \
-                    or not all(isinstance(x, str) for x in ign) \
-                    or set(w) - {"workflow", "paths_ignore"}:
-                raise ConfigError(f"{where}: bad ci entry {w!r} "
-                                  "(want {workflow: file, paths_ignore?: [globs]})")
-            ci.append((w["workflow"], tuple(ign) if "paths_ignore" in w else None))
+                    or not w["workflow"] or set(w) != {"workflow"}:
+                raise ConfigError(f"{where}: bad ci entry {w!r} (want {{workflow: file}})")
+            ci.append(w["workflow"])
         services.append(Service(repo, kind, order, wf, health_url, image, tuple(ci), health,
                                 assets))
     if not services:

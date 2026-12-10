@@ -165,7 +165,9 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
       each consumer adopts it, with a positive control per GoFr version, waiting several minutes
       after the policy is created (DECISIONS "Fleet API 5xx alerting standard").
 - [ ] v6.0.0 ci-green `paths` allowlist: consumer C removes its `"paths_ignore": ["**"]`
-      workaround and re-runs its rehearsal; record the run here and in DECISIONS.
+      workaround and re-runs its rehearsal; record the run here and in DECISIONS. Consumer C
+      dropped all four on 2026-12-10; open until its rehearsal is green. From v7.0.0 the field
+      is a config error (DECISIONS "ci[].paths_ignore is a config error").
 - [ ] v5.1.0 public Cloud Run via F7: on the first adopter's `repos-deploy-scope` run with
       `public: true`, record the run id, check the Plan step printed
       `public services in the register: [...]`, and read the invoker back (`allUsers`
