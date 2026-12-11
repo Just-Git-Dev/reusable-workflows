@@ -31,6 +31,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from action_steps import job_steps  # noqa: E402
+import held as held_marker  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PROMOTE = ROOT / ".github" / "workflows" / "promote-image.yml"
@@ -518,10 +519,18 @@ esac
                 "output": out.read_text(), "summary": summary.read_text()}
 
 
-def run_perm_step(body: str, *, started="true", granted=True):
+def run_perm_step(step: str, *, started="true", granted=True, http=200, body=None,
+                  transport_fail=False):
     """Execute the immutability permission pre-flight against a stubbed curl.
 
-    granted: does :testIamPermissions echo the permission back
+    The step body is the first argument, named `step` because the keyword `body` below is the
+    raw RESPONSE body (every caller passes the step positionally).
+    granted:        does :testIamPermissions echo the permission back
+    http:           the HTTP status the stub answers with; it is printed after the body
+                    (`\\n<status>`) only when the step asks for it with `-w`, as `testperms`
+                    in env-up does
+    body:           a raw response body; when given it replaces what `granted` builds
+    transport_fail: curl itself fails (exit 6, nothing printed), as on a network error
     """
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -529,8 +538,15 @@ def run_perm_step(body: str, *, started="true", granted=True):
         stub.mkdir()
         body_json = ('{"permissions":["artifactregistry.repositories.update"]}'
                      if granted else "{}")
+        if body is not None:
+            body_json = body
+        (tmp / "resp_body").write_text(body_json)
+        curl = ('#!/usr/bin/env bash\nexit 6\n' if transport_fail else
+                '#!/usr/bin/env bash\n'
+                f'if [[ " $* " == *" -w "* ]]; then printf \'%s\\n%s\' "$(cat {tmp}/resp_body)" "{http}"\n'
+                f'else echo "$(cat {tmp}/resp_body)"; fi\n')
         for name, script in {
-            "curl": f'#!/usr/bin/env bash\necho \'{body_json}\'\n',
+            "curl": curl,
             "gcloud": '#!/usr/bin/env bash\necho token\n',
         }.items():
             p = stub / name
@@ -543,7 +559,7 @@ def run_perm_step(body: str, *, started="true", granted=True):
         env.update(STARTED=started, GCP_PROJECT="p", GCP_REGION="r", GAR_REPO="repo",
                    GITHUB_OUTPUT=str(out))
         proc = subprocess.run(
-            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step],
             capture_output=True, text=True, env=env, cwd=tmp,
         )
         return {"rc": proc.returncode, "out": proc.stdout + proc.stderr,
@@ -2537,12 +2553,11 @@ def r2_publish_cases():
           outs)
 
 
-def check(name, cond, detail=""):
-    if cond:
-        print(f"  ok   {name}")
-    else:
-        print(f"  FAIL {name} {detail}")
-        FAILURES.append(name)
+HELD = []  # (name, unit) of every held-red check this run; see tests/held.py
+
+
+def check(name, cond, detail="", held=None):
+    held_marker.record(name, cond, detail, held, FAILURES, HELD)
 
 
 SYNC_VALIDATE = "Validate payload"
@@ -2699,6 +2714,248 @@ def sync_value_safety_cases():
     r = run_sync_body(upsert, {"NEW": "value-new-1"}, bundle="OLD=x\n")
     check("append onto a newline-terminated bundle adds no blank line",
           r["bundle"] == "OLD=x\nNEW=value-new-1\n", r["bundle"])
+
+
+GAR_PERM = "artifactregistry.repositories.update"
+# The three bodies a refused or unreadable answer can carry; the first names the permission in
+# its error text, which is what the old `grep -q` took for a grant.
+BODY_403_NAMED = ('{"error":{"code":403,"message":"Permission \'' + GAR_PERM + '\' denied on '
+                  'resource (or it may not exist)."}}')
+BODY_403_PLAIN = '{"error":{"code":403,"message":"The caller does not have permission"}}'
+BODY_5XX_PLAIN = '{"error":{"code":503,"message":"The service is currently unavailable."}}'
+BODY_NOT_JSON_NAMED = "<html>upstream said: " + GAR_PERM + "</html>"
+BODY_NOT_JSON_PLAIN = "<html>upstream error</html>"
+BODY_NAME_OFF_LIST = '{"note":"' + GAR_PERM + '","permissions":[]}'
+
+# Message A (cleanup, locked + missing), message B (cleanup, unlocked + enforce + missing) and
+# retire's error, as shipped, with SERVICE_ACCOUNT unset and the stub's project/repo.
+MSG_CLEANUP_A = "\n".join([
+    "::warning::the deploy service account cannot toggle immutable tags on",
+    "::warning::p/repo, which has them enabled. This sweep will delete only",
+    "::warning::UNTAGGED manifests — every tagged image stays, whatever the plan says, because",
+    "::warning::an immutable repository refuses to delete them. Retention is NOT being applied.",
+    "::warning::Grant artifactregistry.repositories.update (roles/artifactregistry.admin).",
+])
+MSG_CLEANUP_B = "\n".join([
+    "::warning::immutable_tags_policy is 'enforce' but the deploy service account",
+    "::warning::cannot set immutable tags on p/repo. The sweep will run and the",
+    "::warning::repository will be LEFT UNLOCKED — it already was, so nothing is lost, but the",
+    "::warning::policy is not in effect. Grant artifactregistry.repositories.update",
+    "::warning::(roles/artifactregistry.admin), or set immutable_tags_policy: preserve.",
+])
+MSG_RETIRE = "\n".join([
+    "::error::p/repo has IMMUTABLE TAGS enabled, so a package holding any",
+    "::error::tagged image cannot be deleted — and the service account cannot",
+    "::error::turn immutability off. NOTHING HAS BEEN DELETED; this run stopped before the",
+    "::error::destructive step rather than retiring some packages and failing on the rest.",
+    "::error::Grant artifactregistry.repositories.update (roles/artifactregistry.admin), or",
+    "::error::unlock the repository out-of-band for the duration of this run.",
+])
+
+
+def held_marker_self_checks():
+    """The three self-checks of tests/held.py (it is the helper every harness shares)."""
+    print("\nheld marker · self-checks")
+    # Each self-check names its own open unit, so it holds whichever real units are still open.
+    units = ("unit-x",)
+    fails, helds, lines = [], [], []
+    held_marker.record("t", False, "", "unit-x", fails, helds, emit=lines.append, open_units=units)
+    check("held: a held red is counted as held, not failed",
+          helds == [("t", "unit-x")] and not fails and lines == ["  held t (red until unit-x)"],
+          (helds, fails, lines))
+    fails, helds, lines = [], [], []
+    held_marker.record("t", True, "", "unit-x", fails, helds, emit=lines.append, open_units=units)
+    check("held: a held green is a failure telling the marker to be removed",
+          fails == ["t"] and not helds and "remove the marker" in lines[0], (helds, fails, lines))
+    fails, helds, lines = [], [], []
+    held_marker.record("t", False, "", "no-such-unit", fails, helds, emit=lines.append, open_units=units)
+    held_marker.record("u", True, "", "no-such-unit", fails, helds, emit=lines.append, open_units=units)
+    check("held: a marker naming a unit outside OPEN_UNITS is a failure, red or green",
+          fails == ["t", "u"] and not helds, (helds, fails, lines))
+    check("held: with nothing held the summary suffix is empty",
+          held_marker.summary_suffix([]) == "" and held_marker.held_lines([]) == [])
+
+
+def _gar_step(workflow, job, step_id):
+    return next((s for s in job_steps(workflow, job) if s.get("id") == step_id), None)
+
+
+def _probe_steps(workflow, job):
+    """Steps that run the preconditions helper in `mode: one` (none exist before group 0)."""
+    return [s for s in job_steps(workflow, job)
+            if str(s.get("uses", "")).split("@")[0].endswith("actions/preconditions")
+            and (s.get("with") or {}).get("mode") == "one"]
+
+
+def _with_result(step: dict, result: str) -> str:
+    """The perm step's body, run as if the helper step before it answered `result`.
+
+    Every env entry of the step that reads a step's `outputs.result` is exported with the stubbed
+    value, whatever the variable is called; when the step reads none (today) the body is
+    returned unchanged, so a test of the new behaviour fails on its own assertion."""
+    exports = "".join(f"export {k}={shlex.quote(result)}\n" for k, v in (step.get("env") or {}).items()
+                      if re.search(r"steps\.\w+\.outputs\.result", str(v)))
+    return exports + step["run"]
+
+
+def _gh_if(expr: str, *, immutable: str, policy: str, dry_run: bool = False) -> bool:
+    """Evaluate the small `if:` subset the perm steps use (outputs compared with == '...')."""
+    py = " ".join(expr.split())
+    py = py.replace("&&", " and ").replace("||", " or ")
+    py = re.sub(r"steps\.immutable\.outputs\.immutable", repr(immutable), py)
+    py = re.sub(r"steps\.policy\.outputs\.policy", repr(policy), py)
+    py = py.replace("inputs.dry_run", repr(dry_run)).replace("false", "False").replace("true", "True")
+    # 'True' inside quotes was lower-cased text: restore the string literals
+    py = py.replace("'True'", "'true'").replace("'False'", "'false'")
+    return bool(eval(py, {"__builtins__": {}}))
+
+
+def gar_probe_cases():
+    """The GAR `testIamPermissions` probe, cleanup-gar-images and retire-gar-packages (I0)."""
+    cperm = extract_step(GAR, "cleanup", "Verify permission to toggle immutability")
+    rperm = extract_step(RETIRE, "retire", "Verify permission to toggle immutability")
+
+    print("\nGAR probe · the stub (pins)")
+    stub_step = ('out=$(curl -sS -w "\\n%{http_code}" -X POST http://x) && rc=0 || rc=$?; '
+                 'echo "out=[$out] rc=$rc"')
+    r = run_perm_step(stub_step, http=418, body="{}")
+    check("stub: answers with the given status after the body when asked with -w",
+          r["out"].splitlines() == ["out=[{}", "418] rc=0"], r["out"])
+    r = run_perm_step(stub_step, transport_fail=True)
+    check("stub: transport_fail makes curl exit 6 and print nothing",
+          r["out"].splitlines() == ["out=[] rc=6"], r["out"])
+
+    print("\nGAR probe · a refused or unreadable answer is NOT a grant (red until I0)")
+    for label, step, started in (("cleanup locked", cperm, "true"),
+                                 ("cleanup unlocked + enforce", cperm, "false"),
+                                 ("retire", rperm, "true")):
+        for what, kw in (("403 naming the permission", dict(http=403, body=BODY_403_NAMED)),
+                         ("200 naming it off the list", dict(body=BODY_NAME_OFF_LIST)),
+                         ("200 that is not JSON, naming it", dict(body=BODY_NOT_JSON_NAMED))):
+            r = run_perm_step(step, started=started, **kw)
+            check(f"{label} · {what} is not granted",
+                  "can_update=false" in r["output"] and "can_update=true" not in r["output"],
+                  r["output"])
+    r = run_perm_step(rperm, body=BODY_NOT_JSON_NAMED)
+    check("retire · a 200 that is not JSON stops with its present error text, no jq error",
+          r["rc"] == 1 and MSG_RETIRE in r["out"] and "parse error" not in r["out"], r["out"])
+    r = run_perm_step(cperm, started="true", body=BODY_NOT_JSON_NAMED)
+    check("cleanup · a 200 that is not JSON takes the missing branch, no jq error",
+          r["rc"] == 0 and "degraded=true" in r["output"] and MSG_CLEANUP_A in r["out"]
+          and "parse error" not in r["out"], r["out"])
+
+    print("\nGAR probe · pins that hold today")
+    for what, kw in (("403", dict(http=403, body=BODY_403_PLAIN)),
+                     ("5xx", dict(http=503, body=BODY_5XX_PLAIN)),
+                     ("200 not JSON", dict(body=BODY_NOT_JSON_PLAIN))):
+        r = run_perm_step(rperm, **kw)
+        check(f"retire · {what} without the name stops with the present error text",
+              r["rc"] == 1 and "can_update=false" in r["output"] and MSG_RETIRE in r["out"], r["out"])
+        r = run_perm_step(cperm, started="true", **kw)
+        check(f"cleanup locked · {what} without the name takes the missing branch",
+              r["rc"] == 0 and "can_update=false" in r["output"] and "degraded=true" in r["output"]
+              and MSG_CLEANUP_A in r["out"], r["out"])
+        r = run_perm_step(cperm, started="false", **kw)
+        check(f"cleanup unlocked + enforce · {what} without the name takes the missing branch",
+              r["rc"] == 0 and "can_update=false" in r["output"] and "degraded" not in r["output"]
+              and MSG_CLEANUP_B in r["out"], r["out"])
+
+    # The status line is what refuses: a non-200 whose body is the GRANTED body is not a grant.
+    for http in (403, 500):
+        r = run_perm_step(rperm, http=http, granted=True)
+        check(f"retire · {http} carrying the granted body is not a grant",
+              r["rc"] == 1 and "can_update=false" in r["output"] and "can_update=true" not in r["output"]
+              and MSG_RETIRE in r["out"], r["out"])
+        r = run_perm_step(cperm, started="true", http=http, granted=True)
+        check(f"cleanup locked · {http} carrying the granted body is not a grant",
+              r["rc"] == 0 and r["output"].splitlines() == ["can_update=false", "degraded=true"]
+              and MSG_CLEANUP_A in r["out"], (r["output"], r["out"]))
+        r = run_perm_step(cperm, started="false", http=http, granted=True)
+        check(f"cleanup unlocked + enforce · {http} carrying the granted body is not a grant",
+              r["rc"] == 0 and r["output"].splitlines() == ["can_update=false"]
+              and MSG_CLEANUP_B in r["out"], (r["output"], r["out"]))
+
+    for label, step, started in (("cleanup locked", cperm, "true"),
+                                 ("cleanup unlocked + enforce", cperm, "false"),
+                                 ("retire", rperm, "true")):
+        r = run_perm_step(step, started=started, transport_fail=True)
+        check(f"{label} · a curl transport failure fails the step, nothing recorded",
+              r["rc"] != 0 and "can_update" not in r["output"] and "degraded" not in r["output"],
+              (r["rc"], r["out"], r["output"]))
+
+    print("\nGAR probe · cleanup's three outcomes, text byte for byte")
+    r = run_perm_step(cperm, started="true", granted=True)
+    check("granted: can_update=true, no degraded, the confirmation notice",
+          r["rc"] == 0 and "can_update=true" in r["output"] and "degraded" not in r["output"]
+          and "::notice::permission to toggle immutable tags confirmed" in r["out"], r["out"])
+    r = run_perm_step(cperm, started="true", granted=False)
+    check("locked + missing: can_update=false, degraded=true, message A",
+          r["rc"] == 0 and r["output"].splitlines() == ["can_update=false", "degraded=true"]
+          and MSG_CLEANUP_A in r["out"], (r["output"], r["out"]))
+    r = run_perm_step(cperm, started="false", granted=False)
+    check("unlocked + enforce + missing: can_update=false, no degraded, message B",
+          r["rc"] == 0 and r["output"].splitlines() == ["can_update=false"]
+          and MSG_CLEANUP_B in r["out"], (r["output"], r["out"]))
+
+    print("\nGAR probe · the readers of the perm outputs (wiring pins)")
+    cl, rt = job_steps(GAR, "cleanup"), job_steps(RETIRE, "retire")
+    def named(steps, n):
+        return next(s for s in steps if s.get("name") == n)
+    def reads(step, out):
+        return f"steps.perm.outputs.{out}" in (str(step.get("if", "")) + str(step.get("env", "")))
+    check("cleanup readers: Unlock reads can_update, Execute and :latest read degraded, end-state reads can_update",
+          reads(named(cl, "Unlock immutable tags"), "can_update")
+          and reads(named(cl, "Execute deletions"), "degraded")
+          and reads(named(cl, "Clean up stranded :latest tag"), "degraded")
+          and reads(named(cl, "Ensure immutable-tag end-state"), "can_update"))
+    check("retire readers: Unlock and end-state read can_update",
+          reads(named(rt, "Unlock immutable tags"), "can_update")
+          and reads(named(rt, "Ensure immutable-tag end-state"), "can_update"))
+
+    print("\nGAR probe · policy unlock / relock false: no probe on an unlocked repository")
+    resolver = extract_step(GAR, "cleanup", "Resolve immutable-tag policy")
+    perm_if = _gar_step(GAR, "cleanup", "perm")["if"]
+    for label, kw in (("immutable_tags_policy: unlock", dict(policy_in="unlock")),
+                      ("relock_immutable_tags: false beside enforce",
+                       dict(policy_in="enforce", relock_in="false"))):
+        r = run_policy_step(resolver, **kw)
+        check(f"{label} resolves to unlock", r["rc"] == 0 and "policy=unlock" in r["output"], r["out"])
+        check(f"{label} on an unlocked repository: step perm is skipped",
+              _gh_if(perm_if, immutable="false", policy="unlock") is False)
+    check("positive control: perm runs for a locked repository, and for unlocked + enforce",
+          _gh_if(perm_if, immutable="true", policy="unlock") is True
+          and _gh_if(perm_if, immutable="false", policy="enforce") is True)
+
+    print("\nGAR probe · each probe is a helper step (HELD until group-0)")
+    g = "group-0"
+    check("cleanup has two mode: one helper steps (locked, unlocked + enforce)",
+          len(_probe_steps(GAR, "cleanup")) == 2, len(_probe_steps(GAR, "cleanup")), held=g)
+    check("retire has one mode: one helper step",
+          len(_probe_steps(RETIRE, "retire")) == 1, len(_probe_steps(RETIRE, "retire")), held=g)
+    cstep, rstep = _gar_step(GAR, "cleanup", "perm"), _gar_step(RETIRE, "retire", "perm")
+    reads_result = lambda s: any(re.search(r"steps\.\w+\.outputs\.result", str(v))
+                                 for v in (s.get("env") or {}).values())
+    check("cleanup perm reads a helper step's outputs.result", reads_result(cstep), held=g)
+    check("retire perm reads a helper step's outputs.result", reads_result(rstep), held=g)
+    for label, step, started in (("cleanup locked", cstep, "true"),
+                                 ("cleanup unlocked + enforce", cstep, "false"),
+                                 ("retire", rstep, "true")):
+        for res in ("no-transport", "no-such-answer"):
+            r = run_perm_step(_with_result(step, res), started=started, granted=True)
+            # an intended refusal, not a crash: bash's own failure codes and messages do not count
+            check(f"{label} · result {res} makes perm exit non-zero, by its own refusal",
+                  r["rc"] not in (0, 2, 126, 127) and "command not found" not in r["out"]
+                  and "syntax error" not in r["out"], (r["rc"], r["out"]), held=g)
+        r = run_perm_step(_with_result(step, "granted"), started=started, granted=False)
+        check(f"{label} · result granted still sets can_update=true",
+              "can_update=true" in r["output"], r["output"], held=g)
+        for res in ("missing", "bad-answer"):
+            r = run_perm_step(_with_result(step, res), started=started, granted=True)
+            check(f"{label} · result {res} still sets can_update=false",
+                  "can_update=false" in r["output"], r["output"], held=g)
+    r = run_perm_step(_with_result(cstep, "missing"), started="true", granted=True)
+    check("cleanup locked · result missing still sets degraded=true",
+          "degraded=true" in r["output"], r["output"], held=g)
 
 
 def main():
@@ -4752,10 +5009,16 @@ def main():
     manage_env_guard_cases()
     environment_input_cases()
 
+    held_marker_self_checks()
+    gar_probe_cases()
+
+    held_note = held_marker.summary_suffix(HELD)
+    for line in held_marker.held_lines(HELD):
+        print(line)
     if FAILURES:
-        print(f"\n{len(FAILURES)} check(s) failed")
+        print(f"\n{len(FAILURES)} check(s) failed{held_note}")
         return 1
-    print("\nall checks passed")
+    print(f"\nall checks passed{held_note}")
     return 0
 
 

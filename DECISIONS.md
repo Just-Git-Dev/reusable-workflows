@@ -2,8 +2,9 @@
 
 ## Index
 
-182 entries total — 48 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+183 entries total — 49 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-11` — [GAR permission probe: only a 200 whose JSON lists the permission is a grant (RCA, I0)](#2026-12-11--gar-permission-probe-only-a-200-whose-json-lists-the-permission-is-a-grant-rca-i0)
 - `2026-12-11` — [Workflow contract: documentation page and status table (docs only, nothing released)](#2026-12-11--workflow-contract-documentation-page-and-status-table-docs-only-nothing-released)
 - `2026-12-11` — [zizmor: excessive-permissions is hidden by the default persona; PR-2 gates it (owner ruling)](#2026-12-11--zizmor-excessive-permissions-is-hidden-by-the-default-persona-pr-2-gates-it-owner-ruling)
 - `2026-12-11` — [catalog: declared_permissions is the effective GITHUB_TOKEN grant, with permissions_source (RCA)](#2026-12-11--catalog-declared_permissions-is-the-effective-github_token-grant-with-permissions_source-rca)
@@ -186,6 +187,21 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-11 — GAR permission probe: only a 200 whose JSON lists the permission is a grant (RCA, I0)
+
+**Owner plan:** the workflow-contract plan (2026-12-11), unit I0 (with R0's tests), released alone as PR-1. The release type is asked at release.
+
+**RCA.**
+- **Symptom:** on the two GAR workflows (`cleanup-gar-images`, `retire-gar-packages`) the step "Verify permission to toggle immutability" could record `can_update=true` when the permission check was REFUSED. A 403 whose error text says "Permission 'artifactregistry.repositories.update' denied" counted as a grant; so did a 200 that is not JSON but mentions the name.
+- **Root cause:** the step took the whole response as text and ran `grep -q 'artifactregistry.repositories.update'` on it, with no HTTP status. The permission name appears in the error message of a refusal, so the grep matched the refusal. A grant must be a 200 whose JSON lists the name.
+- **Why it wasn't caught:** the step tests stubbed curl with only two bodies, the granted JSON and `{}`. No test gave the stub a status code, an error body that names the permission, or a body that is not JSON.
+- **Fix:** both steps capture the response in the form of `testperms` (`actions/env-up/lib.sh`): `-w '\n%{http_code}'`, split into status and body. Only status 200 plus a body that `jq` can read and whose `.permissions` list holds the name is a grant. Any other status, and any body `jq` cannot read, goes to the existing "missing" branch. A curl failure still fails the step. No message text changed: messages A and B and retire's error stay byte for byte on 403, 5xx and non-JSON, and no line naming the HTTP status was added. `run_perm_step` in `tests/run_step_tests.py` gained `http`, `body` and `transport_fail`.
+- **Prevention:** `gar_probe_cases` in `tests/run_step_tests.py` covers a 403 naming the permission, a 200 naming it off the list, and a 200 that is not JSON, in both workflows and in both cleanup states. It also pins the unchanged outcomes (403 and 5xx without the name, transport failure, cleanup's three outcomes with their text byte for byte, the policy-step paths that run no probe). The group-0 behaviour (the probe becomes a helper step) is written now as HELD red tests behind the new `tests/held.py` marker, which counts and lists them on every run and fails when one turns green with its marker still on or names a unit that is no longer open.
+
+**Accepted limits (reviewed, no change):** `jq -e` judges only the last JSON value of a body, so a 200 holding two JSON documents with the grant in the second would pass; Google does not answer that way. A missing `jq` reads as "missing" with the usual message, because adding a "jq not found" line would be new text; both workflows run on `ubuntu-latest`, where `jq` is installed, and retire gains this `jq` dependency.
+
+**Trade-off accepted:** a probe answer that is not a clean 200 grant is now a "missing" for both workflows, so cleanup degrades (locked) or warns (unlocked, `enforce`) on a transient 5xx, as it already did for an unmatched body. Retire fails closed on it, as it already did.
 
 ## 2026-12-11 — Workflow contract: documentation page and status table (docs only, nothing released)
 

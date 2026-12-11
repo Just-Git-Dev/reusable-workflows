@@ -788,12 +788,19 @@ jobs:
           # exists to name the identity an operator has to grant a role to.
           SERVICE_ACCOUNT: ${{ inputs.service_account }}
         run: |
-          res=$(curl -sS -X POST \
+          # Capture in `testperms`' form (actions/env-up/lib.sh): the status after the body.
+          # Only a 200 whose JSON lists the permission is a grant; any other status, and any
+          # body jq cannot read, is "missing" (a refusal's own text may name the permission).
+          res=$(curl -sS -w '\n%{http_code}' -X POST \
             -H "Authorization: Bearer $(gcloud auth print-access-token)" \
             -H "Content-Type: application/json" \
             -d '{"permissions":["artifactregistry.repositories.update"]}' \
             "https://artifactregistry.googleapis.com/v1/projects/${GCP_PROJECT}/locations/${GCP_REGION}/repositories/${GAR_REPO}:testIamPermissions")
-          if printf '%s' "$res" | grep -q 'artifactregistry.repositories.update'; then
+          code="${res##*$'\n'}"
+          res="${res%$'\n'*}"
+          if [ "$code" = "200" ] && printf '%s' "$res" | jq -e \
+               '(.permissions // []) | if type == "array" then index("artifactregistry.repositories.update") != null else false end' \
+               >/dev/null 2>&1; then
             echo "can_update=true" >> "$GITHUB_OUTPUT"
             echo "::notice::permission to toggle immutable tags confirmed"
             exit 0

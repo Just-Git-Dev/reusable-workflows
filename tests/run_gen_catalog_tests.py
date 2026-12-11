@@ -15,8 +15,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import held as held_marker  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / "scripts" / "gen_catalog.py"
+SCRIPT =ROOT / "scripts" / "gen_catalog.py"
 
 spec = importlib.util.spec_from_file_location("gen_catalog", SCRIPT)
 gc = importlib.util.module_from_spec(spec)
@@ -27,10 +30,15 @@ FAILURES = []
 MINT = "actions/create-github-app-token@" + "a" * 40
 
 
-def check(name, cond, detail=""):
+HELD = []  # (name, unit) of every held-red case this run; see tests/held.py
+
+
+def check(name, cond, detail="", held=None):
     global CASES
     CASES += 1
-    if cond:
+    if held is not None:
+        held_marker.record(name, cond, detail, held, FAILURES, HELD)
+    elif cond:
         print(f"  ok   {name}")
     else:
         print(f"  FAIL {name} {detail}"[:500])
@@ -275,12 +283,27 @@ def grant_cases():
     check("every catalog job has permissions_source", bool(jobs) and all("permissions_source" in j for j in jobs), len(jobs))
 
 
+def held_self_checks():
+    """The shared held marker (tests/held.py) as this harness uses it: its own open unit."""
+    print("\nheld marker · self-check")
+    units = ("unit-x",)
+    fails, helds, lines = [], [], []
+    held_marker.record("t", False, "", "unit-x", fails, helds, emit=lines.append, open_units=units)
+    held_marker.record("u", True, "", "unit-x", fails, helds, emit=lines.append, open_units=units)
+    held_marker.record("v", False, "", "gone", fails, helds, emit=lines.append, open_units=units)
+    check("held: red is counted as held; green and an expired unit are failures",
+          helds == [("t", "unit-x")] and fails == ["u", "v"], (helds, fails, lines))
+
+
 def main():
     grant_cases()
     trace_cases()
     env_cases()
     generator_cases()
-    print(f"\n{CASES} cases, {len(FAILURES)} failed")
+    held_self_checks()
+    print(f"\n{CASES} cases, {len(FAILURES)} failed{held_marker.summary_suffix(HELD)}")
+    for line in held_marker.held_lines(HELD):
+        print(line)
     for f in FAILURES:
         print(f"  FAILED: {f}")
     return 1 if FAILURES or CASES == 0 else 0
