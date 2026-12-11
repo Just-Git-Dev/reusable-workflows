@@ -203,6 +203,8 @@
 
 **Trade-off accepted:** a probe answer that is not a clean 200 grant is now a "missing" for both workflows, so cleanup degrades (locked) or warns (unlocked, `enforce`) on a transient 5xx, as it already did for an unmatched body. Retire fails closed on it, as it already did.
 
+**CodeQL alert 27 (`py/clear-text-logging-sensitive-data`), fixed in code (owner chose a code fix over dismissal, 2026-12-12):** this PR routes every harness `check()` through `held.record()`, so all failure details meet at one `emit(f"  FAIL {name} {detail}")` line. CodeQL traced one flow into it: the source is `tests/run_gen_catalog_tests.py:248`, the `key_recipients` record (a dict with a field named `secret`, which holds a secret NAME, not a value) passed as the detail of "the recipient's secret follows the repointed key". The fix is at the source: the detail now carries the record's field names and a `repointed` boolean, never the secret-named field. The sink, `held.py`, is unchanged and no suppression was added. The ten alerts dismissed on 2026-12-10 ("used in tests") stay dismissed; they had no shared sink.
+
 ## 2026-12-11 — Workflow contract: documentation page and status table (docs only, nothing released)
 
 **What:** added `docs/workflow-contract.md`, the consumer-facing page for the workflow contract, with a status table (one row per part, all `planned`), a link from `README.md` and from `docs/PLATFORM.md` section 7, and `workflow-contract` in the standalone-page set of `scripts/check_docs_coverage.py` (the page has no workflow or action of its own).

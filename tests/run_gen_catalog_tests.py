@@ -243,9 +243,12 @@ def generator_cases():
         rc, out = run_check()
         check("regenerating makes --check pass again", p.returncode == 0 and rc == 0, (p.returncode, p.stdout, out))
         fresh = json.loads((tree / "catalog.json").read_text())
-        check("the recipient's secret follows the repointed key",
-              fresh["key_recipients"]["distribute-env-secrets"]["secret"] == "github-token",
-              fresh["key_recipients"].get("distribute-env-secrets"))
+        # The record names a secret (a name, not a value); keep the secret-named field out of the failure
+        # detail and show the record's shape plus whether the name matched, so the log carries no secret-like data.
+        recip = fresh["key_recipients"].get("distribute-env-secrets") or {}
+        repointed = recip.get("secret") == "github-token"
+        check("the recipient's secret follows the repointed key", repointed,
+              f"record fields={sorted(recip)}, repointed={repointed}")
 
 
 def grant_cases():
