@@ -19,7 +19,10 @@ import tempfile
 
 import yaml
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import held as held_marker  # noqa: E402
+
+ROOT =os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 CI_YML = os.path.join(ROOT, ".github", "workflows", "ci.yml")
 MAKEFILE = os.path.join(ROOT, "Makefile")
 PLUMBING_PREFIX = "install pinned "
@@ -177,19 +180,42 @@ def test_pinned_check_flags_a_mutable_ref_and_a_sha_passes():
         assert run("- uses: ./local-action").returncode == 1   # examined nothing third-party
 
 
+def test_held_marker_counts_held_red_and_fails_green_and_expired():
+    def red():
+        assert False, "still red"
+
+    def green():
+        pass
+
+    def wrap(fn):  # a fresh function each time: the marker is an attribute of the function
+        return lambda: fn()
+
+    units = ("unit-x",)
+    fails, helds, lines = [], [], []
+    held_marker.run_test("r", held_marker.held("unit-x")(wrap(red)), fails, helds, lines.append, units)
+    assert helds == [("r", "unit-x")] and not fails, (helds, fails)
+    held_marker.run_test("g", held_marker.held("unit-x")(wrap(green)), fails, helds, lines.append, units)
+    assert fails == ["g"] and "remove the marker" in lines[-1], (fails, lines)
+    fails, helds, lines = [], [], []
+    held_marker.run_test("e", held_marker.held("gone")(wrap(red)), fails, helds, lines.append, units)
+    assert fails == ["e"] and not helds, (fails, helds)
+    fails, helds, lines = [], [], []
+    held_marker.run_test("p", red, fails, helds, lines.append, units)
+    assert fails == ["p"] and not helds and lines == ["  FAIL p: still red"], (fails, lines)
+    assert held_marker.summary_suffix([]) == "", "no held: the summary stays byte for byte"
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     assert tests, "no tests collected"
-    failed = 0
+    fails, helds = [], []
     for name, fn in tests:
-        try:
-            fn()
-            print(f"  ok   {name}")
-        except AssertionError as e:
-            failed += 1
-            print(f"  FAIL {name}: {e}")
-    print(f"ci make targets: {len(tests) - failed} of {len(tests)} passed")
-    return 1 if failed else 0
+        held_marker.run_test(name, fn, fails, helds)
+    passed = len(tests) - len(fails) - len(helds)
+    for line in held_marker.held_lines(helds):
+        print(line)
+    print(f"ci make targets: {passed} of {len(tests)} passed{held_marker.summary_suffix(helds)}")
+    return 1 if fails else 0
 
 
 if __name__ == "__main__":
