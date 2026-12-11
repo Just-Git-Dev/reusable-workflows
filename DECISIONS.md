@@ -206,8 +206,10 @@ No input contract changes, so no tag and no release.
 top are its contract, the workflow checks that the login it was handed can do what it needs, and one
 optional input carries any exception. The 13 free-text `# Required IAM` comments could not be read by
 a tool, two GAR probes trusted an error body, and `catalog.json` misreported 39 jobs' permissions.
-Plan: [plans/2026-12-11-workflow-contract.md](plans/2026-12-11-workflow-contract.md) (revision 5,
-four critic rounds). The owner answered Q1-Q7 and gave the build go on 2026-12-11.
+Plan: [plans/2026-12-11-workflow-contract.md](plans/2026-12-11-workflow-contract.md) (revision 8;
+first committed here at revision 5 after four critic rounds, refreshed to revision 8 the same day: the
+build-readiness decisions and the companion secret-read plan's ask 4, which its owner confirmed). The
+owner answered Q1-Q7 and gave the build go on 2026-12-11.
 
 Owner rulings (the owner's answer in brackets; Q4, Q5 and Q7 were "ok" to the recommendation):
 - Q1 (A): each workflow's needs are written as a fixed-shape contract block in its header comment,

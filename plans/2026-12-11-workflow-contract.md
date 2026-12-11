@@ -2,10 +2,10 @@
 
 Date: 2026-12-11. Repo: `Just-Git-Dev/reusable-workflows` (RW, public), HEAD `a9dbe61` for revisions
 1 to 4; revision 5's checks were run at `8c86075` (not shallow).
-Status: PLAN ONLY, **revision 5** (critic rounds 1 to 4 applied; disposition tables at the end).
-Nothing built. Owner questions Q1-Q7 are ANSWERED (2026-12-11, a ruling under each question), and
-the owner gave the build go on 2026-12-11. This is the public copy: consumers are named A-D, and paths
-under `~/.claude/` or `.scratch/` point at the maintainer's private working files.
+Status: PLAN ONLY, **revision 8** (critic rounds 1 to 4 applied; revision 6 = the build-readiness decisions,
+revision 7 = the critic round on them; revision 8 = the secret-read plan's owner ruling BR-Q1 (a); disposition
+tables and the revision 8 change note at the end).
+Nothing built. Owner questions Q1-Q7 gate the build; round 4 changed none of them.
 
 Owner's model (2026-12-11): each RW workflow is a function. Its inputs at the top are the contract a
 reviewer reads. The workflow checks that the identity it was handed can do what the workflow needs,
@@ -66,7 +66,7 @@ Other plans cite this one **by heading, not by line number** (the lines move wit
   workflows in 9 groups: the 2 with probes first, then the 3 secret readers, destructive, deploy,
   ops, env-up, token-based, credential-free last.
 - **Devops touches no project repo.** Each project session adopts on its own; hand-off briefs below.
-- **Open besides Q1-Q7:** the secret-read plan's owner confirms "ask 4"; a critic check of revision 5.
+- **Open besides Q1-Q7:** a critic check of revision 5. ("Ask 4" was confirmed by the secret-read plan's owner on 2026-12-11, ruling (A).)
 
 ## Controlling documents, and where they disagree
 
@@ -118,7 +118,7 @@ Contradictions (each a finding, none smoothed over):
     unclassified Call, so this plan's wider trigger list would have changed its results (critic F1).
     Its rev 9 takes a fourth ask that closes this, extended in its rev 10. (§6)
 11. **A second reader of step text already exists.** VERIFIED: `is_publish_job` in the canonical
-    `workflow_preflight.py:1852-1870` matches docker pushes and gcloud deploys with its own regexes for
+    `workflow_preflight.py` (cited by name since revision 7) matches docker pushes and gcloud deploys with its own regexes for
     the `caches` rule. "One reader" is the end state (unit I3c), not today's fact.
 12. **Raw word matching misfires.** VERIFIED: `rotate-signing-keypair.yml:490` and
     `actions/sync-bundle-key/disable-superseded.sh:68` hold `cloud.googleapis.com/location` as a LABEL KEY;
@@ -129,7 +129,9 @@ Contradictions (each a finding, none smoothed over):
     `stamp_version.py --check --expect` run before the tag is created (comment read here; the steps
     were read by the critic, `:14-31`). Whether `main` requires CI is not visible from the repo. So
     "it is in `make ci`" does not prove a released tag passed the drift test. (§2)
-14. **Line numbers:** `workflow_preflight.py:1042-1051` is the CANONICAL copy; RW's vendored copy is +1.
+14. **Line numbers:** `workflow_preflight.py:1042-1051` (`def fetch_callee_text`) was the CANONICAL copy's
+    range on 2026-12-10; RW's vendored copy is +1. Revision 7: the canonical lines have moved since (the
+    rw-pin-marker change), so the function is cited by name.
 15. **A called workflow cannot reach its own repo's files with `./`,** and a composite action sees
     neither the called workflow's name nor its inputs. VERIFIED delivery patterns: a composite action
     pinned at the stamped tag (`sync-bundle-key.yml:217`), or a checkout of RW at `WORKFLOW_VERSION`
@@ -421,7 +423,9 @@ both steps. The generator can check that the verdict step exists and reads the r
 cannot check its logic, which is what the per-workflow pins are for (R0).
 
 GitHub token fields (bug fix): each job's EFFECTIVE grant (job's own, else workflow-level, else
-`inherits-caller`) with `source: job|workflow|caller`.
+`inherits-caller`), kept under the present key `declared_permissions`, with a new sibling key
+`permissions_source: job|workflow|caller` (build-readiness C5: one new key, and a changed VALUE for
+every job with no block of its own).
 
 The generator also writes `actions/preconditions/contracts.json` (run-time subset per workflow and
 action, with each workflow's `recovery_path`, plus `probe_types`), under the same `--check`, so the
@@ -571,6 +575,11 @@ TRIGGERS                      # maps each trigger to its ONE kind       # ask 4
 SECRET_READ_SCOPE             # the Calls `secret-reads` may count      # ask 4
 ```
 
+- **Settled details of this interface (2026-12-11, build-readiness):** the import direction, the `Call`
+  container and its `step`, `file`, `line` and `words`, the `TRIGGERS` key shape, the detector contract of
+  `register()`, the `config=` keyword, what `reach()` returns, and how the secret-read plan's rule 4 text
+  search becomes Calls are fixed in "Build-readiness: decisions for builders", block X1-X10, at the end of
+  this plan. That block is word for word the same in both plans.
 - **Unclassified = one `classified: False` Call per call site** that could not be read, plus a per-step
   fallback: a step with a trigger hit and no Call at all yields one. (Accepted; rev 2 said "one per step".)
 - **A trigger is matched in cleaned text, in command position, never as a raw substring.** `gcloud`,
@@ -639,7 +648,7 @@ SECRET_READ_SCOPE             # the Calls `secret-reads` may count      # ask 4
 | Kind | Registered and owned by | This plan's part |
 |---|---|---|
 | `gcloud`, shared cleaning, following, identity (rules 1-6 of that plan's "Rule specification") | secret-read build | none |
-| `rest` (first row: Secret Manager `:access`), `action` (first row: `get-secretmanager-secrets`), client-library read | secret-read build | **I3a adds rows and edits these detectors in place, after that build**: all listed hosts, the variable-held URL, Python HTTP calls, an `ACTION_ROWS` row for `get-gke-credentials`. No second `register`. `docker/build-push-action` is NOT a row here: it is an `image-push` trigger (next row). |
+| `rest` (first row: Secret Manager `:access`), `action` (first rows: `get-secretmanager-secrets` and, since that plan's owner ruling BR-Q1 (a), `deploy-cloudrun`), client-library read | secret-read build | **I3a adds rows and edits these detectors in place, after that build**: all listed hosts, the variable-held URL, Python HTTP calls, an `ACTION_ROWS` row for `get-gke-credentials`. No second `register`. `docker/build-push-action` is NOT a row here: it is an `image-push` trigger (next row). |
 | `image-push` (`docker push`, `buildx --push`, and the `docker/build-push-action` step), `k8s` (`kubectl`, `helm`), `gcp-cli` (`gsutil`, `bq`), `cloudflare-cli` (`wrangler`) | this plan, I3a | registers all four |
 | The package-runner rule inside the shared resolver, and its outcome kind `pkg-runner` | this plan, I3a: an in-place edit after that build. No `register` (it is a resolver outcome, not a detector) | builds it; R3a tests it |
 | `unknown` (command word not resolvable), `Call.target`, the trigger-to-kind map, `SECRET_READ_SCOPE` | secret-read build (ask 4) | none; R3a tests them from this side |
@@ -649,7 +658,7 @@ counts and judges only its own kinds:
 
 | Check | Counts and judges | Never sees |
 |---|---|---|
-| `secret-reads` (its `G`, `UNRESOLVED`, `DEPLOY_READ`, `BLIND_READ`) | `gcloud`, `client-library`, `unknown`; `rest` only when `target` is a host with a secret-read row (today `secretmanager.googleapis.com`); `action` only when `target` is an action with a secret-read row (today `get-secretmanager-secrets`). This set is the module constant `SECRET_READ_SCOPE`, owned by the secret-read build: written out as literals, never computed from `REST_ROWS` or `ACTION_ROWS`, so a row I3a adds cannot widen it (L3). | `k8s`, `image-push`, `gcp-cli`, `cloudflare-cli`, `pkg-runner`, `rest` and `action` on any other target, and every kind registered later |
+| `secret-reads` (its `G`, `UNRESOLVED`, `DEPLOY_READ`, `BLIND_READ`) | `gcloud`, `client-library`, `unknown`; `rest` only when `target` is a host with a secret-read row (today `secretmanager.googleapis.com`); `action` only when `target` is an action with a row built by the secret-read build (today two: `get-secretmanager-secrets`, a read, and `deploy-cloudrun`, a deploy, added by that plan's owner ruling BR-Q1 (a)). This set is the module constant `SECRET_READ_SCOPE`, owned by the secret-read build: written out as literals, never computed from `REST_ROWS` or `ACTION_ROWS`, so a row I3a adds cannot widen it (L3). | `k8s`, `image-push`, `gcp-cli`, `cloudflare-cli`, `pkg-runner`, `rest` and `action` on any other target, and every kind registered later |
 | contract drift (`make contract-drift`) | every kind | nothing |
 | `caches` (after I3c) | `image-push`, and `gcloud` deploy rows | everything else |
 
@@ -673,8 +682,14 @@ different: `secret-reads` prints its in-scope count, `contract-drift` counts eve
    `secretmanager.versions.access`. Its rev 8 did not write the action row's tuple out; confirmed as
    the SAME tuple under kind `action` (same permission, the kind tells them apart), and its rev 9
    now states it. Both are pinned by that plan's module test, so a change breaks there first.
+   **A third built row since revision 8** (that plan's owner ruling BR-Q1 (a), its rev 13): the
+   `action` row of Google's `deploy-cloudrun`, words `("run", "deploy")`. There is nothing to confirm:
+   the tuple is the owner's. `gcloud_permissions.py` gets no row for it in this plan, because RW uses
+   that action 0 times (VERIFIED rev 8, grep of RW `.github/` and `actions/`); if RW ever uses it,
+   the drift test sees the Call and reports that it has no permission row.
 2. **Its `TRIGGERS` holds only what has a row.** Confirmed: in that build `TRIGGERS` holds `gcloud`,
-   the client-library pattern, and exactly the one host and the one action that have a row. I3a
+   the client-library pattern, and exactly one host and two actions that have a row (two actions
+   since that plan's owner ruling BR-Q1 (a); before it, "the one host and the one action"). I3a
    widens it. Because of the scope filter the widening needs no re-recording of that plan's gates
    (`G` = 2 on RW in its step 5; `G` = 0 for infra-provisioning in its step 6). Instead, I3a's
    real-tree control re-runs `secret-reads` on RW and must get the identical summary line.
@@ -691,9 +706,9 @@ its rev 10** (its "Change note: contract-plan critic round 4"): (e) `SECRET_READ
 set and names `pkg-runner` as out of scope; (f) its rule 3 names I3a as the owner of the
 package-runner rule and pins that `npx "$X"` is no Call in its own build; (g) `Call.target` is
 defined for `client-library` and for a `uses:` step of any kind, with the host lower-cased and its
-port removed. That plan's owner still has to confirm ask 4. Until then (a)-(c) and (e)-(g) are this
-plan's proposal, and I3a is BLOCKED on (a): the trigger list is not widened in a module whose other
-reader counts every kind.
+port removed. That plan's owner confirmed ask 4 on 2026-12-11 (ruling (A)), so (a)-(c) and (e)-(g)
+are accepted and I3a is no longer blocked on (a). (Before that, I3a was blocked: the trigger list is
+not widened in a module whose other reader counts every kind.)
 
 **The known second reader.** `is_publish_job` (canonical `:1852-1870`) reads step text for the `caches`
 rule. Unit I3c moves its docker-push and gcloud-deploy matching onto `calls()`, pinned by a test that
@@ -964,6 +979,13 @@ that Cloudflare can list a token's own rights (U7), this question is re-opened.
 
 ## Steps (Design, then Doc, then Test red, then Implement)
 
+**Build-readiness (2026-12-11, revision 6).** The zero-decision gate (`devops/.scratch/gate-contract.md`)
+found choices left to builders in the units that do not wait for `command_calls.py` (D1, D3, R0, R1, R2, R5,
+I0, I1, I2). Each is settled in "Build-readiness: decisions for builders" at the end of this plan: items
+C1-C10, and the cross-plan block X1-X10, which is word for word the same in the secret-read plan. Those items
+bind builders; the paragraph under each phase table says which cells they replace. No owner question is open
+in this plan ("Build-readiness: owner questions").
+
 Two repos, two briefs. **RW units** work in a worktree of RW under `devops/.worktrees/`.
 **claude-config units** (marked CC) work in a worktree of `~/.claude`, in files the secret-read build
 also edits; they run only AFTER that build has merged, one at a time. Every brief carries: never run
@@ -981,6 +1003,16 @@ only writer of the file.
 |---|---|---|---|
 | D1 | builder (docs) | `docs/workflow-contract.md` (new), `docs/preconditions.md` (new), `README.md`, `AGENTS.md`, `docs/PLATFORM.md`, `docs/release-process.md`, `DECISIONS.md` | The spec from Design §1-§10 with the owner's answers as full sentences; the action's page and README row; correct `AGENTS.md:104-110`; the release-process lines that the gate runs `make catalog contract-drift` and that a hand-pushed tag bypasses it; one DECISIONS entry. Search the archive for the origin of the `# Required IAM` headers first. |
 | D3 | critic, then doc-review | none | Check D1 against this plan and its cited lines. |
+
+**Build-readiness amendment to this table (binding, 2026-12-11; detail in "Build-readiness: decisions for
+builders", C3).** D1's files are: `docs/workflow-contract.md` (new), `README.md`, `docs/PLATFORM.md`,
+`DECISIONS.md` and `scripts/check_docs_coverage.py` (one allowlist line; without it `make docs-coverage`
+fails on the new page). Three things leave D1: `docs/preconditions.md` and the action's README row go to the
+R2 + I2 PR (the same check fails a page with no action); the `AGENTS.md:104-110` correction goes to the I1a
+PR, with the field it describes; the `docs/release-process.md` gate lines go to I4, the unit that makes them
+true. `docs/workflow-contract.md` opens with a per-part status table (`planned` or `released in vX.Y.Z`), so
+public `main` never states a gate that does not exist yet. D1 writes ONE new `DECISIONS.md` entry that links
+to the existing rulings entry and restates no ruling.
 
 The SKILL.md text is not in Phase A. The module's interface text is written once, by the secret-read
 build. **D2 (CC, late):** owns only two additions to `SKILL.md`, the phase-2 rule (§8) and the added
@@ -1006,6 +1038,21 @@ skeleton. Tests that pass today on purpose are labelled **pin** and are not coun
 | R6 (CC) | canonical `scripts/test_workflow_preflight.py`, fixtures | each with a count assertion: blind login to an adopted reader: finding; to an adopted non-reader: clean, "verified clean" = 1; no `contract` key, `null`, `complete: false`, no `passed_digest`, waived secret site, offline: each CANNOT-VERIFY; `when` decidable and false: clean AND counted; `when` undecidable: finding; non-blind login beside a blind one: exactly one finding; empty blind list: the fetch stub records 0 calls AND the summary says `blind list empty`. |
 | R7 (CC) | same test file, `caches` section | **pin:** `caches` verdicts on RW's tree and fixtures, recorded before I3c. |
 
+**Build-readiness amendments to this table (binding, 2026-12-11; detail in "Build-readiness: decisions for
+builders").**
+1. A red test merges in the same PR as the change that turns it green. Only two sets are HELD past their own
+   PR, by the strict `held` marker, counted and listed on every run: R0's "Red, for group 0" part (until
+   group 0) and all of R5 (until I4) (C1).
+2. R0 also pins the non-JSON 200, and its stub gains `http`, `body` and `transport_fail` (C4).
+3. R1 is three parts: R1a (the GITHUB_TOKEN case, with I1a; it reads `permissions_source: workflow`), R1b
+   (everything that needs no login step, with I1b; its files gain a SKELETON `scripts/contract_block.py`),
+   R1c (the two login-placement rules, after V1) (C5, C6).
+4. R2's files gain `docs/preconditions.md`, the `README.md` row, one `Makefile` line under `step-bodies`, and
+   the regenerated `catalog.json` and `contracts.json`. The `contracts.json` schema, the retry numbers, the
+   input-rule keys, the environment names and the lint scope are fixed in C7 and C8.
+5. What R3a asserts about the module (detector contract, `TRIGGERS` keys, `Call` fields) is the cross-plan
+   block X1-X10.
+
 ### Phase C: core implementation (green)
 
 | Unit | Files owned | Brief |
@@ -1020,6 +1067,20 @@ skeleton. Tests that pass today on purpose are labelled **pin** and are not coun
 | I4 | `Makefile`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `.workflow-preflight.json` | Target `contract-drift`; the release gate runs `make catalog contract-drift` before the tag; the `contract_drift.waivers` key; the `jobs` map entry. The `preconditions-selftest` job in `ci.yml`: the action run for real through its `outputs:` mapping, with no credential and no network: once in `mode: inputs`, once in `mode: one` on a `when`-false entry (R5). It is the only place `contracts_path` may appear. |
 | I5 | `catalog.json`, `actions/preconditions/contracts.json`, `DECISIONS.md` | Integrator, alone, after every wave: regenerate, run `make ci`, write the wave's DECISIONS entries from returned text, report counts. |
 | I6 (CC) | canonical `workflow_preflight.py` (`secret-reads` phase 2) | Per §8, mutation-checked; then V1. After group 1 is released. |
+
+**Build-readiness amendments to this table (binding, 2026-12-11; detail in "Build-readiness: decisions for
+builders").**
+1. I0: no new message text; a 200 that is not JSON takes the "missing" branch; its files gain `DECISIONS.md`
+   (C4).
+2. I1 is three parts. I1a, the GITHUB_TOKEN fix: `declared_permissions` keeps its name and holds the
+   effective grant, with the new sibling `permissions_source`; it owns the `AGENTS.md:104-110` text, the
+   regenerated `catalog.json` and the zizmor check with its three recorded results. I1b: every part that
+   needs no login step. I1c: the two login-placement rules, read from `command_calls.reach()`, after V1
+   (C5, C6).
+3. I2: files and details per C7 and C8.
+4. I4 also owns the `docs/release-process.md` gate lines and removes R5's `held` markers.
+5. In a PR released on its own, that PR's unit regenerates `catalog.json` as its last step; I5 does it from
+   the first multi-unit wave on. The PR order for the units that do not wait for the module is C2.
 
 **Sequencing rule:** no workflow gets a contract block before I3, V1 and I4 are green; the generator
 enforces it through the digest. Free to ship earlier: Phase A, I0, I1's GITHUB_TOKEN commit.
@@ -1131,8 +1192,8 @@ billing), the access-repo config entry, a role generated from `catalog.json`, th
     start, each addition an owner decision recorded in `DECISIONS.md`.
 14. **A measured type sits beside a guard that is still off** for as long as that workflow stays on
     `warn`. Visible in the catalog and in every release note; closed by that group's major (Q5).
-15. **Ask 4 is not confirmed by the secret-read plan's owner.** Then I3a stays blocked and the drift
-    test covers gcloud and the two secret rows only. Nothing else in this plan waits on it.
+15. **Ask 4 is not confirmed by the secret-read plan's owner.** CLOSED 2026-12-11: confirmed, ruling (A).
+    (Had it not been, I3a would stay blocked and the drift test would cover gcloud and the two secret rows only.)
 
 ## Checklist ("done" = ticked with evidence)
 
@@ -1142,7 +1203,7 @@ billing), the access-repo config entry, a role generated from `catalog.json`, th
 - [ ] Owner answered Q1-Q7; each answer in `docs/workflow-contract.md` as a full sentence.
 - [ ] Owner confirmed the SKILL.md rule change (D2).
 - [x] Secret-read plan accepted the interface (its rev 7); its two conditions accepted here (§6).
-- [x] Asks 1-3 taken by its rev 8. [x] Ask 4 written into its rev 9, extended in its rev 10. [ ] Its owner confirms ask 4.
+- [x] Asks 1-3 taken by its rev 8. [x] Ask 4 written into its rev 9, extended in its rev 10. [x] Its owner confirms ask 4 (2026-12-11, ruling (A)).
 - [x] Its two labelled choices (row `words`, `TRIGGERS` scope) confirmed here (§6).
 - [ ] D1, D3 done; doc-review clean.
 - [ ] R0 red and pins green; I0 green with RCA (may release alone).
@@ -1259,3 +1320,560 @@ was only partly right, and M1 below completes it.
 | L4 | LOW | FIXED. `unknown` and `pkg-runner` are named resolver outcomes, not trigger kinds; "`unknown` is in every reader's scope" now says `secret-reads` and the drift test, not `caches`. | §6 |
 | L5 | LOW | FIXED in the secret-read plan (rev 10): its status line says ask 4 awaits its owner's confirmation; the two "registers only `image-push` and `k8s`" sentences name the four kinds. Its rev 8 change note is history and was left as written. | Secret-read plan: status line; "Where the rules are built"; "Order" |
 | L6 | LOW | FIXED. The 2026-10-21 entry is cited (it is in `DECISIONS-ARCHIVE.md:406-410`, not `DECISIONS.md`; item 2 read) with the code line; "never a stop" now reads "the helper never stops", and the recovery rule says it binds the helper only. | §1 recovery rule; §3 table; Reuse |
+
+## Build-readiness: decisions for builders (2026-12-11, revision 6)
+
+Source: the zero-decision gate report `devops/.scratch/gate-contract.md` (units D1, D3, R0, R1, R2, R5, I0,
+I1, I2: the ones that do not wait for `command_calls.py`). Every item below is settled by an owner ruling, by
+this plan's own text, by an existing pattern in code, or by an engineering consideration, and says which.
+RW lines were re-read for revision 6 at RW HEAD unless a line says "gate report, not re-checked".
+**Corrected in revision 7 (critic H1):** revision 6 said the canonical checker's lines were re-read too. They
+were not: they matched the 2026-12-10 state, and the rw-pin-marker plan has changed that file since. The
+checker and its test file are now cited by name (block X, first paragraph). These items bind builders. Where
+one disagrees with older text above, this section wins and says so. A critic reviewed revision 6 of this
+section; its findings are dispositioned in "Build-readiness critic round disposition" at the end.
+
+<!-- X-BLOCK-START -->
+### Cross-plan interface, settled once (this block is identical, word for word, in both plans)
+
+It covers `scripts/command_calls.py` in the canonical workflow-preflight skill: built by the secret-read
+plan's steps 3-4, extended in place by the contract plan's unit I3a, imported by `workflow_preflight.py` and
+by RW's `scripts/check_contract_drift.py`. No owner ruling is changed. Each item is an engineering decision
+and names its source. The canonical checker and its test file are cited by `def`, class or constant name,
+never by line: more than one plan edits them, so their lines move. The names were re-read in the tree of
+claude-config commit `a0bc43f916e3`, which holds the rw-pin-marker plan's checker change. Line numbers are
+kept only for `vendor.sh` and the hook, which that change did not touch.
+
+- **X1. Imports go one way.** `command_calls.py` imports the standard library and PyYAML only, never
+  `workflow_preflight`. Reason: the checker runs as a script (`python3 scripts/workflow_preflight.py ...`),
+  so its module name is `__main__`; an `import workflow_preflight` from the module would load the file a
+  second time, with a second `Fatal` class and a second registry. The names both files need MOVE into
+  `command_calls.py` and are imported back, so nothing is copied ("neither plan forks a parser"): `class
+  Fatal`, the PyYAML guard (the `try: import yaml` block at the top of the file), `def
+  parse_workflow_text` (it raises `Fatal`), `SLUG_RE` with `def repo_slug`, and `GCLOUD_DEPLOY_RE` (the
+  pattern unchanged). `workflow_preflight.py` keeps each as a module attribute (`from command_calls
+  import ...`), so every existing test that reaches them through the checker passes unchanged. One trap
+  for test writers: after the move `own_slug()` (X7) calls `command_calls.repo_slug`, so a test that
+  needs a fixed slug there patches `command_calls.repo_slug`. Setting the checker's own attribute, as the
+  present test `test_inherit_with_unknown_caller_org_is_cannot_verify` does (`self.m.repo_slug = ...`),
+  changes only what the checker's own functions see.
+- **X2. The import is at the top of the file, and loud.** `workflow_preflight.py` first puts its own folder
+  on the path, once (`p = str(Path(__file__).resolve().parent)`, then `if p not in sys.path:
+  sys.path.insert(0, p)`; the test file loads the checker again for every test, so an unguarded insert
+  would add one entry per test), then imports `command_calls`. The path lines are needed because the test
+  file loads the checker with `importlib.util.spec_from_file_location` (`def load` in
+  `test_workflow_preflight.py`), which adds no folder. With the file absent, every subcommand prints
+  `error: command_calls.py is missing beside workflow_preflight.py; re-run vendor.sh, or copy
+  command_calls.py beside it` to stderr and exits 2. Only that case gets that message: the guard catches
+  `ModuleNotFoundError` whose `name` is `command_calls`, and nothing else. Any other import failure (a
+  name `command_calls` no longer has, a missing module under it) is raised as it is, with its traceback,
+  because "the file is missing" would then be false. Not lazy: after
+  X1 every subcommand uses the moved names. Checked: the dispatch guard hook runs the canonical copy
+  (`~/.claude/hooks/guard-workflow-preflight.py:34`), which has both files; `vendor.sh` copies its whole
+  list (`vendor.sh:14`, `:54-63`). One test pins the message and the exit code (a temp folder holding the
+  checker alone, run as a subprocess). Every other importer (`test_command_calls.py`,
+  `check_contract_drift.py`) uses the same lines, the guarded path insert and a plain `import
+  command_calls`, so one process holds ONE module object and ONE registry. The checker's CLI tests run
+  `main()` in-process (`def run_cli` in `test_workflow_preflight.py`), so a change a test makes to the
+  module's tables is seen by `secret-reads`.
+- **X3. `Call`** is a `typing.NamedTuple` with exactly these fields in this order: `workflow, job, step,
+  file, line, kind, words, identity, classified, why, target`.
+  - `workflow`: the workflow file's base name (`deploy-cloud-run.yml`), as findings and waivers print it.
+    `job`: the job key.
+  - `step`: the 0-based index of the step in the JOB's own `steps:` list. A call inside a followed action,
+    script or Makefile carries the index of the job step that reached it.
+  - `file`: the repo-relative POSIX path of the file that holds the text (the workflow, or the followed
+    script, action or Makefile). `line`: 1-based, in that file (X4).
+  - `kind`: the kind `TRIGGERS` gives the matched trigger, or the resolver outcome `unknown` (and
+    `pkg-runner` after I3a).
+  - `words`: a tuple of strings. For a command it starts with the command word and holds the literal words
+    from there on, global flags removed, up to but not including the first word that starts with `-` or is
+    not a plain literal (it holds `$`, a backtick or a glob character): `gcloud --project "$P" run deploy
+    "$SVC" --image x` gives `("gcloud", "run", "deploy")`. Readers match by PREFIX. This is the form the
+    contract plan's examples already have (`("helm", "upgrade")`, `("wrangler", "deploy")`). A `rest` or
+    `action` Call that matches a row carries the row's `words`; a `client-library` Call carries
+    `("secretmanager", "versions", "access")`; an unclassified Call carries what could be read, possibly
+    `()`.
+  - `classified`, for kind `gcloud`: `False` when the literal words stop at a non-literal word while they
+    are still a proper prefix of a read or deploy path (`secrets versions access`; `run deploy`, `run
+    services update`, `deploy`, `app deploy`, `functions deploy`), the empty prefix included, because the
+    next word could complete it; `True` otherwise. So `gcloud run deploy "$SVC"` is classified and `gcloud
+    run "$VERB"` is not. (INFERRED design: it is the secret-read plan's rule 3, "a call's words are not
+    literal", made exact.)
+  - `identity`: the normalised identity in force (secret-read rule 6), or `None` when it is unknown.
+    `why`: one sentence when `classified` is `False` or when the Call comes from the text match of X10;
+    else `""`. `target`: as both plans already define it.
+- **X4. `Call.line`.** Shell text is cleaned as a list of (line number, text) pairs, never as one re-joined
+  string, so each cleaned line keeps the number of its first physical line: a `\`-continued command reports
+  the line where it starts, and removed text (comments, `echo` arguments, a heredoc body handed to the
+  Python rule) does not shift later lines. For a workflow step the base line comes from PyYAML node marks:
+  the module parses the file once more with `yaml.compose()` and reads `start_mark.line` of each step's
+  `run` and `uses` value nodes (the checker has no line tracking today, only `yaml.safe_load` in `def
+  parse_workflow_text`). A literal block (`run: |`) starts on the line after the indicator; a
+  one-line `run:` is its own line; in a folded block (`run: >`), where YAML joins lines, every Call reports
+  the line of the `run:` key (a stated limit, written into SKILL.md "Not detected"). A plain or quoted
+  `run:` value that runs over several lines is folded by YAML in the same way and has the same limit. A
+  `uses:` Call reports
+  the line of its `uses:` key. A call in inline Python reports the heredoc's first body line plus the `ast`
+  node's `lineno` minus 1; a call in a followed file reports its line in that file. Check values, VERIFIED
+  at RW HEAD: `cleanup-secret-versions.yml:298` and `:338` are the first physical lines of the two `gcloud
+  "${cmd[@]}"` commands, both `\`-continued, and `:338` comes after a Python heredoc body.
+- **X5. `TRIGGERS` is one flat dict. A key is a 2-tuple `(type, pattern)`; the value is the kind, a
+  string.** Four types:
+  - `("word", "gcloud")`: a command word, compared exactly, in command position (a word the resolver reaches
+    included);
+  - `("host", "secretmanager.googleapis.com")`: an `fnmatchcase` glob against the URL's host, lower-cased,
+    port removed;
+  - `("uses", "google-github-actions/get-secretmanager-secrets")`: the `owner/repo[/path]` of a `uses:`
+    step, lower-cased, ref removed, compared exactly;
+  - `("text", r"access_?secret_?version")`: a regular expression searched case-insensitively in shell text
+    and in Python text (the client-library read).
+  The secret-read build's `TRIGGERS` holds five entries: these four and `("uses",
+  "google-github-actions/deploy-cloudrun")`, kind `action`, for Google's deploy action (the secret-read
+  plan's owner ruling BR-Q1 (a), 2026-12-11). So that build has one host and two actions. `ACTION_ROWS`
+  holds two rows: `google-github-actions/get-secretmanager-secrets` with words `("secretmanager",
+  "versions", "access")`, and `google-github-actions/deploy-cloudrun` with words `("run", "deploy")`.
+  `SECRET_READ_SCOPE` names both actions as literals. No test may assert the NUMBER of entries or rows:
+  the contract plan's unit I3a adds more of both. "One trigger, one kind" is a property of the table, and the dict gives it:
+  one key has one value. Repo content never makes `calls()` raise `RegistryError`; that error belongs to
+  `register()` alone (X6). What happens at a call site is fixed by three rules.
+  - (1) **A call site is one command in command position.** A command inside `$( ... )` or backticks is
+    its own call site (secret-read rule 1: that part really runs). Each `uses:` step and each text match
+    of X10 is one too.
+  - (2) **The command word wins.** In a command whose command word is a `word` trigger (a word the
+    resolver reaches included), a URL or a `text` match among that command's own words is that command's
+    argument. It is not a hit, and the command's one Call covers it. So `gcloud scheduler jobs create http
+    j --uri=https://<a listed host>/...` is ONE `gcloud` Call. In `curl -H "Authorization: Bearer
+    $(gcloud auth print-access-token)" https://<a listed host>/...` the inner `gcloud` command and the
+    outer command's `host` hit are two call sites, so two Calls. An HTTP client such as `curl` is for that
+    reason never made a `word` trigger: its URL is the hit. In a command with no `word` hit, each URL
+    token whose host matches is one `host` hit, and a `text` match inside a URL token that already made a
+    Call adds nothing (X10's rule for consumed text).
+  - (3) **One token, one Call.** A host that matches several `host` keys of one kind is one hit of that
+    kind. If the matching keys name two kinds, a key with no wildcard wins; if that does not settle it,
+    the hit is ONE Call of kind `unknown`, `classified: False`, whose `why` names the keys. That is a
+    defect of the table: it is reported, and it is never a crash.
+  Tests add entries with
+  `unittest.mock.patch.dict(command_calls.TRIGGERS, {("word", "helm"): "k8s", ("host",
+  "monitoring.googleapis.com"): "rest"})`.
+- **X6. `register(kind, detector)` and `DETECTORS`.** `DETECTORS` is a module-level dict from kind to
+  detector. `register()` is its only writer outside tests and raises `command_calls.RegistryError` (a
+  subclass of `ValueError`) when the kind is already there. There is no `unregister()`. Tests make every
+  change inside `unittest.mock.patch.dict(command_calls.DETECTORS)` (and `patch.dict` on `TRIGGERS`,
+  `patch.object` on `REST_ROWS` and `ACTION_ROWS`), which puts the old state back on exit, so nothing leaks
+  from one test to the next; "the `k8s` detector unregistered" is `del command_calls.DETECTORS["k8s"]`
+  inside such a block. (`unittest.mock` is already imported at the top of the test file,
+  `test_workflow_preflight.py`.)
+  A detector is called once per trigger hit: `detector(site)` returns `(words, classified, why)` or `None`.
+  `site` is a `Site` NamedTuple built by the module: `trigger` (the matched `TRIGGERS` key); `words` (the
+  resolved word list of the command that holds the hit, starting with its command word; `()` when there is
+  none, as for a `uses:` step); `url` (the URL token of a `host` hit, else `None`); `uses` (the
+  `owner/repo[/path]` of a `uses` hit, else `None`); `with_` (that step's `with:` mapping, else `{}`);
+  `text` (the cleaned text of the call site). The detector returns only what it alone knows; the module
+  fills every other `Call` field. A `None`, or a hit whose kind has no detector, is ONE `classified: False`
+  Call of that kind whose `why` says so: never silence. The resolver calls the detector once per resolved
+  word list, so the union over branch assignments gives one Call per distinct list, all at the line of the
+  call.
+- **X7. Config into `calls()` and `reach()`.** The positional signatures stay `calls(root, workflow_path)`
+  and `reach(root, workflow_path)`. Each takes ONE keyword-only argument, `config=None`: the path of the
+  repo's `.workflow-preflight.json`, `None` meaning `<root>/.workflow-preflight.json`. The module reads one
+  key from it, `self_callee.repo`, in one function, `own_slug(root, config=None)`: that value when the file
+  exists and has it, else `repo_slug(root)`, else `None` (an own-slug `uses:` then counts as not followed).
+  It validates nothing; `load_config` in the checker stays the validator. So a two-argument caller (the
+  drift test) and `secret-reads` (which passes its `--config` value) get the same answer on the same tree.
+- **X8. `reach()`** returns a `Reach` NamedTuple: `followed` (a list of `(kind, path)`, kind `action` or
+  `script`, path repo-relative), `not_followed` (a list of `(workflow, job, step, ref, why)`), `logins` (a
+  list of `Login`), `impersonated` (a list of `(workflow, job, step, identity)`). `Login` is a NamedTuple
+  `workflow, job, step, file, line, identity`, with `step` as in X3 and `identity` normalised by secret-read
+  rule 6, or `None` when the login names none (direct WIF, `credentials_json`). A login is a
+  `google-github-actions/auth` step, in the job or in a followed action. **`reach()` is the only reader of
+  login steps in either plan.** The contract plan's placement rules ("a `mode: requires` step after its
+  login step", "a `mode: inputs` step before the login") take each login's `job`, `step` and `identity`
+  from it and match a contract `identity: X` to the login identity `inputs.X`; the generator never matches
+  an auth action itself (contract plan, "Reuse / supersede / drop": no reader of step text outside the
+  shared module). Those placement rules are therefore built after V1 (contract-plan unit I1c).
+- **X9. Two module functions say what a Call is, for every reader.** `is_deploy(call)`: kind `gcloud` and
+  `GCLOUD_DEPLOY_RE` matches `" ".join(call.words)`, or kind `action` with `words == ("run", "deploy")`,
+  which is the row of Google's `deploy-cloudrun` action (the secret-read plan's owner ruling BR-Q1 (a),
+  2026-12-11). `is_secret_read(call)`: kind `gcloud` with `words[:4]
+  == ("gcloud", "secrets", "versions", "access")`, or kind `rest`, `action` or `client-library` with `words
+  == ("secretmanager", "versions", "access")`. `secret-reads`, and `caches` after I3c, call these and never
+  match text themselves. The `action` clause of `is_deploy` is for `secret-reads` only: `caches` reads
+  kinds `image-push` and `gcloud` and never an `action` Call, so the owner's 2026-12-10 publish/deploy
+  definition is unchanged for it.
+- **X10. The secret-read plan's rule 4 text search, with no double count.** A deploy reaches readers only
+  as a Call. The module first builds Calls from command position and the resolver, and records for each the
+  spans of cleaned text it consumed: the command itself and every assignment the resolver used. It then
+  runs `GCLOUD_DEPLOY_RE` over the same cleaned shell text. A match inside a consumed span adds nothing. Any
+  other match (an assignment no call runs, a deploy behind a prefix word such as `xargs` or `timeout`, a
+  literal `bash -c '...'` string) is ONE `gcloud` Call, `classified: True`, `words` = the matched words,
+  `why` = `text match (rule 4)`, at the line of the match. So `set -- gcloud run deploy s; "$@"` is one
+  Call, at the `"$@"` line; the drift test counts each deploy once; and nothing rule 4 matches as text
+  today stops counting.
+<!-- X-BLOCK-END -->
+
+### This plan's units
+
+- **C1. Red tests and `make ci` (the gate's cross-cutting blocker).** Facts, VERIFIED: `make ci` runs the
+  three files these units edit (`Makefile:122-124` `catalog`, `:179-182` `step-bodies`, `:239-241`
+  `ci-gate-tests`); `.githooks/pre-push:41` runs `make ci` and aborts the push when it fails, so a red test
+  in one of those files cannot even be pushed. RW has NO expected-failure convention today: 0 hits for
+  `expectedFailure`, `xfail`, `skipTest` or `unittest.skip` in `tests/*.py`, `scripts/test_*.py`, `Makefile`
+  and `.githooks/` (the same search finds other words there, so it did look). Each harness has its own
+  `check()` and summary (`tests/run_step_tests.py:2540`; `tests/run_gen_catalog_tests.py:30-37`, `:243-250`;
+  `tests/run_ci_make_tests.py:180-192`). The fleet's convention for a test that cannot pass yet is "skipped
+  with a named reason, reported, never silently missing" (canonical `test_workflow_preflight.py`, the
+  docstring of `class VendorTests`),
+  and the fleet rule for a known red is to make it "skip with a named reason, so it cannot hide a new
+  failure" (`~/.claude/CLAUDE.md`, Bug Fixes). Two rules follow.
+  1. **Default: a red test merges in the same PR as the change that turns it green.** Red is confirmed
+     first, locally, by running that one test file; the unit's return records `N new, N failing, each on its
+     own assertion`. The PR is pushed only when green. No marker.
+  2. **A red test whose green unit is in a LATER PR is HELD by a strict marker: run every time, counted,
+     listed by name.** One new helper, `tests/held.py` (owned by R0, lands in PR-1), used by all three
+     harnesses. `check(name, cond, detail="", held=None)` in the two `check()` harnesses, and a decorator
+     `@held("<unit>")` in `run_ci_make_tests.py`; the value is the unit that turns the test green (`group-0`,
+     `I4`). A held test that FAILS on its assertion prints `  held <name> (red until <unit>)` and is counted
+     as held, not failed. A held test that PASSES is a FAILURE (`passes but is held until <unit>: remove the
+     marker`), so the unit that turns it green must remove the marker in the same PR. A crash or any error
+     other than the assertion is a failure, never "held" (Phase B rule). Each file's summary gains `, H held
+     red` and one `HELD: <name> (until <unit>)` line per test; with H = 0 the summary line is byte for byte
+     what it is today. R0 adds two self-checks of the helper (a held red is counted as held; a held green is
+     a failure). I5 reports the held total after every wave.
+     **Expiry is mechanical** (critic L5). `tests/held.py` holds `OPEN_UNITS = ("group-0", "I4")`, and a
+     marker that names a unit not in that tuple is a FAILURE. The unit that turns its tests green takes
+     its name out of the tuple in the same PR as the markers, so once the tuple is empty no held marker
+     can exist. R0 adds a third self-check for it. Accepted limit: a held test is known to be red for the
+     right reason only when it is written (the unit's return records it); if a later change makes it red
+     for another reason, that shows only when the marker comes off.
+  Held in this plan, and nothing else: R0's "Red, for group 0" part (until `group-0`), and all of R5 (until
+  `I4`). R1's checker cases are not held: they use a test double (C6). Two checklist lines are added by this
+  item: "held red tests listed in every wave report" and "0 `held` markers left after I4 and group 0".
+  Why not a long-lived branch: R0's file has 4,763 lines and every Phase D unit returns hunks for it. Why
+  not a test file outside `make ci`: nothing would run or count it; no test today checks that every
+  `tests/run_*.py` is wired (the 10 tests of `run_ci_make_tests.py`).
+- **C2. PR order for the units that do not wait for the module.** PR-1: R0 + I0. PR-2: R1a + I1a. PR-3: D1,
+  then D3. These three are independent and may land in any order. PR-4: R1b + I1b, after PR-2 (same files)
+  and PR-3 (docs before tests). PR-5: R2 + I2, with R5 written held, after PR-4. After V1: R1c + I1c. Every
+  PR's last step regenerates `catalog.json` (and `actions/preconditions/contracts.json` once the generator
+  writes it) with `python3 scripts/gen_catalog.py`, then runs `make ci`. In this window a PR is one chain of
+  units and so has one writer of those files; I1's "Does NOT write `catalog.json`" applies from the first
+  multi-unit wave on, where I5 is the writer. A PR released alone writes its own `DECISIONS.md` entry
+  (preamble). Builders end at a green local `make ci` in the worktree and never commit, push or open a PR.
+  Before PR-1's first unit the dispatcher copies this plan again into the RW worktree as
+  `plans/2026-12-11-workflow-contract.md`: the copy there is revision 5 and holds none of this section
+  (critic L10). That file is public, so the `names` check is run on it before it is committed.
+- **C3. D1.** Files: `docs/workflow-contract.md` (new), `README.md` and `docs/PLATFORM.md` (a link and one
+  sentence each), `DECISIONS.md`, and `scripts/check_docs_coverage.py`: one line, adding `workflow-contract`
+  to the set of standalone pages at `:56-60`. Without it `make docs-coverage` fails with "docs/
+  workflow-contract.md has no workflow or action" (`:62-64`).
+  - `docs/preconditions.md` and the action's README row leave D1 for PR-5: the same check fails an action
+    with no page or README link (`:45-50`) and a page with no action (`:62-64`), so page and `action.yml`
+    must land together.
+  - The `AGENTS.md:104-110` correction leaves D1 for PR-2: those lines describe a catalog field, and change
+    with it (C5).
+  - The `docs/release-process.md` gate lines leave D1 for I4, the unit that makes them true.
+  - `DECISIONS.md`: the rulings entry exists (`DECISIONS.md:186`, "2026-12-11 — Workflow contract: each
+    workflow is a function"). D1 writes ONE new dated entry for the documentation change; it links to that
+    entry, restates no ruling and does not edit it.
+  - True on public `main`: `docs/workflow-contract.md` opens with a status table, one row per part (the
+    contract block and the catalog's `contract` key; the catalog's `permissions_source` key; the helper
+    action; the override inputs; the drift gate; the release gate; the PR-time rule), each `planned` or
+    `released in vX.Y.Z`. The unit that ships a part flips its row in its own PR. The `permissions_source`
+    row exists because PR-3 may land before PR-2: the page then shows that key as `planned`, never as
+    present (critic L7). Content: §1-§10, rulings Q1-Q7, and C5-C8 below (the `permissions_source` key,
+    the `contracts.json` schema, the entry's `type:` key, how `when` is compared, the retry numbers).
+  - Review moves with the text (critic L6). `docs/preconditions.md` (PR-5) and the
+    `docs/release-process.md` lines (I4) left D1 and so left D3. Each gets D3's two steps in its own PR,
+    a critic pass and then `doc-review`, before that PR is pushed.
+- **C4. R0 and I0 (PR-1).** R0 has two parts: the I0 red tests with every pin (merged green with I0), and
+  "Red, for group 0", held until `group-0` (C1). Stub: `run_perm_step(body, *, started="true",
+  granted=True)` (`tests/run_step_tests.py:521`) gains three keyword-only arguments, `http=200`, `body=None`
+  (a raw response body; when given it replaces what `granted` builds) and `transport_fail=False`; the
+  defaults leave every present caller unchanged. R0 also pins the non-JSON 200, red today: with status 200
+  and a body that is not JSON, both steps take their "missing" branch (cleanup: `can_update=false`, then
+  per state; retire: stops with its present error text) and do not die on a `jq` error. Source: §3,
+  "bad-answer = ... a 200 that is not the expected JSON" and "`missing` or `bad-answer`:
+  `can_update=false`". I0: capture in `testperms`' form (`actions/env-up/lib.sh:52-62`: `-w
+  '\n%{http_code}'`, split, `.permissions // []`); any non-200, and any body `jq` cannot read, goes to the
+  "missing" branch; a curl failure still fails the step. No new text: messages A and B and retire's error
+  stay byte for byte on 403, 5xx and non-JSON, and no line naming the HTTP status is added (the "resource
+  does not exist" wording belongs to the helper, I2). I0's files gain `DECISIONS.md` (its RCA entry, when
+  released alone). Release type: asked at release, as the row says.
+- **C5. R1 and I1 are three parts each.**
+  - **R1a + I1a (PR-2), the GITHUB_TOKEN fix.** The key `jobs.<job>.declared_permissions`
+    (`scripts/gen_catalog.py:203`) keeps its name and now holds the EFFECTIVE grant: the job's own block,
+    else the workflow-level block, else the string `inherits-caller`. A new sibling key
+    `jobs.<job>.permissions_source` holds `job`, `workflow` or `caller`. The key SET only grows (one new
+    key), but the VALUE of `declared_permissions` changes for every job with no block of its own: it
+    becomes the workflow-level grant, and every reusable workflow in RW has a top-level `permissions:`
+    (critic's count, 48 of 48; not re-counted here). That change is the bug fix. Readers of the key found
+    in RW, `~/.claude/skills` and `~/.claude/bin`: `AGENTS.md:104` and `:110` only. Readers in consumer
+    repos are UNVERIFIED (no project repo is opened from here), so PR-2's `DECISIONS.md` entry and its
+    release note say in words that the value changed (critic L8). R1's case reads "workflow-level `permissions:` reported with `permissions_source:
+    workflow`". Files: `scripts/gen_catalog.py`, `tests/run_gen_catalog_tests.py`, `AGENTS.md` (`:104-110`
+    say that the grant shown is the effective one and that `permissions_source` tells where it comes from;
+    written before the test), `catalog.json` (regenerated), `DECISIONS.md` (RCA).
+    "Confirm the zizmor audit" is done here and means three recorded results: (1) `zizmor.yml` has no entry
+    that ignores or disables `excessive-permissions` (its rule keys today: `unpinned-uses`,
+    `template-injection`, `self-repository`, `github-app`, `unpinned-images`, `unsound-ternary`,
+    `github-env`, `cache-poisoning`); (2) a positive control in RW's own shape: the `make zizmor` command
+    line (`Makefile:258-262`) run on two one-job fixture workflows kept under `.scratch/`, both `on:
+    workflow_call` as RW's reusable workflows are, one with `permissions: write-all` at the top level and
+    one with it on the job; the result records, for each fixture, whether `excessive-permissions` was
+    reported; (3) `make zizmor` on the tree is green. If either fixture of (2) reports nothing, the audit
+    is not active for that shape, and the item returns BLOCKED, never "confirmed". A fixture on `on: push`
+    would prove the audit for a shape RW does not have (critic M5).
+  - **R1b + I1b (PR-4): everything that needs no login step.** Parser, the `contract` key, guard and
+    recovery rules, nested trace, digest, `contracts.json`, and the placement rules that need no login
+    (`mode: one` for `when_state` and `report` entries, the verdict step, `workflow:` equals the file, the
+    zero-entry rule, `contracts_path`). R1b's files gain a SKELETON `scripts/contract_block.py` (empty
+    `PROBE_TYPES`, `RECOVERY_WORKFLOWS` and `GUARD_GRANDFATHERED`, functions that return nothing), so every
+    test fails on its assertion and none on an import (Phase B rule).
+  - **R1c + I1c (after V1): the two placement rules that need a login step**, "a `mode: requires` step
+    after its login step" and "a `mode: inputs` step before the login", with their R1 cases. Logins come
+    from `command_calls.reach()` (X8); the generator holds no matcher for the auth action.
+- **C6. Seams between R1b and I1b** (two units must agree, so they are fixed here).
+  - Tables: `scripts/contract_block.py` holds `PROBE_TYPES`, `RECOVERY_WORKFLOWS` and `GUARD_GRANDFATHERED
+    = ("cleanup-gar-images", "retire-gar-packages")` as module-level data. Every rule is a pure function
+    that takes the tables as keyword arguments whose defaults are those constants; R1 calls the functions
+    with its own tables. This is the harness's present pattern (`tests/run_gen_catalog_tests.py:5-6`,
+    `:19-22`: pure functions fed synthetic input, the real generator run only on a copy of the tree). No
+    CLI flag and no file under `--root` may replace a table: that would be a production bypass, like
+    `contracts_path`.
+  - A `PROBE_TYPES` row holds `type`, `resource`, `probe_url` (a template over `{resource}`), `status`
+    (`trial`, `measured`, `no-probe`) and `evidence`. The row's `resource` is the path the permission is
+    ASKED ON for that type, with every variable segment written `*`. That is the resource itself, or the
+    parent that holds its access policy: the service for a Cloud Run revision, the project for an alert
+    policy. So two rows may share one path (`project` and `alert-policy` are both `projects/*`), and a
+    type cannot be worked out from a path. (Revision 6 did work it out from the path. Critic M2: an
+    alert-policy guard then typed as the project row and could never meet the guard rule, so its workflow
+    stayed on `pending-measurement` for good.)
+    **Every `requires` entry with `check: runtime` therefore names its row, `type: <a PROBE_TYPES type>`,
+    as an effect does.** A `declared` entry may carry one. The path is a CHECK against the named row, not
+    the source of the type. Split both paths on `/`; the segment counts must be equal; a literal row
+    segment (`projects`, `secrets`) needs the identical literal in the entry; a row `*` accepts any
+    non-empty entry segment, be it a literal (`BUNDLE`), a whole `{x}` or a part (`{x}-key`). A mismatch,
+    or a `type` that is no row, fails the build and names the entry. Example: `type: secret` with
+    `resource: projects/{gcp_project}/secrets/BUNDLE` passes against the row `projects/*/secrets/*`;
+    with `resource: projects/{gcp_project}` it fails.
+    The guard rule's (a) in §1 now reads: a `guards_destructive: true` entry with `identity: I` and
+    `type: T`, T `measured`. `contracts.json` carries the entry's `type` (null when a `declared` entry
+    has none). In the §1 example `bundle-read` gains `type: secret`, and `unlock-repo` and `enforce-lock`
+    gain `type: gar-repository`.
+    This settles matching only. Whether asking on a parent is good evidence for a type stays with that
+    row's `status` and `evidence` (§5), and §1's sentence "A project probe serves only project-wide
+    needs" still decides `runtime` or `declared`. (Engineering; an INFERRED design, as revision 6's rule
+    was.)
+  - Sibling import: `gen_catalog.py` puts its own folder on `sys.path` before `import contract_block`,
+    because the tests load it by file path (`tests/run_gen_catalog_tests.py:19-22`); the same idiom is in
+    `tests/run_env_up_tests.py:25`.
+  - The checker seam: `gen_catalog.py` tries `import check_contract_drift`; absent means `None`, and only
+    absent: the guard catches `ModuleNotFoundError` whose `name` is `check_contract_drift`. Any other
+    import failure (a missing `command_calls` under it, a name that was renamed) is raised and fails the
+    generator, so a broken checker is never read as "no checker" (critic L1). The rule
+    is a pure function `contract_checks(contracts, checker)`, and R1 passes test doubles. The checker's
+    interface, which R3 and I3 then build to: `DRIFT_RULES` (an integer, raised whenever a drift rule or the
+    meaning of a permission row changes), `verify(contracts) -> str` (the sha256 digest; it raises on any
+    finding; a skeleton returns `None`), and `waived_sites() -> dict` (workflow stem to its list of waived
+    site strings). Outcomes: with no workflow adopted, `contract_checks` is `{"drift_rules": <DRIFT_RULES
+    or null>, "passed_digest": null}`, checker or not, and that is not an error. With any non-null contract
+    and no checker, a `None` digest or a raised finding, the generator exits 1, names the workflow and
+    writes nothing.
+  - Keys with no default: `on_missing` and `check` on every `requires` entry, `type` on every `requires`
+    entry with `check: runtime`, and `halfway` on every destructive effect. A missing one fails the build (§2, "no reader may default it"; the fail-loud list
+    of §1).
+- **C7. `actions/preconditions/contracts.json`** (written by I1b, read by I2, hand-written in R2's
+  fixtures). It is written as `catalog.json` is: `json.dumps(..., indent=2, sort_keys=True)` and a final
+  newline (`scripts/gen_catalog.py:271`). Shape:
+  ```json
+  {"schema": 1,
+   "probe_types": {"<type>": {"probe_url": "<template over {resource}>", "status": "trial|measured|no-probe"}},
+   "workflows": {"<file stem>": {
+     "recovery_path": false,
+     "inputs": {"<input>": {"non_empty": true, "one_of": ["a", "b"], "pattern": "<ERE>"}},
+     "requires": [{"id": "<id>", "kind": "gcp-iam", "identity": "<input>", "permission": "<name>",
+                   "resource": "<template over {input}>", "type": "<probe type or null>",
+                   "when": {"<input>": "<literal or list>"}, "when_state": false,
+                   "check": "runtime|declared", "on_missing": "fail|degrade|report",
+                   "guards_destructive": false}]}},
+   "actions": {"<action name>": {"recovery_path": false, "inputs": {}, "requires": []}}}
+  ```
+  An input rule holds only the keys it uses. `when_state` is a boolean here; its words stay in
+  `catalog.json`, as do `verdict_step`, `effects`, `evidence` and every note. A `schema` value the helper
+  does not know is the helper's error.
+  **How `when` is compared** (critic M3; R2's fixtures and I2's `check.sh` follow the same four rules).
+  1. Type-strict JSON equality between the literal and the caller's value in `PC_INPUTS` (jq's `==`): the
+     boolean `false` never equals the string `"false"`.
+  2. A list means any one of its elements. Every key of the map must match (§1).
+  3. An entry with no `when` has no `when` key in `contracts.json` (never `{}`, never null) and is always
+     selected.
+  4. Nothing is skipped by accident. If an input named in `when` is absent from `PC_INPUTS`, or its JSON
+     type differs from the literal's, that is the helper's error (a non-zero exit that names the input
+     and both types), never `skipped`.
+  The generator fails the build when a `when` literal's JSON type is not the input's declared `type:`
+  (`boolean`, `number`, `string`; `choice` is a string). A composite action's inputs have no type and
+  arrive as strings, so every `when` literal in an action's contract is a string. Example: `when:
+  {dry_run: false}` with the caller's `"dry_run": false` selects the entry; with `"dry_run": "false"` the
+  step fails loudly, where a string comparison would have skipped the guard and let the destructive run
+  go on. INFERRED, not measured: that `toJSON(inputs)` gives a JSON boolean for a `type: boolean` input of
+  a called workflow. Rule 4 turns a wrong guess into a failed step on the first run, never a silent skip.
+- **C8. R2 and I2 (PR-5).**
+  - Files gain: `docs/preconditions.md` and the `README.md` row (written first, with a "Messages" table);
+    `catalog.json` and `contracts.json` (regenerated); and ONE `Makefile` line, `$(PY)
+    tests/run_preconditions_tests.py`, under the existing target `step-bodies` (`Makefile:179-182`, which
+    already runs three files of this kind). No new target, so `ci.yml`, the parity map and
+    `run_ci_make_tests.py` need no change, and the tests run in CI from the day they are green. I4 leaves
+    the line where it is.
+  - Input-rule keys: `non_empty: true`; `one_of: [...]`; `pattern: "<ERE>"`, matched against the whole value
+    with bash `[[ $v =~ ^(...)$ ]]`. Three keys and no more. **Revision 6's fourth key, `enforced_by`, is
+    withdrawn** (critic M1). It let a step NAME switch the helper to notice-only for a rule, under
+    `strict` too, with nothing proving that the step enforces anything; and "the helper never stops" was
+    a change to §3's last table row that no ruling asked for. No marker is needed, because the helper
+    treats every input rule one way:
+    - `non_empty` on an identity or credential input: a stop under `warn` and under `strict` (§3's row,
+      unchanged);
+    - every other rule: violated = a warning under `warn`, and the run continues; a stop under `strict`.
+    §3's last row ("input rule the workflow already enforced before adoption | violated | stop, unchanged
+    message (pin) | stop") then holds with nothing added. Under `warn`, after the helper's warning, the
+    workflow's own step still runs, untouched, and stops the run with the message it has today. Under
+    `strict` the helper stops first, before the login. So no rule is advisory under `strict`, and nothing
+    a contract author writes can turn a stop into a notice.
+    Worked example: cleanup-gar-images called with `immutable_tags_policy: bogus`. Under `warn` the
+    `mode: inputs` step prints its warning and records `violated`; the job goes on to step `policy`
+    (`cleanup-gar-images.yml:710-719`, VERIFIED: no `if:`, and it comes before the unlock and delete
+    steps at `:831` and `:840`), which exits 1 with "immutable_tags_policy must be enforce, preserve or
+    unlock (got 'bogus')", as it does today. Under `strict` the `mode: inputs` step stops with its own
+    text from the "Messages" table.
+    What holds the "unchanged message (pin)" half is a step-body test, not the helper. A unit that
+    writes an input rule for a check the workflow already makes names, in its return, the test that runs
+    that step's real body with a violating value and asserts the exit code and the text. For group 0
+    that is a `run_policy_step` case in `tests/run_step_tests.py` (the function exists, VERIFIED; whether
+    a bad-value case exists was not checked here, so R0 adds one if it is absent). R2 asserts the
+    helper's side: under `warn` a violated rule exits 0 with one warning and `violated` in `results`;
+    under `strict` it exits non-zero. The §1 example stays as approved: `immutable_tags_policy: {one_of:
+    [...]}` and no further key.
+    Reading taken of §3's row, stated so it can be challenged: the row gives the RUN's outcome, and under
+    `warn` the stop is the workflow's own, which keeps its message unchanged with no second copy of the
+    text to keep in step. The critic read the row as the HELPER stopping under `warn` too. That would be
+    an earlier stop (before the login) that needs the message copied into the contract; it is a new
+    behaviour, and so a new ask to the owner, not a fix.
+  - Strict re-ask: 3 re-asks, 20 seconds apart, under `strict`, for a `missing` answer only: at most 4 probe
+    calls and 60 seconds before a stop. Two constants at the top of `check.sh`, no input. Tests put a stub
+    `sleep` first on `PATH` that records its arguments (the step tests' pattern, stubbed commands and a fake
+    clock, `Makefile:178`) and assert 4 probe calls and three `sleep 20`. The numbers are an engineering
+    default (INFERRED: U3, how long a new grant takes to show up, is not measured); measuring U3 may change
+    them in a patch.
+  - Messages. Fixed by this plan: the trial line, the two summary lines, the phrases "nothing was changed"
+    and "the resource does not exist". Every other warning and stop text is written into the "Messages"
+    table of `docs/preconditions.md` first; R2 asserts those texts verbatim and I2 prints them. A warning
+    starts `::warning::`, a stop `::error::`, a notice `::notice::`.
+  - The composite maps each `with:` value to an environment name for `check.sh`: `PC_WORKFLOW`,
+    `PC_INPUTS`, `PC_MODE`, `PC_IDENTITY`, `PC_ID`, `PC_CHECK`, `PC_REASON`, `PC_CONTRACTS_PATH`. R2 runs
+    `check.sh` with exactly these.
+  - The shared probe: `actions/preconditions/lib.sh` holds `probe_permissions <token> <url>
+    <permission...>`. It prints the permissions NOT granted, sets `TP_HTTP` (the status; empty when curl
+    failed) and `TP_ERR`, and returns 0 on a 200 it could read, 1 on any other status or an unreadable 200
+    (`bad-answer`), 2 when curl failed (`no-transport`). `testperms` in `actions/env-up/lib.sh` becomes a
+    call of it with the project URL (`:52-62`), its output and its `TP_ERR` texts unchanged
+    (`run_env_up_tests.py` pins them).
+  - The fixture lint of §10 covers all three new fixture folders, `tests/fixtures/contract/`,
+    `tests/fixtures/preconditions/` and `tests/fixtures/drift/`. It prints how many files it read and fails
+    on zero.
+- **C9. R5** is written in PR-5, all of it held until `I4` (C1). Its assertion "the new test files are in
+  `make ci`" is met by a line under any target of `make ci`, so C8's line counts.
+- **C10. Left open by the plan's own words, outside this gate's window:** where a `mode: inputs` step goes
+  in a job with no login (Phase D, "Open, noted in rev 5"). It is settled, with its R1 case, before group 6.
+  No unit in C2 depends on it.
+
+## Build-readiness: owner questions
+
+None in this plan: every choice the gate found here is decided by a ruling, the plan, existing code or an
+engineering consideration. The secret-read plan has two owner questions (its "Build-readiness: owner
+questions"). **BR-Q1** (how the secret check sees Google's `deploy-cloudrun` action) **is answered (a),
+owner 2026-12-11**: a second `ACTION_ROWS` row, one `uses` trigger and one more `SECRET_READ_SCOPE` literal.
+Applied here in revision 8: §6 "exactly the one host and the one action" now reads "one host and two
+actions", §6's two tables name the second action, and X5 and X9 carry the entry. I3a's real-tree control
+does not move: RW uses that action 0 times (VERIFIED again in rev 8 by grep of RW `.github/` and `actions/`).
+**BR-Q2** (infra-provisioning's blind-login list) does not touch this plan.
+
+## Build-readiness (zero-decision gate) disposition
+
+Gate report: `devops/.scratch/gate-contract.md`, read in full. 43 rows: 38 settled, 4 already decided by earlier
+text, 1 left open on purpose (outside the gate's window), 0 owner questions.
+
+| Item | SETTLED (where, source) | OWNER-Q |
+|---|---|---|
+| Cross-cutting: red tests held past one PR | C1. Fleet skip-with-reason convention; `.githooks/pre-push:41`; no RW convention exists | |
+| D1 #1 docs-coverage allowlist; `docs/preconditions.md` timing | C3. `scripts/check_docs_coverage.py:45-64` | |
+| D1 #2 DECISIONS entry | C3. `DECISIONS.md:186`; decision-log rule | |
+| D1 #3 `AGENTS.md` wording | C3, C5. Moves to PR-2 with the field | |
+| D1 #4 text about things not yet released | C3. Status table | |
+| D1 #5 content | already decided (§1-§10, Q1-Q7) | |
+| R0 #1 held-red split | C1, C4 | |
+| R0 #2 stub shape | C4. `tests/run_step_tests.py:521` | |
+| R0 #3 non-JSON 200 | C4. §3 | |
+| R1 files: skeleton `contract_block.py` | C5. Phase B rule | |
+| R1 #1 seam for the tables | C6. `tests/run_gen_catalog_tests.py:5-6`, `:19-22` | |
+| R1 #2 checker seam, absent checker | C6. §2 | |
+| R1 #3 `waived_sites` | C6. `waived_sites()` on the checker, test double | |
+| R1 #4 login-step identification | X8, C5. "Reuse / supersede / drop": no second reader | |
+| R2 files: docs page, README row, catalog, Makefile line | C8. `Makefile:179-182` | |
+| R2 #1 `contracts.json` schema | C7. `scripts/gen_catalog.py:271` | |
+| R2 #2 strict re-ask count and delay | C8. Engineering default until U3 is measured | |
+| R2 #3 "already enforced" marker, `pattern` key | C8, as changed in revision 7: no marker (the helper treats every rule one way; §3's last row holds through the workflow's own step, `cleanup-gar-images.yml:710-719`); `pattern` key kept | |
+| R2 #4 which messages are fixed | C8. Docs first | |
+| R2 #5 fixture lint scope | C8. §10 | |
+| R2 #6 how `with:` reaches `check.sh` | C8 | |
+| R5 held red | C9, C1 | |
+| I0 files: `DECISIONS.md` | C4. Preamble | |
+| I0 #1 capture form | already decided (I0 row) | |
+| I0 #2 a 200 that is not JSON | C4. §3 | |
+| I0 #3 extra line naming the status | C4. No new text; pins are byte for byte | |
+| I0 #4 release type | already decided (asked at release) | |
+| I1 files: `catalog.json` for the stand-alone fix | C2, C5 | |
+| I1 #1 field shape | C5. `scripts/gen_catalog.py:203`; `AGENTS.md:104`, `:110` | |
+| I1 #2 `contract: null` everywhere, regeneration | C2 | |
+| I1 #3 login-step identification | X8, C5 | |
+| I1 #4 keys with no default | C6. §2 | |
+| I1 #5 names of the GAR list and the rules version | C6. `GUARD_GRANDFATHERED`, `DRIFT_RULES` | |
+| I1 #6 what "confirm the zizmor audit" means | C5. Positive control; `Makefile:258-262`, `zizmor.yml` | |
+| I2 files | C8 | |
+| I2 #1 `contracts.json` schema | C7 | |
+| I2 #2 retry count and delay | C8 | |
+| I2 #3 input-rule marker, `pattern` | C8 | |
+| I2 #4 shared probe location and signature | C8. `actions/env-up/lib.sh:52-62` | |
+| I2 #5 bash or Python | already decided (`check.sh`) | |
+| Dependency order | C2 | |
+| Cross-plan interface (detector contract, `TRIGGERS` keys, import direction, `Call.line`, config, `reach()`) | X1-X10, identical in both plans | |
+| Later window: `mode: inputs` in a job with no login | not settled: C10, the plan's own open point, before group 6 | |
+
+## Build-readiness critic round disposition (2026-12-11, revision 7)
+
+Critic report: `devops/.scratch/critic-build-readiness.md` (H 1, M 5, L 10), read in full. Block X1-X10 got
+the same edits, word for word, in both plans and was compared again with `cmp`. No owner ruling is changed,
+BR-Q1 and BR-Q2 are untouched, and this round adds no owner question.
+
+| ID | Sev | Disposition | Where |
+|---|---|---|---|
+| H1 | HIGH | FIXED, mostly in the secret-read plan: its S0 gives steps 3-4 a base commit (`a0bc43f916e3`) and a place after rw-pin-marker W1. Here: every citation into the canonical checker and its test file is by name, and the false "re-read" sentence is corrected. This plan's PR-1 to PR-5 touch RW only and do not wait. | Block X (first paragraph, X1, X2, X4, X6); section preamble; C1; contradictions 11 and 14 |
+| M1 | MED | FIXED by engineering; no owner question. `enforced_by` is WITHDRAWN. The helper treats every input rule one way (`non_empty` on an identity: stop; any other rule: warning under `warn`, stop under `strict`), so `strict` always stops and no contract text can make a rule notice-only. §3's last row is unchanged and holds through the workflow's own untouched step, held by a step-body test. Not taken: "prove the named step reads `inputs.<name>`", because a read is not a stop. The reading of §3's row this rests on is written out in C8 so the owner can overrule it. | C8; C7 schema; C3 |
+| M2 | MED | FIXED. A `runtime` entry names its `type:`; the row's `resource` is the path the permission is asked on (a parent where the access policy lives there); the path is a check, with literal, whole-`{x}` and partial segments defined. | C6 |
+| M3 | MED | FIXED. Four comparison rules; a type mismatch or an absent input is the helper's error, never `skipped`; the generator checks literal types; action inputs are strings. | C7 |
+| M4 | MED | FIXED. `calls()` never raises on repo content. "Call site" is defined, the command word wins, and a two-kind host tie is one `unknown` unclassified Call. | X5 |
+| M5 | MED | FIXED. Two fixtures, both `on: workflow_call`, top-level and job-level `write-all`; the result is recorded per fixture. | C5 |
+| L1 | LOW | FIXED. Both import guards catch only `ModuleNotFoundError` for the one named module. | X2; C6 |
+| L2 | LOW | FIXED. The path insert is guarded. | X2 |
+| L3 | LOW | FIXED. One sentence: patch `command_calls.repo_slug`. | X1 |
+| L4 | LOW | FIXED. Multi-line plain and quoted `run:` values have the folded-block limit. | X4 |
+| L5 | LOW | FIXED for expiry (`OPEN_UNITS` in `tests/held.py`; a marker naming a closed unit fails). ACCEPTED limit, stated: red-for-the-right-reason is checked when the test is written, not after. | C1 |
+| L6 | LOW | FIXED. The two moved doc changes get D3's critic pass and `doc-review` in their own PRs. | C3 |
+| L7 | LOW | FIXED. The status table has a `permissions_source` row. | C3 |
+| L8 | LOW | FIXED. Reworded: one new key, a changed value; consumer readers unverified; the entry says so. | C5; §2 |
+| L9 | LOW | FIXED. The message no longer says the checker is never copied file by file. | X2 |
+| L10 | LOW | FIXED as a build-start step: the dispatcher copies this plan into the RW worktree again before PR-1. The copy itself is not made in this round (it is a file in RW). | C2 |
+| Note | - | NO CHANGE. The strict re-ask covers `strict` only, as §3 says; a guard that stops under `warn` gets no re-ask. The 60 seconds stay an INFERRED default until U3 is measured. | C8 |
+
+## Change note: the secret-read plan's owner ruling BR-Q1 (a) (2026-12-11, revision 8)
+
+The owner answered the secret-read plan's BR-Q1 with (a): Google's `deploy-cloudrun` action is a second `ACTION_ROWS` row (words `("run", "deploy")`), with one `uses` trigger and one more literal in `SECRET_READ_SCOPE`, so a job that uses it is a deploy for the secret-read check. This revision writes that into this plan and changes no ruling and no question of its own. **Cross-plan block:** X5 (five `TRIGGERS` entries, the two action rows, "one host and two actions") and X9 (`is_deploy` is also true for kind `action` with `words == ("run", "deploy")`; that clause does not reach `caches`, which never reads an `action` Call) got the same text in both plans, compared with `cmp` on the block between its two markers (rc 0, 178 lines each). **This plan:** status line; §6 table "Who owns which detector" (the `action` rows); §6 table "Which kinds feed which check" (the `secret-reads` row names both actions); §6 "Confirmed here" (a third built row, and "exactly the one host and the one action" is now "one host and two actions"); "Build-readiness: owner questions" (BR-Q1 answered). **No count moves:** RW uses the action 0 times (VERIFIED for this revision: `/usr/bin/grep -rn deploy-cloudrun` over RW `.github/` and `actions/`, 0 lines; control: 55 files in the same two folders hold `uses:`), so I3a's real-tree control still expects the secret-read plan's unchanged summary line, and `gcloud_permissions.py` needs no row for the action. Not edited, because they are history: the round-3 and round-4 disposition tables and the revision 7 disposition's sentence "BR-Q1 and BR-Q2 are untouched", which was true of that round.
