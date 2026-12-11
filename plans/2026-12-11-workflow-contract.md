@@ -401,9 +401,11 @@ contract's `inputs:` map, with all its rules, in `mode: inputs`. The rules:
   `report` entry has one whether or not it has a `when_state` (critic round 4, M3);
 - **only if the contract's `inputs:` map is not empty:** a `mode: inputs` step before the login in
   every job that has one. With an empty map no such step is required, and one that is present is an
-  error (critic round 4, M4). `non_empty` on a login input is never added automatically: 4 workflows
+  error (critic round 4, M4). `non_empty` on a login input is never added automatically: 5 workflows
   declare `service_account` as `required: false` (VERIFIED rev 5: promote-image,
-  manage-config-secrets, bootstrap-cf-service, rollback-service), so a unit writes that rule only
+  manage-config-secrets, bootstrap-cf-service, rollback-service; corrected 2026-12-11 by the PR-3
+  doc-review, re-verified by the dispatcher: also validate-alerts, which needs it only with
+  `gcp_project`), so a unit writes that rule only
   where an empty value cannot work today;
 - every helper step's `workflow:` equals the file it sits in.
 
@@ -1224,6 +1226,10 @@ billing), the access-repo config entry, a role generated from `catalog.json`, th
 ## Follow-ups (captured, not built here)
 
 - Unify the identity input names in some future major, if the owner wants it.
+- Decide where a `precondition_check_reason` that is set but empty is caught when a workflow has no
+  helper step (PR-3 doc-review nit; the plan does not say).
+- Name a channel for consumers' clean-run reports before the first `warn` to `strict` major (PR-3
+  doc-review nit; the page says "report to the maintainers" until then).
 - PR-time checks of literal `with:` values against `one_of`, and of the caller's `permissions:`.
 - `~/.claude/skills/workflow-preflight/scripts/orkflow_preflight.py`: a stray 0-byte file (10 Dec).
   Provenance unknown; not touched. For the devops session's TODO.
@@ -1579,7 +1585,10 @@ kept only for `vendor.sh` and the hook, which that change did not touch.
   - True on public `main`: `docs/workflow-contract.md` opens with a status table, one row per part (the
     contract block and the catalog's `contract` key; the catalog's `permissions_source` key; the helper
     action; the override inputs; the drift gate; the release gate; the PR-time rule), each `planned` or
-    `released in vX.Y.Z`. The unit that ships a part flips its row in its own PR. The `permissions_source`
+    `released in vX.Y.Z`. The unit that ships a part flips its row in its own PR to `on main, not yet
+    released`, because the version is chosen only at release. The release commit that cuts the tag
+    then replaces each `on main, not yet released` with `released in vX.Y.Z` (dispatcher ruling
+    2026-12-11, PR-3 critic L2). So no row ever names a tag that does not exist. The `permissions_source`
     row exists because PR-3 may land before PR-2: the page then shows that key as `planned`, never as
     present (critic L7). Content: §1-§10, rulings Q1-Q7, and C5-C8 below (the `permissions_source` key,
     the `contracts.json` schema, the entry's `type:` key, how `when` is compared, the retry numbers).
@@ -1624,6 +1633,14 @@ kept only for `vendor.sh` and the hook, which that change did not touch.
     reported; (3) `make zizmor` on the tree is green. If either fixture of (2) reports nothing, the audit
     is not active for that shape, and the item returns BLOCKED, never "confirmed". A fixture on `on: push`
     would prove the audit for a shape RW does not have (critic M5).
+    **Result and owner ruling (2026-12-11).** The audit returned BLOCKED. Under the `make zizmor` command
+    line (zizmor 1.31.1, default persona), neither `workflow_call` fixture with `permissions: write-all`
+    reports `excessive-permissions` ("No findings ... (2 suppressed)"). With `--persona auditor` both do.
+    `zizmor.yml` does not ignore the rule: the default persona's filtering hides it (the dispatcher
+    reproduced both runs). **Owner ruling: widen PR-2.** PR-2 makes `excessive-permissions` an active
+    check in `make zizmor` for RW's reusable workflows, triages and resolves every finding it then raises
+    across the workflows, and keeps the two fixtures as a positive control that runs in `make ci`. Until
+    that control is green, PR-2 is not pushed. PR-4 still waits for PR-2.
   - **R1b + I1b (PR-4): everything that needs no login step.** Parser, the `contract` key, guard and
     recovery rules, nested trace, digest, `contracts.json`, and the placement rules that need no login
     (`mode: one` for `when_state` and `report` entries, the verdict step, `workflow:` equals the file, the
@@ -1877,3 +1894,22 @@ BR-Q1 and BR-Q2 are untouched, and this round adds no owner question.
 ## Change note: the secret-read plan's owner ruling BR-Q1 (a) (2026-12-11, revision 8)
 
 The owner answered the secret-read plan's BR-Q1 with (a): Google's `deploy-cloudrun` action is a second `ACTION_ROWS` row (words `("run", "deploy")`), with one `uses` trigger and one more literal in `SECRET_READ_SCOPE`, so a job that uses it is a deploy for the secret-read check. This revision writes that into this plan and changes no ruling and no question of its own. **Cross-plan block:** X5 (five `TRIGGERS` entries, the two action rows, "one host and two actions") and X9 (`is_deploy` is also true for kind `action` with `words == ("run", "deploy")`; that clause does not reach `caches`, which never reads an `action` Call) got the same text in both plans, compared with `cmp` on the block between its two markers (rc 0, 178 lines each). **This plan:** status line; §6 table "Who owns which detector" (the `action` rows); §6 table "Which kinds feed which check" (the `secret-reads` row names both actions); §6 "Confirmed here" (a third built row, and "exactly the one host and the one action" is now "one host and two actions"); "Build-readiness: owner questions" (BR-Q1 answered). **No count moves:** RW uses the action 0 times (VERIFIED for this revision: `/usr/bin/grep -rn deploy-cloudrun` over RW `.github/` and `actions/`, 0 lines; control: 55 files in the same two folders hold `uses:`), so I3a's real-tree control still expects the secret-read plan's unchanged summary line, and `gcloud_permissions.py` needs no row for the action. Not edited, because they are history: the round-3 and round-4 disposition tables and the revision 7 disposition's sentence "BR-Q1 and BR-Q2 are untouched", which was true of that round.
+
+## Change note: owner rulings from the PR-3 doc-review (2026-12-11, revision 9)
+
+- **Q3 applies now, to every reusable workflow (owner, 2026-12-11).** A release in which any workflow
+  starts needing a permission it did not need before is a major release from today on. It does not
+  wait for contract blocks: the new permission is visible in the workflow's diff now. The README's
+  Versioning section states this without a start condition. The dispatcher's earlier instruction to
+  the docs author ("from the release that ships the contract block") was a narrowing the owner did not
+  make, and it is withdrawn.
+- **The PR-time checker rule's status row names the RW copy (owner, 2026-12-11).** When the rule
+  ships, its row on `docs/workflow-contract.md` reads "in `scripts/workflow_preflight.py` from RW
+  vX.Y.Z", following the three states of C3. The page adds one line: a consumer gets the rule by
+  copying the checker from that path at that tag.
+- **A new input rule that is also a precondition (dispatcher reading of Q3 + Q5, doc-review #7).**
+  Q3's reason is that "the caller's run breaks at the point of use". So "a newly needed precondition"
+  means one the workflow now FAILS without. A new input rule shipped under `warn` only warns, so it
+  is minor. The same rule under `strict`, or switched to `strict`, is major. §9 says this once, so
+  that a release author gets one answer.
+- Also corrected here: 5 workflows (not 4) declare `service_account` as `required: false` (§1, line ~404).

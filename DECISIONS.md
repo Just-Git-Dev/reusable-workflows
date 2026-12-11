@@ -2,8 +2,9 @@
 
 ## Index
 
-179 entries total — 45 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+180 entries total — 46 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-11` — [Workflow contract: documentation page and status table (docs only, nothing released)](#2026-12-11--workflow-contract-documentation-page-and-status-table-docs-only-nothing-released)
 - `2026-12-11` — [Re-vendor workflow-preflight: rw_pins version groups and holds](#2026-12-11--re-vendor-workflow-preflight-rw_pins-version-groups-and-holds)
 - `2026-12-11` — [Workflow contract: each workflow is a function (owner rulings Q1-Q7, build go)](#2026-12-11--workflow-contract-each-workflow-is-a-function-owner-rulings-q1-q7-build-go)
 - `2026-12-11` — [Consumer C's rehearsal without the paths_ignore workaround is green; TODO closed](#2026-12-11--consumer-cs-rehearsal-without-the-paths_ignore-workaround-is-green-todo-closed)
@@ -183,6 +184,14 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-11 — Workflow contract: documentation page and status table (docs only, nothing released)
+
+**What:** added `docs/workflow-contract.md`, the consumer-facing page for the workflow contract, with a status table (one row per part, all `planned`), a link from `README.md` and from `docs/PLATFORM.md` section 7, and `workflow-contract` in the standalone-page set of `scripts/check_docs_coverage.py` (the page has no workflow or action of its own).
+
+**Why:** the design and the owner's rulings are in [Workflow contract: each workflow is a function (owner rulings Q1-Q7, build go)](#2026-12-11--workflow-contract-each-workflow-is-a-function-owner-rulings-q1-q7-build-go) (2026-12-11, this file). Documentation comes before the red tests and the code, so consumers can read what is planned, and the status table keeps the page honest: a row has three states (`planned`, `on main, not yet released`, `released in vX.Y.Z`): the pull request that ships a part sets `on main, not yet released`, and the release commit that cuts the tag sets `released in vX.Y.Z`, so no row names a tag that does not exist. Nothing in the page is in a release yet. No workflow, action, catalog or test changes here.
+
+**Owner rulings taken during the page's review (2026-12-11, plan revision 9, refreshed here):** (1) Q3 applies now, to every reusable workflow: a release in which any workflow starts needing a permission it did not need before is a major release, with no wait for contract blocks; README Versioning and `docs/PLATFORM.md` section 7 say so. (2) When the PR-time checker rule ships, its status row names the copy a consumer takes, `scripts/workflow_preflight.py` at an RW tag. Also corrected: five workflows (not four) take `service_account` as optional.
 
 ## 2026-12-11 — Re-vendor workflow-preflight: rw_pins version groups and holds
 

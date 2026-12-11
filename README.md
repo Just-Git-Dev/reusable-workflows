@@ -29,6 +29,8 @@ lands everywhere.
 > running, and the eleven principles + adoption scorecard that follow from fixing them.
 > It **follows** the `testing` skill, which is the source of truth for the general rules;
 > this document is their umbrella-repo application.
+>
+> **What does a workflow need from its login?** Read the [workflow contract](docs/workflow-contract.md) — the planned fixed-shape contract each workflow will declare, checked in CI and (later) at run time; its status table says what has shipped.
 
 > **Coming from v3?** v4.0.0 (released) flipped three defaults (bundle
 > pinning on, `strict_values: true`; v5.0.0 made `sync-bundle-key` merge-only) and added env-file deploys, revision labels
@@ -195,6 +197,8 @@ change your production ops behind your back. **Never use `@main`.**
 - Semver tracks the **input contract**: a new required input, a removed input, a
   changed default, or a behaviour change on a destructive path is a major bump.
   Read the [DECISIONS.md](DECISIONS.md) entry for a release before upgrading.
+  A release in which any workflow starts needing a permission it did not need before is also a
+  major bump (see [workflow-contract](docs/workflow-contract.md)).
 - **Let [Dependabot](AGENTS.md#then-let-dependabot-hold-it-for-you) keep the pin
   current** — it has updated reusable-workflow refs since March 2023. This repo is
   public and most callers are private, so nobody here can see that you are behind;
