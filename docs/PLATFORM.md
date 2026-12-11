@@ -267,7 +267,8 @@ nightly, `cleanup-gar-images` weekly (`dry_run` first), `bootstrap-alerts` on pu
 
 - **Pin an exact `vX.Y.Z` tag.** Releases are immutable — a fix here can't change your prod ops behind your back. **Never `@main`.**
 - **`v1` is a frozen legacy alias** — don't pin new callers to it; it lacks later workflows.
-- **Semver tracks the input contract** — a new required input / removed input / changed default / behaviour change on a destructive path is a **major** bump. Read the [DECISIONS.md](../DECISIONS.md) entry before upgrading.
+- **Semver tracks the input contract** — a new required input / removed input / changed default / behaviour change on a destructive path is a **major** bump. So is a release in which any workflow starts needing a permission it did not need before; this applies now, to every workflow. Read the [DECISIONS.md](../DECISIONS.md) entry before upgrading.
+- **What a workflow needs from its login** is being moved from free-text header comments to a checked contract; see [workflow-contract](workflow-contract.md) for which contract parts are planned and which have shipped.
 
 ---
 
