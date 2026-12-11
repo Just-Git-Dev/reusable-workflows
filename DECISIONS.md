@@ -2,8 +2,9 @@
 
 ## Index
 
-177 entries total — 43 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+178 entries total — 44 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-11` — [Re-vendor workflow-preflight: rw_pins version groups and holds](#2026-12-11--re-vendor-workflow-preflight-rw_pins-version-groups-and-holds)
 - `2026-12-11` — [Consumer C's rehearsal without the paths_ignore workaround is green; TODO closed](#2026-12-11--consumer-cs-rehearsal-without-the-paths_ignore-workaround-is-green-todo-closed)
 - `2026-12-10` — [Deploys take bundle key names from the committed secret-keys.txt, never the bundle (RCA, v7.1.0)](#2026-12-10--deploys-take-bundle-key-names-from-the-committed-secret-keystxt-never-the-bundle-rca-v710)
 - `2026-12-10` — [release-flow v7.0.0: services.json ci[].paths_ignore is a config error (owner ruling)](#2026-12-10--release-flow-v700-servicesjson-cipaths_ignore-is-a-config-error-owner-ruling)
@@ -181,6 +182,23 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-11 — Re-vendor workflow-preflight: rw_pins version groups and holds
+
+**What:** re-vendored `scripts/workflow_preflight.py` and `scripts/test_workflow_preflight.py` from the
+canonical checker at claude-config `a0bc43f9` (checker hash `97b9a2cfdd1a`). `hookaudit.py`, `test_hookaudit.py`
+and `laptop_status.sh` already matched canonical (no diff). The canonical change is the `rw_pins` config
+(version groups and holds for pins of this repo's reusable workflows, with their finding codes); 862 lines
+added, 13 removed across the two files. No other canonical change is in the range (`git log` over the
+scripts path between the base and head commits lists only this change's syncs).
+
+**Why:** keep the vendored copy equal to canonical, so this repo's gate runs the same rules as the fleet and a
+consumer that adopts `rw_pins` is checked by the same code.
+
+**Verified:** `lint --offline` with the canonical checker before and after (base and head commits extracted)
+gives byte-identical output on this repo (50 workflows, 236 uses, 0 findings): this repo's config has no
+`rw_pins`, so no verdict changes. `make ci` green, including `names`. `vendor.sh --check`: 5 compared, 0 drifted.
+No input contract changes, so no tag and no release.
 
 ## 2026-12-11 — Consumer C's rehearsal without the paths_ignore workaround is green; TODO closed
 
