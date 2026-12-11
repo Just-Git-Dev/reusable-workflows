@@ -2,8 +2,9 @@
 
 ## Index
 
-176 entries total — 42 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+177 entries total — 43 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-11` — [Consumer C's rehearsal without the paths_ignore workaround is green; TODO closed](#2026-12-11--consumer-cs-rehearsal-without-the-paths_ignore-workaround-is-green-todo-closed)
 - `2026-12-10` — [Deploys take bundle key names from the committed secret-keys.txt, never the bundle (RCA, v7.1.0)](#2026-12-10--deploys-take-bundle-key-names-from-the-committed-secret-keystxt-never-the-bundle-rca-v710)
 - `2026-12-10` — [release-flow v7.0.0: services.json ci[].paths_ignore is a config error (owner ruling)](#2026-12-10--release-flow-v700-servicesjson-cipaths_ignore-is-a-config-error-owner-ruling)
 - `2026-12-10` — [env-up doctor: gcloud run's 'Cannot find service [X]' means missing, not CANNOT-VERIFY (RCA)](#2026-12-10--env-up-doctor-gcloud-runs-cannot-find-service-x-means-missing-not-cannot-verify-rca)
@@ -180,6 +181,22 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-11 — Consumer C's rehearsal without the paths_ignore workaround is green; TODO closed
+
+**Closes** the TODO "v6.0.0 ci-green `paths` allowlist: consumer C removes its `paths_ignore: ["**"]`
+workaround and re-runs its rehearsal".
+
+**Evidence (read back by devops, 2026-12-11):** consumer C's release rehearsal run 48681712660 is green: every
+stage passed, publish-1..6 were skipped, and its own read-back found zero writes. Its reusable jobs ran at
+`babcbe6c`, which is `v6.9.1`'s commit. The run's head commit `8457368` is ahead of `f76edd7` (2026-12-10),
+which dropped the four `changelog-hygiene` `paths_ignore: ["**"]` entries. So the rehearsal ran without the
+workaround.
+
+**Correction to the TODO wording:** "dropped all four" was true only for those four. The issuer's `tests.yml`
+entry kept a different `paths_ignore` (`["**.md","docs/**"]`) until consumer C moved to v7.1.0 (its root
+commit `b3bc1b7`). Under v7.0.0+ that would have been a config error. That move voids the rehearsal for the
+next real release, which re-rehearses on v7.1.0 (the consumer's own gate, not an RW item).
 
 ## 2026-12-10 — Deploys take bundle key names from the committed secret-keys.txt, never the bundle (RCA, v7.1.0)
 
