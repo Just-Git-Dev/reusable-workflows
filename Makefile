@@ -262,4 +262,5 @@ zizmor:
 	@n=$$(ls .github/workflows/*.yml | wc -l | tr -d ' '); [ "$$n" -gt 0 ] || { echo "zizmor: no workflows found"; exit 1; }
 	zizmor --offline --no-progress --config zizmor.yml .github/workflows actions
 	python3 scripts/zizmor_excessive_permissions.py
+	python3 tests/run_zizmor_excessive_permissions_tests.py
 	@echo "zizmor: audited $$(ls .github/workflows/*.yml | wc -l | tr -d ' ') workflow files plus actions/"

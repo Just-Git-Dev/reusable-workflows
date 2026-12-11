@@ -27,8 +27,9 @@ FIXTURES = ("workflow-level.yml", "job-level.yml")
 
 def run_zizmor(args, cwd):
     """Return (findings for RULE not ignored, number of inputs zizmor completed)."""
-    cmd = ["zizmor", "--offline", "--no-progress", "--no-exit-codes", "--persona", "pedantic",
-           "--format", "json", *args]
+    # --strict-collection: zizmor otherwise SKIPS a file it cannot parse (a WARN, rc 0), leaving it unaudited.
+    cmd = ["zizmor", "--offline", "--no-progress", "--no-exit-codes", "--strict-collection",
+           "--persona", "pedantic", "--config", "zizmor.yml", "--format", "json", *args]
     p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     if p.returncode != 0:
         print(f"zizmor failed (rc={p.returncode}): {p.stderr.strip()[:400]}", file=sys.stderr)
@@ -41,6 +42,13 @@ def run_zizmor(args, cwd):
     examined = len(set(re.findall(r"completed (\S+)", p.stderr)))
     hits = [f for f in findings if f["ident"] == RULE and not f.get("ignored")]
     return hits, examined
+
+
+def count_inputs(root):
+    """Workflow and action files on disk, counted independently of zizmor."""
+    wf = [p for ext in ("yml", "yaml") for p in (root / ".github" / "workflows").glob(f"*.{ext}")]
+    act = [p for ext in ("yml", "yaml") for p in (root / "actions").glob(f"*/action.{ext}")]
+    return len(wf) + len(act)
 
 
 def where(f):
@@ -67,10 +75,13 @@ def main():
         print(f"{RULE}: the gate is INACTIVE: positive control not reported for " + "; ".join(missing))
         return 1
 
-    # `--config zizmor.yml` carries the waivers; the fixtures above run without it on purpose.
-    hits, examined = run_zizmor(["--config", "zizmor.yml", ".github/workflows", "actions"], root)
-    if examined == 0:
-        print(f"{RULE}: zizmor examined 0 files, refusing to call that clean")
+    # Every run, fixtures included, passes `--config zizmor.yml` (see run_zizmor), so a `disable` or a
+    # blanket waiver of this rule in the policy silences the control and fails the gate.
+    hits, examined = run_zizmor([".github/workflows", "actions"], root)
+    found = count_inputs(root)
+    if examined == 0 or examined != found:
+        print(f"{RULE}: zizmor examined {examined} files but {found} workflow and action files exist; "
+              "refusing to call that clean")
         return 1
     for f in hits:
         print(f"  {where(f)}")
