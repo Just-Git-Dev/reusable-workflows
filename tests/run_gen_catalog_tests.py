@@ -435,7 +435,7 @@ def fails(name, text, needle=None, wname="t", **kw):
 def passes(name, text, want, wname="t", **kw):
     """Clean AND the parsed contract satisfies `want` (a predicate over the contract dict)."""
     errs = wfe(text, wname, **kw)
-    c = parsed(text, wname, **({"probe_types": kw["probe_types"]} if "probe_types" in kw else {}))
+    c = parsed(text, wname, **{k: kw[k] for k in ("probe_types", "recovery_workflows") if k in kw})
     check(name, errs == [] and isinstance(c, dict) and bool(want(c)), (errs, c))
 
 
@@ -494,14 +494,36 @@ def contract_cases():
            wfx(block([entry(resource="projects/{gcp_project}/secrets/BUNDLE"),
                       entry(id="b", resource="projects/{gcp_project}/secrets/{bundle_secret}-key")])),
            lambda c: rids(c) == ["bundle-read", "b"])
-    passes("probe status comes from the type table: two entries on one type show one value",
-           wfx(block([entry(), entry(id="b2")])),
-           lambda c: g(c, "requires", 0, "probe_status") == "measured" and g(c, "requires", 1, "probe_status") == "measured")
+    fails("entry resource with the right segment count but a literal that differs from the row",
+          wfx(block([entry(resource="projects/{gcp_project}/keys/X")])), "does not fit")
+    fails("entry resource with an empty segment where the row has `*` (middle)",
+          wfx(block([entry(resource="projects//secrets/X")])), "does not fit")
+    fails("entry resource with an empty segment where the row has `*` (last)",
+          wfx(block([entry(resource="projects/{gcp_project}/secrets/")])), "does not fit")
+    passes("probe status comes from the type table: one row per status, each shown as its own value",
+           wfx(block([entry(), entry(id="b2"),
+                      entry(id="b3", type="trial-t", resource="projects/{gcp_project}/things/{bundle_secret}"),
+                      entry(id="b4", type="nop-t", resource="projects/{gcp_project}/boxes/{bundle_secret}")])),
+           lambda c: [g(c, "requires", i, "probe_status") for i in range(4)] == ["measured", "measured", "trial", "no-probe"])
+    fails("on_missing with a value that is not fail, degrade or report", wfx(block([entry(on_missing="explode")])), "must be `fail`")
+    fails("github_token missing", wfx(block(github_token=None)), "`github_token` must be")
+    fails("github_token with an invalid value", wfx(block(github_token="bogus")), "`github_token` must be")
+    fails("github_token: inherits-caller with no reason", wfx(block(github_token="inherits-caller")), "github_token_reason")
+    passes("github_token: inherits-caller with a reason is accepted",
+           wfx(block(github_token="inherits-caller", github_token_reason="calls a workflow that logs in itself")),
+           lambda c: c["github_token"] == "inherits-caller")
+    fails("two requires entries with one id", wfx(block([entry(), entry()])), "duplicate id")
     fails("typo'd start line (a `# requires:` outside a well-formed fence)",
           wfx(fence_text=fence(block([entry()]), start="# --- contrct: read by scripts/gen_catalog.py ---")), "requires")
     fails("a stray `# requires:` comment with no fence at all", wfx(fence_text="# requires: []\n"), "requires")
     fails("a stray `# effects:` comment with no fence at all", wfx(fence_text="# effects: []\n"), "effects")
     fails("a fence that is never closed", wfx(fence_text="# --- contract: read by scripts/gen_catalog.py ---\n# requires: []\n"), None)
+    check("parse_contract raises ContractError (not a bare exception) for a fence that is never closed",
+          raises_contract_error(lambda: cb.parse_contract(
+              wfx(fence_text="# --- contract: read by scripts/gen_catalog.py ---\n# requires: []\n"), "t", probe_types=TABLE)))
+    check("parse_contract raises ContractError for a `requires` item that is not a map",
+          raises_contract_error(lambda: cb.parse_contract(
+              wfx(fence_text=fence({"requires": ["oops"], "github_token": "explicit"})), "t", probe_types=TABLE)))
     fails("a second block", wfx(fence_text=fence(block()) + fence(block())), "second")
 
     print("\ncontract block: helper steps")
@@ -623,7 +645,24 @@ def contract_cases():
     fails("recovery-path outside RECOVERY_WORKFLOWS", wfx(rec), "recovery-path", "not-listed")
     passes("recovery-path inside RECOVERY_WORKFLOWS, and the catalog shows recovery_path",
            wfx(rec), lambda c: c.get("recovery_path") is True, "rb", recovery_workflows=("rb",))
-    fails("a guard inside a recovery workflow", wfx(block([gd], effects=[effect(unguarded_reason="recovery-path")]), default="strict"), "guard", "rb")
+    # the fixture trips only the recovery rule: a measured guard under strict, and no `possible` effect to pair it with
+    errs = wfe(wfx(block([gd], effects=[effect(halfway="no")]), default="strict"), "rb")
+    check("a guard inside a recovery workflow fails with the recovery rule's own message, and no other",
+          len(errs) == 1 and "is not allowed in a recovery workflow" in errs[0], errs)
+    passes("a recovery workflow listed only in the table shows recovery_path (no recovery-path effect needed)",
+           wfx(block()), lambda c: c.get("recovery_path") is True, "rb", recovery_workflows=("rb",))
+    passes("a workflow outside the passed table shows recovery_path false, even with a recovery-path-looking name",
+           wfx(block()), lambda c: c.get("recovery_path") is False, "rb", recovery_workflows=("other",))
+    check("RECOVERY_WORKFLOWS ships as rollback-service alone, and parse_contract defaults to it",
+          cb.RECOVERY_WORKFLOWS == ("rollback-service",)
+          and g(cb.parse_contract(wfx(block()), "rollback-service", probe_types=TABLE), "recovery_path") is True
+          and g(cb.parse_contract(wfx(block()), "t", probe_types=TABLE), "recovery_path") is False)
+    fails("a guard AND an unguarded_reason on one effect (exactly one is allowed)",
+          wfx(block([gd], effects=[effect(unguarded_reason="pending-measurement:secret")]), default="warn"),
+          "exactly one", GAR[0])
+    passes("the same effect with only the reason (no guard) is accepted",
+           wfx(block(effects=[effect(unguarded_reason="pending-measurement:secret")]), default="warn"),
+           lambda c: g(c, "effects", 0, "unguarded_reason") == "pending-measurement:secret")
 
     print("\ncontract block: nested trace, digest, contracts.json")
     callee = (FIX / "nested-callee.yml").read_text()
@@ -636,6 +675,15 @@ def contract_cases():
     files = {".github/workflows/nested-callee.yml": (FIX / "nested-callee-plain.yml").read_text()}
     c = cb.parse_contract(caller, "nested-caller", lambda rel: files.get(rel), probe_types=TABLE)
     check("nested callee not adopted: complete is false", isinstance(c, dict) and c.get("complete") is False, c)
+    files = {".github/workflows/nested-callee.yml": callee}
+    c = cb.parse_contract(caller.replace("service_account: ${{ inputs.sa }}", "service_account: literal"),
+                          "nested-caller", lambda rel: files.get(rel), probe_types=TABLE)
+    check("nested: an entry whose identity the caller does not map through with: is dropped and complete is false",
+          isinstance(c, dict) and c.get("complete") is False and rids(c) == [], c)
+    c = cb.parse_contract(caller.replace("gcp_project: ${{ inputs.project }}", "gcp_project: literal"),
+                          "nested-caller", lambda rel: files.get(rel), probe_types=TABLE)
+    check("nested: a resource `{x}` the caller does not map through with: gives complete false",
+          isinstance(c, dict) and c.get("complete") is False, c)
     files = {}
     c = cb.parse_contract(caller, "nested-caller", lambda rel: files.get(rel), probe_types=TABLE)
     check("nested callee that cannot be loaded: complete is false, never a pass",
@@ -700,6 +748,58 @@ def contracts_file_cases():
         q = subprocess.run([sys.executable, str(SCRIPT), "--check", "--root", str(tree)], capture_output=True, text=True, timeout=120)
         check("a stale contracts.json fails --check and says which file",
               q.returncode == 1 and "contracts.json" in q.stdout + q.stderr, (q.returncode, (q.stdout + q.stderr)[-300:]))
+
+        # The generator's gates: each scenario runs the real script on its own copy of a generated tree
+        # and must stop with rc 1, say why, and leave both generated files byte-identical.
+        shutil.copytree(ROOT / "scripts", tree / "scripts")
+        subprocess.run([sys.executable, str(SCRIPT), "--root", str(tree)], capture_output=True, text=True, timeout=120)
+        ok_fence = "# --- contract: read by scripts/gen_catalog.py, checked in CI ---\n# requires: []\n# github_token: explicit\n# --- end contract ---\n"
+
+        def gate(name, mutate, needles, forbid=("Traceback",), script_in_tree=False):
+            with tempfile.TemporaryDirectory(dir=ROOT / ".scratch" if (ROOT / ".scratch").is_dir() else None) as d2:
+                t = Path(d2) / "t"
+                shutil.copytree(tree, t)
+                mutate(t)
+                files = [t / "catalog.json", t / "actions" / "preconditions" / "contracts.json"]
+                before = [f.read_bytes() for f in files]
+                script = t / "scripts" / "gen_catalog.py" if script_in_tree else SCRIPT
+                r = subprocess.run([sys.executable, str(script), "--root", str(t)], capture_output=True, text=True, timeout=120)
+                out = r.stdout + r.stderr
+                check(f"generator gate: {name}: rc 1, {', '.join(needles)} named, no traceback, both files unchanged",
+                      r.returncode == 1 and all(n in out for n in needles) and not any(x in out for x in forbid)
+                      and before == [f.read_bytes() for f in files], (r.returncode, out[-400:]))
+
+        def prepend(rel, text):
+            def m(t):
+                f = t / rel
+                f.write_text(text + f.read_text())
+            return m
+
+        wfdir = ".github/workflows/"
+        gate("a workflow_errors finding (invalid github_token)",
+             prepend(wfdir + "rollback-service.yml", ok_fence.replace("github_token: explicit", "github_token: bogus")),
+             ["::error::", "rollback-service", "`github_token` must be"])
+
+        def bad_path(t):
+            (t / wfdir / "zz-contract-path.yml").write_text((FIX / "ci-selftest.yml").read_text())
+        gate("a contracts_path_check finding (contracts_path outside ci.yml)", bad_path,
+             ["::error::", "zz-contract-path.yml", "contracts_path"])
+        gate("an adopted contract and no checker", prepend(wfdir + "rollback-service.yml", ok_fence),
+             ["::error::", "no contract drift checker", "rollback-service"])
+        first_action = sorted((tree / "actions").glob("*/action.yml"))[0].relative_to(tree).as_posix()
+        gate("a contract block in a composite action", prepend(first_action, ok_fence),
+             ["::error::", first_action, "composite action"])
+        gate("an unclosed fence is an ::error:: line, not a traceback",
+             prepend(wfdir + "rollback-service.yml", ok_fence.split("# --- end")[0]),
+             ["::error::", "rollback-service", "never closed"])
+        gate("a `requires` item that is not a map is an ::error:: line, not a traceback",
+             prepend(wfdir + "rollback-service.yml", "# --- contract: x ---\n# requires: [oops]\n# github_token: explicit\n# --- end contract ---\n"),
+             ["::error::", "rollback-service", "must be a map"])
+
+        def broken_checker(t):
+            (t / "scripts" / "check_contract_drift.py").write_text("import command_calls_missing_module_xyz\n")
+        gate("a checker that exists but fails to import on ANOTHER module is not read as no checker",
+             broken_checker, ["command_calls_missing_module_xyz"], forbid=("no contract drift checker",), script_in_tree=True)
 
 
 def main():
