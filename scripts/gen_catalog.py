@@ -33,7 +33,7 @@ try:  # absent means no checker; any OTHER import failure is a broken checker an
     import check_contract_drift  # type: ignore  # noqa: E402
 except ModuleNotFoundError as _e:
     if _e.name != "check_contract_drift":
-        raise
+        raise SystemExit(f"::error::scripts/check_contract_drift.py exists but cannot be imported: {_e}")
     check_contract_drift = None
 
 ROOT = Path(__file__).resolve().parents[1]

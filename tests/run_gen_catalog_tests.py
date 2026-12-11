@@ -427,7 +427,10 @@ def parsed(text, name="t", **kw):
 
 
 def fails(name, text, needle=None, wname="t", **kw):
-    errs = wfe(text, wname, **kw)
+    try:
+        errs = wfe(text, wname, **kw)
+    except Exception as e:  # a crash is a failed check, never a silent pass or an aborted run
+        errs = f"{type(e).__name__}: {e}"
     ok = isinstance(errs, list) and bool(errs) and (needle is None or any(needle in str(e) for e in errs))
     check(name, ok, (needle, errs))
 
@@ -480,6 +483,12 @@ def contract_cases():
     passes("when literal of the right type, and a list, are accepted",
            wfx(block([entry(when={"dry_run": False}), entry(id="two", when={"gcp_region": ["a", "b"]})])),
            lambda c: g(c, "requires", 0, "when") == {"dry_run": False} and g(c, "requires", 1, "when") == {"gcp_region": ["a", "b"]})
+    for fld, bad in (("type", ["secret"]), ("id", ["a"]), ("identity", ["service_account"]), ("resource", ["x"]), ("kind", {"a": 1})):
+        fails(f"a `{fld}` that is a list or a map (not one value) in a requires item is a finding, not a crash",
+              wfx(block([entry(**{fld: bad})])), f"`{fld}` must be a single value")
+    fails("an effect `type` that is a list is a finding, not a crash",
+          wfx(block(effects=[effect(type=["secret"])])), "`type` must be a single value")
+    fails("a top-level `github_token` that is a list is a finding", wfx(block(github_token=["explicit"])), "`github_token` must be a single value")
     fails("check: declared without why_not_runtime", wfx(block([entry(check="declared", type=None)])), "bundle-read")
     passes("check: declared with why_not_runtime is accepted",
            wfx(block([entry(check="declared", type=None, why_not_runtime="no resource-level probe")])),
@@ -688,6 +697,44 @@ def contract_cases():
     c = cb.parse_contract(caller, "nested-caller", lambda rel: files.get(rel), probe_types=TABLE)
     check("nested callee that cannot be loaded: complete is false, never a pass",
           isinstance(c, dict) and c.get("complete") is False, c)
+    # the mapping of a traced entry onto the caller's own inputs: identity, `{x}` in the resource, `when` keys
+    def nwf(body, uses=None, pairs=(), ins=("service_account", "gcp_project", "bundle_secret", "dry_run")):
+        jobs = "  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n        shell: bash\n"
+        if uses:
+            jobs = f"  j:\n    uses: ./.github/workflows/{uses}.yml\n    with:\n" + "".join(f"      {k}: ${{{{ inputs.{v} }}}}\n" for k, v in pairs)
+        decl = "".join(f"      {i}: {{type: {'boolean' if i == 'dry_run' else 'string'}}}\n" for i in ins)
+        return "name: t\n" + (fence(body) if body is not None else "") + f"on:\n  workflow_call:\n    inputs:\n{decl}permissions:\n  contents: read\njobs:\n{jobs}"
+
+    full = (("service_account", "sa"), ("gcp_project", "project"), ("bundle_secret", "sec"), ("dry_run", "dry"))
+    inner = nwf(block([entry(id="r", resource=SECRET_RES, when={"dry_run": False})]))
+    outer = lambda pairs: nwf(block(), "inner", pairs, ins=("sa", "project", "sec", "dry"))
+    load = lambda rel: {".github/workflows/inner.yml": inner}.get(rel)
+    c = cb.parse_contract(outer(full), "outer", load, probe_types=TABLE)
+    check("nested: a resource `{x}` is renamed to the caller's input, and the `when` key too",
+          g(c, "requires", 0, "resource") == "projects/{project}/secrets/{sec}" and g(c, "requires", 0, "when") == {"dry": False}
+          and g(c, "complete") is True, c)
+    c = cb.parse_contract(outer(tuple(p for p in full if p[0] != "dry_run")), "outer", load, probe_types=TABLE)
+    check("nested: a `when` key the caller does not map through with: gives complete false",
+          isinstance(c, dict) and c.get("complete") is False, c)
+    mid = nwf(block(), "leaf", (), ins=())
+    chain = {".github/workflows/mid.yml": mid, ".github/workflows/leaf.yml": nwf(None)}
+    c = cb.parse_contract(nwf(block(), "mid", (), ins=()), "top", lambda rel: chain.get(rel), probe_types=TABLE)
+    check("nested: A -> B -> C with C not adopted gives A complete false (the callee's own complete is passed up)",
+          isinstance(c, dict) and c.get("complete") is False, c)
+    chain[".github/workflows/leaf.yml"] = nwf(block())
+    c = cb.parse_contract(nwf(block(), "mid", (), ins=()), "top", lambda rel: chain.get(rel), probe_types=TABLE)
+    check("nested: the same chain with every workflow adopted is complete", isinstance(c, dict) and c.get("complete") is True, c)
+    selfcall = nwf(block([entry(id="r")]), "selfcall", (("service_account", "service_account"), ("gcp_project", "gcp_project"),
+                                                         ("bundle_secret", "bundle_secret")))
+    try:
+        c = cb.parse_contract(selfcall, "selfcall", lambda rel: selfcall if rel.endswith("selfcall.yml") else None, probe_types=TABLE)
+    except RecursionError as e:
+        c = f"RecursionError: {e}"
+    check("nested: a workflow that calls itself stops at TRACE_DEPTH hops (its own entry plus 2 traced), complete false",
+          isinstance(c, dict) and len(c["requires"]) == 3 and c.get("complete") is False, c)
+    passes("github_token_reason is copied into the contract",
+           wfx(block(github_token="inherits-caller", github_token_reason="needs the caller's token")),
+           lambda c: c.get("github_token_reason") == "needs the caller's token")
     c = parsed(wfx(block()), waived_sites={"t": ["curl https://example.invalid/x"]})
     check("waived_sites are listed per workflow", g(c, "waived_sites") == ["curl https://example.invalid/x"], c)
 
@@ -724,6 +771,10 @@ def contract_cases():
     r0, r1 = g(out, "workflows", "t", "requires", 0), g(out, "workflows", "t", "requires", 1)
     check("contracts.json: schema 1, probe_types hold only probe_url and status",
           g(out, "schema") == 1 and g(out, "probe_types", "secret") == {"probe_url": TABLE["secret"]["probe_url"], "status": "measured"}, out)
+    out2 = cb.contracts_json({"workflows": {"t": {"recovery_path": True, "inputs": {},
+                                                  "requires": [dict(entry(), guards_destructive=True)]}}, "actions": {}}, probe_types=TABLE)
+    check("contracts.json: recovery_path and guards_destructive are written True when the contract says so",
+          g(out2, "workflows", "t", "recovery_path") is True and g(out2, "workflows", "t", "requires", 0, "guards_destructive") is True, out2)
     check("contracts.json: when_state is a boolean, an entry with no when has no when key, no note keys",
           isinstance(r0, dict) and r0.get("when_state") is True and r0.get("when") == {"dry_run": False}
           and isinstance(r1, dict) and r1.get("when_state") is False and "when" not in r1
@@ -749,6 +800,11 @@ def contracts_file_cases():
         check("a stale contracts.json fails --check and says which file",
               q.returncode == 1 and "contracts.json" in q.stdout + q.stderr, (q.returncode, (q.stdout + q.stderr)[-300:]))
 
+        cj.unlink()
+        q = subprocess.run([sys.executable, str(SCRIPT), "--check", "--root", str(tree)], capture_output=True, text=True, timeout=120)
+        check("a MISSING contracts.json fails --check and says which file",
+              q.returncode == 1 and "contracts.json" in q.stdout + q.stderr, (q.returncode, (q.stdout + q.stderr)[-300:]))
+
         # The generator's gates: each scenario runs the real script on its own copy of a generated tree
         # and must stop with rc 1, say why, and leave both generated files byte-identical.
         shutil.copytree(ROOT / "scripts", tree / "scripts")
@@ -765,7 +821,7 @@ def contracts_file_cases():
                 script = t / "scripts" / "gen_catalog.py" if script_in_tree else SCRIPT
                 r = subprocess.run([sys.executable, str(script), "--root", str(t)], capture_output=True, text=True, timeout=120)
                 out = r.stdout + r.stderr
-                check(f"generator gate: {name}: rc 1, {', '.join(needles)} named, no traceback, both files unchanged",
+                check(f"generator gate: {name}: rc 1, {', '.join(needles)} named, both files unchanged, nothing in the forbidden list",
                       r.returncode == 1 and all(n in out for n in needles) and not any(x in out for x in forbid)
                       and before == [f.read_bytes() for f in files], (r.returncode, out[-400:]))
 
@@ -796,10 +852,31 @@ def contracts_file_cases():
              prepend(wfdir + "rollback-service.yml", "# --- contract: x ---\n# requires: [oops]\n# github_token: explicit\n# --- end contract ---\n"),
              ["::error::", "rollback-service", "must be a map"])
 
+        rs = wfdir + "rollback-service.yml"
+        fence_in_fence = "# --- contract: x ---\n" + ok_fence
+        gate("a contract fence that opens inside another is an ::error:: line, not a traceback",
+             prepend(rs, fence_in_fence), ["::error::", "rollback-service", "opens inside another"])
+        gate("a non-comment line inside the fence is an ::error:: line, not a traceback",
+             prepend(rs, ok_fence.replace("# requires: []\n", "# requires: []\nstray: 1\n")),
+             ["::error::", "rollback-service", "non-comment line"])
+        gate("a block that is not valid YAML is an ::error:: line, not a traceback",
+             prepend(rs, ok_fence.replace("# requires: []", "# requires: [")),
+             ["::error::", "rollback-service", "not valid YAML"])
+        gate("a block that is not a mapping is an ::error:: line, not a traceback",
+             prepend(rs, "# --- contract: x ---\n# - just\n# - a list\n# --- end contract ---\n"),
+             ["::error::", "rollback-service", "not a mapping"])
+        gate("a wrong-typed value in a requires item (a list for `type`) is an ::error:: line, not a traceback",
+             prepend(rs, "# --- contract: x ---\n# requires:\n#   - id: a\n#     type: [secret]\n# github_token: explicit\n# --- end contract ---\n"),
+             ["::error::", "rollback-service", "`type` must be a single value"])
+        gate("a wrong-typed value in an effect (a list for `type`) is an ::error:: line, not a traceback",
+             prepend(rs, "# --- contract: x ---\n# requires: []\n# effects:\n#   - kind: deletes\n#     type: [secret]\n# github_token: explicit\n# --- end contract ---\n"),
+             ["::error::", "rollback-service", "`type` must be a single value"])
+
         def broken_checker(t):
             (t / "scripts" / "check_contract_drift.py").write_text("import command_calls_missing_module_xyz\n")
-        gate("a checker that exists but fails to import on ANOTHER module is not read as no checker",
-             broken_checker, ["command_calls_missing_module_xyz"], forbid=("no contract drift checker",), script_in_tree=True)
+        gate("a checker that exists but fails to import on ANOTHER module is an ::error:: line naming it, not read as no checker",
+             broken_checker, ["::error::", "command_calls_missing_module_xyz"], forbid=("no contract drift checker", "Traceback"),
+             script_in_tree=True)
 
 
 def main():

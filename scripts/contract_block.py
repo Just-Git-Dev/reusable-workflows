@@ -92,7 +92,31 @@ def extract_block(text: str):
         return None, [f"the contract block is not valid YAML: {e}"]
     if not isinstance(body, dict):
         return None, ["the contract block is not a mapping"]
-    return body, []
+    errs = _scalar_errors(body)
+    return (None, errs) if errs else (body, [])
+
+
+# Fields read as one value (looked up, compared, used as a dict key): a list or a map there would be a
+# TypeError downstream, so it is a finding here, once, at parse time.
+_ENTRY_SCALARS = ("id", "kind", "identity", "type", "permission", "resource", "check", "on_missing",
+                  "when_state", "why_not_runtime", "verdict_step")
+_EFFECT_SCALARS = ("kind", "type", "identity", "target", "halfway", "unguarded_reason")
+
+
+def _scalar_errors(body):
+    errs = []
+
+    def scan(where, item, fields):
+        if isinstance(item, dict):
+            errs.extend(f"{where}: `{k}` must be a single value, not a list or a map"
+                        for k in fields if isinstance(item.get(k), (list, dict)))
+
+    scan("the contract block", body, ("github_token", "github_token_reason"))
+    for key, fields in (("requires", _ENTRY_SCALARS), ("effects", _EFFECT_SCALARS)):
+        items = body.get(key)
+        for i, item in enumerate(items if isinstance(items, list) else []):
+            scan(f"{key}[{i}]", item, fields)
+    return errs
 
 
 def _doc(text):
