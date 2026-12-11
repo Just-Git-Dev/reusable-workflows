@@ -2,9 +2,10 @@
 
 ## Index
 
-178 entries total — 44 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+179 entries total — 45 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
 - `2026-12-11` — [Re-vendor workflow-preflight: rw_pins version groups and holds](#2026-12-11--re-vendor-workflow-preflight-rw_pins-version-groups-and-holds)
+- `2026-12-11` — [Workflow contract: each workflow is a function (owner rulings Q1-Q7, build go)](#2026-12-11--workflow-contract-each-workflow-is-a-function-owner-rulings-q1-q7-build-go)
 - `2026-12-11` — [Consumer C's rehearsal without the paths_ignore workaround is green; TODO closed](#2026-12-11--consumer-cs-rehearsal-without-the-paths_ignore-workaround-is-green-todo-closed)
 - `2026-12-10` — [Deploys take bundle key names from the committed secret-keys.txt, never the bundle (RCA, v7.1.0)](#2026-12-10--deploys-take-bundle-key-names-from-the-committed-secret-keystxt-never-the-bundle-rca-v710)
 - `2026-12-10` — [release-flow v7.0.0: services.json ci[].paths_ignore is a config error (owner ruling)](#2026-12-10--release-flow-v700-servicesjson-cipaths_ignore-is-a-config-error-owner-ruling)
@@ -199,6 +200,38 @@ consumer that adopts `rw_pins` is checked by the same code.
 gives byte-identical output on this repo (50 workflows, 236 uses, 0 findings): this repo's config has no
 `rw_pins`, so no verdict changes. `make ci` green, including `names`. `vendor.sh --check`: 5 compared, 0 drifted.
 No input contract changes, so no tag and no release.
+## 2026-12-11 — Workflow contract: each workflow is a function (owner rulings Q1-Q7, build go)
+
+**Why:** the owner's model (2026-12-11) is that each reusable workflow is a function: the inputs at the
+top are its contract, the workflow checks that the login it was handed can do what it needs, and one
+optional input carries any exception. The 13 free-text `# Required IAM` comments could not be read by
+a tool, two GAR probes trusted an error body, and `catalog.json` misreported 39 jobs' permissions.
+Plan: [plans/2026-12-11-workflow-contract.md](plans/2026-12-11-workflow-contract.md) (revision 8;
+first committed here at revision 5 after four critic rounds, refreshed to revision 8 the same day: the
+build-readiness decisions and the companion secret-read plan's ask 4, which its owner confirmed). The
+owner answered Q1-Q7 and gave the build go on 2026-12-11.
+
+Owner rulings (the owner's answer in brackets; Q4, Q5 and Q7 were "ok" to the recommendation):
+- Q1 (A): each workflow's needs are written as a fixed-shape contract block in its header comment,
+  replacing the free-text comments; the generator fails on a malformed block or on a need with no
+  check step.
+- Q2 (B): the override is `precondition_check` (`strict` or `warn`) plus `precondition_check_reason`,
+  the same name on every workflow.
+- Q3 (A): a release in which a workflow needs a new permission is always a major release, accepting
+  that at least 1 release in 12 would have been one.
+- Q4 (ok, B): a check guarding a step that could stop halfway can never be turned into a warning; it
+  ships switched off outside the two GAR workflows and is switched on in that workflow's strict major.
+  A permission check never stops a rollback (recovery list: `rollback-service` only; additions are the
+  owner's call).
+- Q5 (ok, B): `warn` to `strict` is one major per group, 7 in all, each gated on every calling consumer
+  reporting at least one clean real run with the number of runs examined.
+- Q6 (B): a least-privilege real-run pilot on the 3 secret-reading workflows, as its own plan, after
+  their group ships, in a sandbox project the owner provides.
+- Q7 (ok, A then C): Cloudflare, R2 and npm needs are declared plus a valid-token check; a read probe is
+  added only where a real failure has been recorded.
+
+**Alternatives rejected:** a second contract file per workflow (two files to review, drift); a GCP-only
+override name; minor releases for new permissions; one big strict switch at the end.
 
 ## 2026-12-11 — Consumer C's rehearsal without the paths_ignore workaround is green; TODO closed
 
