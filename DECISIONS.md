@@ -2,8 +2,9 @@
 
 ## Index
 
-183 entries total — 49 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+184 entries total — 50 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-12` — [Contract-block parser, contracts.json and catalog keys land with no adopter (I1b, PR-4)](#2026-12-12--contract-block-parser-contractsjson-and-catalog-keys-land-with-no-adopter-i1b-pr-4)
 - `2026-12-11` — [GAR permission probe: only a 200 whose JSON lists the permission is a grant (RCA, I0)](#2026-12-11--gar-permission-probe-only-a-200-whose-json-lists-the-permission-is-a-grant-rca-i0)
 - `2026-12-11` — [Workflow contract: documentation page and status table (docs only, nothing released)](#2026-12-11--workflow-contract-documentation-page-and-status-table-docs-only-nothing-released)
 - `2026-12-11` — [zizmor: excessive-permissions is hidden by the default persona; PR-2 gates it (owner ruling)](#2026-12-11--zizmor-excessive-permissions-is-hidden-by-the-default-persona-pr-2-gates-it-owner-ruling)
@@ -187,6 +188,21 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-12 — Contract-block parser, contracts.json and catalog keys land with no adopter (I1b, PR-4)
+
+The contract-block parser, the `contract` catalog key, the `probe_types` and `contract_checks` top-level keys and `actions/preconditions/contracts.json` land in PR-4 (unit I1b) with no adopter: no workflow carries a block yet, so every workflow shows `contract: null`, `probe_types` is empty and `contract_checks` is `{drift_rules: null, passed_digest: null}`.
+
+Why now: the parser, the fail-loud rules (unknown keys, `{x}` naming no input, guard and recovery rules, `mode: one` and verdict-step placement, `workflow:` equals the file, the zero-entry rule, `contracts_path`) and the generated `contracts.json` are what the helper action (I2) and the drift gate (I3) are built against. Landing them first, with the red tests of R1b, means those units start from a settled catalog shape and a checked file instead of a guess. Shipping with no adopter keeps the PR free of behaviour change for every consumer: the only new tracked artefact is `contracts.json`, whose content is the empty shape.
+
+Choices a later session should not reopen:
+- `PROBE_TYPES` ships empty. A row arrives with the first adopter, because a row's status is a claim backed by evidence (plan section 5). The tests pass their own table.
+- `RECOVERY_WORKFLOWS` ships as `("rollback-service",)` (plan section 1: "starts as `rollback-service` alone"); `parse_contract` takes it as the keyword `recovery_workflows`, like every other table (build-readiness C6). `recovery_path` is true exactly when the workflow is in that table; the earlier "or an effect carries `unguarded_reason: recovery-path`" form was dropped, the plan does not support it (`workflow_errors` already rejects that reason outside the table).
+- `gen_catalog.contract()` only parses; validation (`workflow_errors`, `contracts_path_check`) runs in `build_all()`. Every finding, including a `ContractError` from `parse_contract` (unclosed or second fence, a `requires` item that is not a map), becomes an `::error::` line naming the workflow, nothing is written, and the exit is 1. PR-4 review fixed the second kind, which had been an uncaught traceback. Review 2 closed the rest of the class: a list or a map where one value belongs (`type: [secret]`) is rejected once, at parse time, in `extract_block`, and a checker that exists but cannot be imported is an `::error::` line, not a traceback; each of these, and the YAML, fence and mapping findings, has a generator gate asserting rc 1, the `::error::` line, and both generated files unchanged. Known exceptions (review 3, all in `TODO.md`): a nested callee's `when` that is not a map still ends in a traceback (rc 1, nothing written: fail-closed, not an `::error::` line); a composite-action block's parse errors are dropped by the "not supported yet" check; `guards_destructive` is not checked to be a boolean.
+- A contract block in a composite `action.yml` is an error for now; action contracts and their `contracts.json` section (`actions: {}`) come with the first adopted action.
+- The checker seam catches only `ModuleNotFoundError` whose `name` is `check_contract_drift`, so a broken checker is never read as "no checker".
+
+Deferred, on purpose: R1c/I1c, the two placement rules that need a login step ("a `mode: requires` step after its login", "a `mode: inputs` step before it"). They need the login steps from `command_calls.reach()` and the generator holds no matcher for the auth action, so they wait for it. The helper-outputs list reads `actions/preconditions/action.yml` once I2 creates it and falls back to the three fixed names (`result`, `http`, `results`) until then.
 
 ## 2026-12-11 — GAR permission probe: only a 200 whose JSON lists the permission is a grant (RCA, I0)
 

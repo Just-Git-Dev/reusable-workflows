@@ -1,0 +1,20 @@
+name: nested-caller
+# --- contract: read by scripts/gen_catalog.py, checked in CI ---
+# requires: []
+# inputs: {}
+# effects: []
+# github_token: explicit
+# --- end contract ---
+on:
+  workflow_call:
+    inputs:
+      sa: {type: string}
+      project: {type: string}
+permissions:
+  contents: read
+jobs:
+  call:
+    uses: ./.github/workflows/CALLEE.yml
+    with:
+      service_account: ${{ inputs.sa }}
+      gcp_project: ${{ inputs.project }}

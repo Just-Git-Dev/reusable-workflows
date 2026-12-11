@@ -487,6 +487,10 @@
       "uses": "Just-Git-Dev/reusable-workflows/actions/sync-bundle-key"
     }
   },
+  "contract_checks": {
+    "drift_rules": null,
+    "passed_digest": null
+  },
   "key_recipients": {
     "distribute-env-secrets": {
       "environment": {
@@ -577,8 +581,10 @@
       "via": "action:rotate-external-secret"
     }
   },
+  "probe_types": {},
   "workflows": {
     "bootstrap-alerts": {
+      "contract": null,
       "inputs": {
         "alerts_dir": {
           "default": "infra/alerts",
@@ -665,6 +671,7 @@
       "workflow": "bootstrap-alerts.yml"
     },
     "bootstrap-cf-dns": {
+      "contract": null,
       "inputs": {
         "cf_zone_name": {
           "default": null,
@@ -726,6 +733,7 @@
       "workflow": "bootstrap-cf-dns.yml"
     },
     "bootstrap-cf-service": {
+      "contract": null,
       "inputs": {
         "certificate_poll_seconds": {
           "default": 15,
@@ -867,6 +875,7 @@
       "workflow": "bootstrap-cf-service.yml"
     },
     "bootstrap-dashboards": {
+      "contract": null,
       "inputs": {
         "dashboard_glob": {
           "default": "dashboard-*.json",
@@ -927,6 +936,7 @@
       "workflow": "bootstrap-dashboards.yml"
     },
     "bootstrap-r2-bucket": {
+      "contract": null,
       "inputs": {
         "account_id": {
           "default": null,
@@ -1009,6 +1019,7 @@
       "workflow": "bootstrap-r2-bucket.yml"
     },
     "ci-go": {
+      "contract": null,
       "inputs": {
         "badge_branch": {
           "default": "",
@@ -1212,6 +1223,7 @@
       "workflow": "ci-go.yml"
     },
     "ci-node": {
+      "contract": null,
       "inputs": {
         "badge_branch": {
           "default": "",
@@ -1445,6 +1457,7 @@
       "workflow": "ci-node.yml"
     },
     "cleanup-cloud-run-revisions": {
+      "contract": null,
       "inputs": {
         "dry_run": {
           "default": true,
@@ -1516,6 +1529,7 @@
       "workflow": "cleanup-cloud-run-revisions.yml"
     },
     "cleanup-gar-images": {
+      "contract": null,
       "inputs": {
         "allow_inert_images": {
           "default": "",
@@ -1647,6 +1661,7 @@
       "workflow": "cleanup-gar-images.yml"
     },
     "cleanup-secret-versions": {
+      "contract": null,
       "inputs": {
         "dry_run": {
           "default": true,
@@ -1744,6 +1759,7 @@
       "workflow": "cleanup-secret-versions.yml"
     },
     "cloud-run-domain-mapping": {
+      "contract": null,
       "inputs": {
         "dns_resolver": {
           "default": "1.1.1.1",
@@ -1811,6 +1827,7 @@
       "workflow": "cloud-run-domain-mapping.yml"
     },
     "cloud-run-update": {
+      "contract": null,
       "inputs": {
         "clear_env_vars": {
           "default": false,
@@ -2054,6 +2071,7 @@
       "workflow": "cloud-run-update.yml"
     },
     "deploy-cloud-run": {
+      "contract": null,
       "inputs": {
         "also_tag_latest": {
           "default": true,
@@ -2293,6 +2311,7 @@
       "workflow": "deploy-cloud-run.yml"
     },
     "deploy-cloudflare-pages": {
+      "contract": null,
       "inputs": {
         "account_id": {
           "default": null,
@@ -2454,6 +2473,7 @@
       "workflow": "deploy-cloudflare-pages.yml"
     },
     "deploy-cloudflare-worker": {
+      "contract": null,
       "inputs": {
         "build_cache": {
           "default": false,
@@ -2598,6 +2618,7 @@
       "workflow": "deploy-cloudflare-worker.yml"
     },
     "deploy-cluster-keyed": {
+      "contract": null,
       "inputs": {
         "app_version": {
           "default": "",
@@ -2818,6 +2839,7 @@
       "workflow": "deploy-cluster-keyed.yml"
     },
     "deploy-env-lint": {
+      "contract": null,
       "inputs": {
         "deploy_dir": {
           "default": "deploy",
@@ -2844,6 +2866,7 @@
       "workflow": "deploy-env-lint.yml"
     },
     "deploy-gke-service": {
+      "contract": null,
       "inputs": {
         "app_version": {
           "default": "",
@@ -3063,6 +3086,7 @@
       "workflow": "deploy-gke-service.yml"
     },
     "distribute-env-secrets": {
+      "contract": null,
       "inputs": {
         "client_id": {
           "default": "",
@@ -3124,6 +3148,7 @@
       "workflow": "distribute-env-secrets.yml"
     },
     "ensure-turnstile": {
+      "contract": null,
       "inputs": {
         "client_id": {
           "default": "",
@@ -3233,6 +3258,7 @@
       "workflow": "ensure-turnstile.yml"
     },
     "env-up": {
+      "contract": null,
       "inputs": {
         "client_id": {
           "default": "",
@@ -3474,6 +3500,7 @@
       "workflow": "env-up.yml"
     },
     "manage-config-secrets": {
+      "contract": null,
       "inputs": {
         "checkout_ref": {
           "default": "",
@@ -3607,6 +3634,7 @@
       "workflow": "manage-config-secrets.yml"
     },
     "neon-backup": {
+      "contract": null,
       "inputs": {
         "bundle_secret": {
           "default": "app-secrets",
@@ -3721,6 +3749,7 @@
       "workflow": "neon-backup.yml"
     },
     "promote-image": {
+      "contract": null,
       "inputs": {
         "also_tag_latest": {
           "default": false,
@@ -3962,6 +3991,7 @@
       "workflow": "promote-image.yml"
     },
     "publish-r2-artifact": {
+      "contract": null,
       "inputs": {
         "account_id": {
           "default": null,
@@ -4053,6 +4083,7 @@
       "workflow": "publish-r2-artifact.yml"
     },
     "release-drafts": {
+      "contract": null,
       "inputs": {
         "allowed": {
           "default": null,
@@ -4125,6 +4156,7 @@
       "workflow": "release-drafts.yml"
     },
     "release-plan": {
+      "contract": null,
       "inputs": {
         "allowed": {
           "default": null,
@@ -4252,6 +4284,7 @@
       "workflow": "release-plan.yml"
     },
     "release-pr-check": {
+      "contract": null,
       "inputs": {
         "allowed": {
           "default": null,
@@ -4288,6 +4321,7 @@
       "workflow": "release-pr-check.yml"
     },
     "release-publish": {
+      "contract": null,
       "inputs": {
         "allowed": {
           "default": null,
@@ -4407,6 +4441,7 @@
       "workflow": "release-publish.yml"
     },
     "repos-create": {
+      "contract": null,
       "inputs": {
         "client-id": {
           "default": "",
@@ -4452,6 +4487,7 @@
       "workflow": "repos-create.yml"
     },
     "repos-deploy-scope": {
+      "contract": null,
       "inputs": {
         "environment": {
           "default": "repo-admin",
@@ -4507,6 +4543,7 @@
       "workflow": "repos-deploy-scope.yml"
     },
     "repos-environments": {
+      "contract": null,
       "inputs": {
         "client_id": {
           "default": "",
@@ -4554,6 +4591,7 @@
       "workflow": "repos-environments.yml"
     },
     "repos-register-check": {
+      "contract": null,
       "inputs": {
         "register": {
           "default": "repos.yaml",
@@ -4578,6 +4616,7 @@
       "workflow": "repos-register-check.yml"
     },
     "repos-secrets": {
+      "contract": null,
       "inputs": {
         "environment": {
           "default": "repo-admin",
@@ -4639,6 +4678,7 @@
       "workflow": "repos-secrets.yml"
     },
     "repos-service-accounts": {
+      "contract": null,
       "inputs": {
         "environment": {
           "default": "repo-admin",
@@ -4688,6 +4728,7 @@
       "workflow": "repos-service-accounts.yml"
     },
     "repos-settings": {
+      "contract": null,
       "inputs": {
         "client-id": {
           "default": "",
@@ -4733,6 +4774,7 @@
       "workflow": "repos-settings.yml"
     },
     "repos-variables": {
+      "contract": null,
       "inputs": {
         "client-id": {
           "default": "",
@@ -4778,6 +4820,7 @@
       "workflow": "repos-variables.yml"
     },
     "repos-wif-link": {
+      "contract": null,
       "inputs": {
         "environment": {
           "default": "repo-admin",
@@ -4839,6 +4882,7 @@
       "workflow": "repos-wif-link.yml"
     },
     "retire-gar-packages": {
+      "contract": null,
       "inputs": {
         "dry_run": {
           "default": true,
@@ -4902,6 +4946,7 @@
       "workflow": "retire-gar-packages.yml"
     },
     "rollback-service": {
+      "contract": null,
       "inputs": {
         "app_version": {
           "default": "",
@@ -5137,6 +5182,7 @@
       "workflow": "rollback-service.yml"
     },
     "rotate-cloudflare-token": {
+      "contract": null,
       "inputs": {
         "expiry_warn_days": {
           "default": "30",
@@ -5187,6 +5233,7 @@
       "workflow": "rotate-cloudflare-token.yml"
     },
     "rotate-external-secret": {
+      "contract": null,
       "inputs": {
         "cf_account_id": {
           "default": null,
@@ -5332,6 +5379,7 @@
       "workflow": "rotate-external-secret.yml"
     },
     "rotate-signing-keypair": {
+      "contract": null,
       "inputs": {
         "bootstrap": {
           "default": false,
@@ -5451,6 +5499,7 @@
       "workflow": "rotate-signing-keypair.yml"
     },
     "run-db-job": {
+      "contract": null,
       "inputs": {
         "args": {
           "default": "",
@@ -5580,6 +5629,7 @@
       "workflow": "run-db-job.yml"
     },
     "service-alerts": {
+      "contract": null,
       "inputs": {
         "channel_file": {
           "default": "infra/alerts/email-channel.yaml",
@@ -5648,6 +5698,7 @@
       "workflow": "service-alerts.yml"
     },
     "sync-bundle-key": {
+      "contract": null,
       "inputs": {
         "bundle_secret": {
           "default": "app-secrets",
@@ -5785,6 +5836,7 @@
       "workflow": "sync-bundle-key.yml"
     },
     "validate-alerts": {
+      "contract": null,
       "inputs": {
         "alerts_dir": {
           "default": "infra/alerts",
@@ -5850,6 +5902,7 @@
       "workflow": "validate-alerts.yml"
     },
     "verify-metrics-arrival": {
+      "contract": null,
       "inputs": {
         "cloud_run_service": {
           "default": "",

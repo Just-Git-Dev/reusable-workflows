@@ -25,6 +25,17 @@ from pathlib import Path
 
 import yaml
 
+# The tests load this file by path, so its own folder is not on sys.path yet (build-readiness C6).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contract_block  # noqa: E402
+
+try:  # absent means no checker; any OTHER import failure is a broken checker and must stop the run
+    import check_contract_drift  # type: ignore  # noqa: E402
+except ModuleNotFoundError as _e:
+    if _e.name != "check_contract_drift":
+        raise SystemExit(f"::error::scripts/check_contract_drift.py exists but cannot be imported: {_e}")
+    check_contract_drift = None
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 CATALOG = ROOT / "catalog.json"
@@ -163,8 +174,9 @@ def _loader(root: Path):
     return load
 
 
-def contract(path: Path) -> dict | None:
-    doc = yaml.safe_load(path.read_text())
+def contract(path: Path, waived_sites: dict | None = None) -> dict | None:
+    text = path.read_text()
+    doc = yaml.safe_load(text)
     # `on:` parses as boolean True in YAML 1.1 — accept either spelling.
     triggers = doc.get("on", doc.get(True)) or {}
     if "workflow_call" not in triggers:
@@ -221,6 +233,8 @@ def contract(path: Path) -> dict | None:
         "secrets": secrets,
         "outputs": outputs,
         "jobs": jobs,
+        # Always present: None = not adopted. Validation (workflow_errors) runs in build().
+        "contract": contract_block.parse_contract(text, path.stem, _loader(ROOT), waived_sites=waived_sites),
     }
 
 
@@ -250,15 +264,45 @@ def action_contract(path: Path) -> dict:
     }
 
 
-def build() -> dict:
-    entries = {}
-    for path in sorted(WORKFLOWS.glob("*.yml")):
-        c = contract(path)
+def _helper_outputs() -> tuple:
+    """The outputs actions/preconditions declares, from its action.yml once that exists."""
+    p = ACTIONS / "preconditions" / "action.yml"
+    if p.is_file():
+        return tuple((yaml.safe_load(p.read_text()) or {}).get("outputs") or {})
+    return contract_block.HELPER_OUTPUTS
+
+
+def build_all() -> tuple[dict, dict]:
+    """(catalog, contracts.json content). Fails loudly (SystemExit, nothing written) on any contract finding."""
+    paths = sorted(WORKFLOWS.glob("*.yml"))
+    waived = check_contract_drift.waived_sites() if check_contract_drift else {}
+    entries, errors = {}, []
+    for path in paths:
+        try:
+            c = contract(path, waived)
+        except contract_block.ContractError as e:  # a malformed block: an ::error:: line, not a traceback
+            errors.append(str(e))
+            continue
         if c:
             entries[path.stem] = c
     actions = {p.parent.name: action_contract(p) for p in sorted(ACTIONS.glob("*/action.yml"))}
-    texts = {p.stem: p.read_text() for p in sorted(WORKFLOWS.glob("*.yml")) if p.stem in entries}
-    return {
+    texts = {p.stem: p.read_text() for p in paths if p.stem in entries}
+    for stem, text in sorted(texts.items()):
+        errors += [f"{stem}: {e}" for e in contract_block.workflow_errors(text, stem, helper_outputs=_helper_outputs())]
+    files = {f".github/workflows/{p.name}": p.read_text() for p in paths}
+    files.update({str(p.relative_to(ROOT)): p.read_text() for p in sorted(ACTIONS.glob("*/action.yml"))})
+    errors += contract_block.contracts_path_check(files)["errors"]
+    for rel, text in files.items():
+        if rel.startswith("actions/") and contract_block.extract_block(text)[0] is not None:
+            errors.append(f"{rel}: a contract block in a composite action is not supported yet")
+    if errors:
+        raise SystemExit("\n".join(f"::error::{e}" for e in errors))
+    contracts = {s: e["contract"] for s, e in entries.items()}
+    try:
+        checks = contract_block.contract_checks(contracts, check_contract_drift)
+    except contract_block.ContractError as e:
+        raise SystemExit(f"::error::{e}")
+    catalog = {
         "actions": actions,
         "key_recipients": key_recipients(texts, _loader(ROOT)),
         "$comment": (
@@ -269,7 +313,18 @@ def build() -> dict:
             "so this file cannot go stale between releases."
         ),
         "workflows": entries,
+        "probe_types": contract_block.PROBE_TYPES,
+        "contract_checks": checks,
     }
+    return catalog, contract_block.contracts_json({"workflows": contracts, "actions": {}})
+
+
+def build() -> dict:
+    return build_all()[0]
+
+
+def _render(obj: dict) -> str:
+    return json.dumps(obj, indent=2, sort_keys=True) + "\n"
 
 
 def main() -> int:
@@ -277,7 +332,9 @@ def main() -> int:
     if "--root" in sys.argv:  # a copy of the tree: the tests regenerate there, never in the repo
         ROOT = Path(sys.argv[sys.argv.index("--root") + 1]).resolve()
         WORKFLOWS, CATALOG, ACTIONS = ROOT / ".github" / "workflows", ROOT / "catalog.json", ROOT / "actions"
-    fresh = json.dumps(build(), indent=2, sort_keys=True) + "\n"
+    cat, cj = build_all()
+    fresh, fresh_cj = _render(cat), _render(cj)
+    cj_path = ACTIONS / "preconditions" / "contracts.json"
     if "--check" in sys.argv:
         if not CATALOG.exists():
             print("::error::catalog.json is missing — run scripts/gen_catalog.py")
@@ -288,10 +345,18 @@ def main() -> int:
                 "without regenerating it. Run: python3 scripts/gen_catalog.py"
             )
             return 1
-        print(f"catalog.json is current ({len(build()['workflows'])} workflows, {len(build()['actions'])} actions)")
+        if not cj_path.exists() or cj_path.read_text() != fresh_cj:
+            print(
+                "::error::actions/preconditions/contracts.json is missing or stale — "
+                "run: python3 scripts/gen_catalog.py"
+            )
+            return 1
+        print(f"catalog.json is current ({len(cat['workflows'])} workflows, {len(cat['actions'])} actions)")
         return 0
     CATALOG.write_text(fresh)
-    print(f"wrote {CATALOG.relative_to(ROOT)} ({len(build()['workflows'])} workflows, {len(build()['actions'])} actions)")
+    cj_path.parent.mkdir(parents=True, exist_ok=True)
+    cj_path.write_text(fresh_cj)
+    print(f"wrote {CATALOG.relative_to(ROOT)} and {cj_path.relative_to(ROOT)} ({len(cat['workflows'])} workflows, {len(cat['actions'])} actions)")
     return 0
 
 
