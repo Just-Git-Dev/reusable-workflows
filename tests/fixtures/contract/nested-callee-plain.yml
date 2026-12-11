@@ -1,0 +1,14 @@
+name: nested-callee-plain
+on:
+  workflow_call:
+    inputs:
+      service_account: {type: string}
+      gcp_project: {type: string}
+permissions:
+  contents: read
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+        shell: bash

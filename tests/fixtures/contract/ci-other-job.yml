@@ -1,0 +1,11 @@
+name: ci
+on: [push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./actions/preconditions
+        with:
+          workflow: fixture
+          mode: inputs
+          contracts_path: tests/fixtures/preconditions/contracts.json

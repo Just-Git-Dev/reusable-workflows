@@ -1,0 +1,28 @@
+name: nested-callee
+# --- contract: read by scripts/gen_catalog.py, checked in CI ---
+# requires:
+#   - id: bundle-read
+#     kind: gcp-iam
+#     identity: service_account
+#     type: secret
+#     permission: secretmanager.versions.access
+#     resource: projects/{gcp_project}/secrets/BUNDLE
+#     check: runtime
+#     on_missing: fail
+# inputs: {}
+# effects: []
+# github_token: explicit
+# --- end contract ---
+on:
+  workflow_call:
+    inputs:
+      service_account: {type: string}
+      gcp_project: {type: string}
+permissions:
+  contents: read
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+        shell: bash
