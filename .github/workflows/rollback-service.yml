@@ -235,8 +235,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
-  deployments: write
 
 concurrency:
   # Serialize with normal promotes AND other rollbacks for the same target so the
@@ -251,6 +249,10 @@ env:
 
 jobs:
   rollback:
+    permissions:
+      contents: read
+      id-token: write
+      deployments: write
     name: rollback · roll ${{ inputs.deploy_target }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}

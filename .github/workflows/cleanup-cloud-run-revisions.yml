@@ -73,7 +73,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   # Never let two prunes of the same project/region race on a delete-set
@@ -88,6 +87,9 @@ env:
 
 jobs:
   prune:
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     # '' must mean NO environment; the `|| null` form guarantees it (same as bootstrap-cf-service).
     environment: ${{ inputs.environment != '' && inputs.environment || null }}

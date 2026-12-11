@@ -644,7 +644,11 @@
       "jobs": {
         "apply": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Bootstrap Cloud Monitoring alerts (reusable)",
@@ -702,7 +706,10 @@
       "jobs": {
         "bootstrap": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         }
       },
       "name": "Bootstrap Cloudflare zone DNS + Origin Rules (reusable)",
@@ -838,7 +845,11 @@
       "jobs": {
         "bootstrap": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Bootstrap a public hostname for a Cloud Run service (reusable)",
@@ -897,7 +908,11 @@
       "jobs": {
         "apply": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Bootstrap Cloud Monitoring dashboards (reusable)",
@@ -971,7 +986,10 @@
       "jobs": {
         "bootstrap": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         }
       },
       "name": "Bootstrap Cloudflare R2 public bucket (reusable)",
@@ -1164,19 +1182,22 @@
       "jobs": {
         "badges": {
           "conditional": true,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": "inherits-caller",
+          "permissions_source": "caller"
         },
         "go": {
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         },
         "go-db": {
           "conditional": true,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Go CI \u2014 build, vet, test, lint (reusable)",
@@ -1394,19 +1415,22 @@
       "jobs": {
         "badges": {
           "conditional": true,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": "inherits-caller",
+          "permissions_source": "caller"
         },
         "node": {
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         },
         "node-db": {
           "conditional": true,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Node/React CI \u2014 install, lint, test, build (reusable)",
@@ -1474,7 +1498,11 @@
       "jobs": {
         "prune": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Cleanup Cloud Run revisions (reusable)",
@@ -1601,7 +1629,11 @@
       "jobs": {
         "cleanup": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Cleanup GAR images (reusable)",
@@ -1692,7 +1724,11 @@
       "jobs": {
         "cleanup": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Cleanup Secret Manager versions (reusable)",
@@ -1764,7 +1800,8 @@
           "declared_permissions": {
             "contents": "read",
             "id-token": "write"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "cloud-run-domain-mapping",
@@ -2001,7 +2038,11 @@
       "jobs": {
         "update": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Update a Cloud Run service's configuration (reusable)",
@@ -2234,7 +2275,12 @@
       "jobs": {
         "deploy": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "deployments": "write",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Build and deploy to Cloud Run (reusable)",
@@ -2384,7 +2430,10 @@
       "jobs": {
         "deploy": {
           "conditional": true,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         }
       },
       "name": "Deploy to Cloudflare Pages (reusable)",
@@ -2524,7 +2573,10 @@
       "jobs": {
         "deploy": {
           "conditional": true,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         }
       },
       "name": "Deploy a Cloudflare Worker (reusable)",
@@ -2737,7 +2789,11 @@
       "jobs": {
         "deploy": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "packages": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Key-based multi-cloud cluster deploy (reusable)",
@@ -2773,7 +2829,10 @@
       "jobs": {
         "lint": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         }
       },
       "name": "Lint deploy env files (reusable)",
@@ -2982,7 +3041,12 @@
       "jobs": {
         "deploy": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "deployments": "write",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Build and deploy a GKE service (reusable)",
@@ -3034,7 +3098,10 @@
       "jobs": {
         "distribute": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         }
       },
       "name": "distribute-env-secrets",
@@ -3140,7 +3207,10 @@
       "jobs": {
         "ensure": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         }
       },
       "name": "ensure-turnstile",
@@ -3303,49 +3373,85 @@
           "declared_permissions": {
             "contents": "read",
             "id-token": "write"
-          }
+          },
+          "permissions_source": "job"
         },
         "doctor-github": {
           "conditional": false,
           "declared_permissions": {
             "actions": "read",
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         },
         "domain-mappings": {
           "conditional": true,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "actions": "read",
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         },
         "f5-wif-link": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "actions": "read",
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         },
         "f6-service-accounts": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "actions": "read",
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         },
         "f7-deploy-scope": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "actions": "read",
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         },
         "f8-secrets": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "actions": "read",
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         },
         "f9-environments": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "actions": "read",
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         },
         "turnstile": {
           "conditional": true,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "actions": "read",
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         },
         "verdict": {
           "conditional": true,
           "declared_permissions": {
             "contents": "read",
             "id-token": "write"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "env-up (reusable)",
@@ -3475,7 +3581,11 @@
       "jobs": {
         "manage": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Manage config & secrets (reusable)",
@@ -3592,7 +3702,11 @@
       "jobs": {
         "backup": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Postgres logical backup \u2192 artifact (reusable)",
@@ -3822,7 +3936,12 @@
       "jobs": {
         "promote": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "deployments": "write",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Promote an existing image without rebuilding (reusable)",
@@ -3902,11 +4021,17 @@
       "jobs": {
         "latest": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         },
         "upload": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         }
       },
       "name": "Publish an artifact to Cloudflare R2 (reusable)",
@@ -3971,13 +4096,15 @@
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         },
         "verdict": {
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Release drafts (reusable)",
@@ -4080,19 +4207,22 @@
             "checks": "read",
             "contents": "read",
             "pull-requests": "read"
-          }
+          },
+          "permissions_source": "job"
         },
         "resolve": {
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         },
         "service-gates": {
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Release plan (reusable)",
@@ -4147,7 +4277,8 @@
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Release PR check (reusable)",
@@ -4206,50 +4337,58 @@
           "conditional": true,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         },
         "publish-2": {
           "conditional": true,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         },
         "publish-3": {
           "conditional": true,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         },
         "publish-4": {
           "conditional": true,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         },
         "publish-5": {
           "conditional": true,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         },
         "publish-6": {
           "conditional": true,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         },
         "report": {
           "conditional": true,
           "declared_permissions": {
             "contents": "read",
             "pull-requests": "write"
-          }
+          },
+          "permissions_source": "job"
         },
         "verdict": {
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Release publish (reusable)",
@@ -4293,7 +4432,8 @@
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Repos create (reusable)",
@@ -4356,7 +4496,8 @@
           "declared_permissions": {
             "contents": "read",
             "id-token": "write"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "repos-deploy-scope",
@@ -4391,7 +4532,8 @@
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Repos environments (reusable)",
@@ -4425,7 +4567,8 @@
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Repos register check (reusable)",
@@ -4485,7 +4628,8 @@
           "declared_permissions": {
             "contents": "read",
             "id-token": "write"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "repos-secrets",
@@ -4533,7 +4677,8 @@
           "declared_permissions": {
             "contents": "read",
             "id-token": "write"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "repos-service-accounts",
@@ -4568,7 +4713,8 @@
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Repos settings (reusable)",
@@ -4612,7 +4758,8 @@
           "conditional": false,
           "declared_permissions": {
             "contents": "read"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Repos variables (reusable)",
@@ -4681,7 +4828,8 @@
           "declared_permissions": {
             "contents": "read",
             "id-token": "write"
-          }
+          },
+          "permissions_source": "job"
         }
       },
       "name": "repos-wif-link",
@@ -4738,7 +4886,11 @@
       "jobs": {
         "retire": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Retire GAR packages (reusable)",
@@ -4959,7 +5111,12 @@
       "jobs": {
         "rollback": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "deployments": "write",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Roll a service back onto a prior image (reusable)",
@@ -5009,7 +5166,10 @@
       "jobs": {
         "check": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         }
       },
       "name": "Rotate Cloudflare API token \u2014 nag (reusable)",
@@ -5146,7 +5306,10 @@
       "jobs": {
         "rotate": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read"
+          },
+          "permissions_source": "workflow"
         }
       },
       "name": "Rotate a secret shared with an external system (reusable)",
@@ -5270,7 +5433,11 @@
       "jobs": {
         "rotate": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Rotate an asymmetric signing keypair (reusable)",
@@ -5397,7 +5564,11 @@
       "jobs": {
         "run": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Run a Cloud Run Job \u2014 migrations and one-shot tasks (reusable)",
@@ -5456,7 +5627,11 @@
       "jobs": {
         "alerts": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Service alerts from an AlertSpec (reusable)",
@@ -5586,7 +5761,12 @@
       "jobs": {
         "sync": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "actions": "read",
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Sync keys into Secret Manager bundle (reusable)",
@@ -5652,7 +5832,11 @@
       "jobs": {
         "validate": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Validate Cloud Monitoring alert policies (reusable)",
@@ -5719,7 +5903,11 @@
       "jobs": {
         "verify": {
           "conditional": false,
-          "declared_permissions": "inherits-caller"
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
         }
       },
       "name": "Verify metrics arrival (reusable)",

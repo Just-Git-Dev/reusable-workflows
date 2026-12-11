@@ -174,7 +174,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
   actions: read   # step S0 reads the environment's branch policy
 
 concurrency:
@@ -199,6 +198,10 @@ env:
 
 jobs:
   sync:
+    permissions:
+      contents: read
+      id-token: write
+      actions: read   # step S0 reads the environment's branch policy
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: ${{ inputs.environment }}

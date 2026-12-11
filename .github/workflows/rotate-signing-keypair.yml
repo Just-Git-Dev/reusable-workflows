@@ -126,7 +126,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   # ONE lock across all three bundle writers. sync-bundle-key,
@@ -149,6 +148,9 @@ env:
 
 jobs:
   rotate:
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:

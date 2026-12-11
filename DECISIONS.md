@@ -2,9 +2,11 @@
 
 ## Index
 
-180 entries total — 46 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+182 entries total — 48 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
 - `2026-12-11` — [Workflow contract: documentation page and status table (docs only, nothing released)](#2026-12-11--workflow-contract-documentation-page-and-status-table-docs-only-nothing-released)
+- `2026-12-11` — [zizmor: excessive-permissions is hidden by the default persona; PR-2 gates it (owner ruling)](#2026-12-11--zizmor-excessive-permissions-is-hidden-by-the-default-persona-pr-2-gates-it-owner-ruling)
+- `2026-12-11` — [catalog: declared_permissions is the effective GITHUB_TOKEN grant, with permissions_source (RCA)](#2026-12-11--catalog-declared_permissions-is-the-effective-github_token-grant-with-permissions_source-rca)
 - `2026-12-11` — [Re-vendor workflow-preflight: rw_pins version groups and holds](#2026-12-11--re-vendor-workflow-preflight-rw_pins-version-groups-and-holds)
 - `2026-12-11` — [Workflow contract: each workflow is a function (owner rulings Q1-Q7, build go)](#2026-12-11--workflow-contract-each-workflow-is-a-function-owner-rulings-q1-q7-build-go)
 - `2026-12-11` — [Consumer C's rehearsal without the paths_ignore workaround is green; TODO closed](#2026-12-11--consumer-cs-rehearsal-without-the-paths_ignore-workaround-is-green-todo-closed)
@@ -192,6 +194,28 @@
 **Why:** the design and the owner's rulings are in [Workflow contract: each workflow is a function (owner rulings Q1-Q7, build go)](#2026-12-11--workflow-contract-each-workflow-is-a-function-owner-rulings-q1-q7-build-go) (2026-12-11, this file). Documentation comes before the red tests and the code, so consumers can read what is planned, and the status table keeps the page honest: a row has three states (`planned`, `on main, not yet released`, `released in vX.Y.Z`): the pull request that ships a part sets `on main, not yet released`, and the release commit that cuts the tag sets `released in vX.Y.Z`, so no row names a tag that does not exist. Nothing in the page is in a release yet. No workflow, action, catalog or test changes here.
 
 **Owner rulings taken during the page's review (2026-12-11, plan revision 9, refreshed here):** (1) Q3 applies now, to every reusable workflow: a release in which any workflow starts needing a permission it did not need before is a major release, with no wait for contract blocks; README Versioning and `docs/PLATFORM.md` section 7 say so. (2) When the PR-time checker rule ships, its status row names the copy a consumer takes, `scripts/workflow_preflight.py` at an RW tag. Also corrected: five workflows (not four) take `service_account` as optional.
+
+## 2026-12-11 — zizmor: excessive-permissions is hidden by the default persona; PR-2 gates it (owner ruling)
+
+**Ruling (owner, 2026-12-11): widen PR-2 so `excessive-permissions` is an active check.** While confirming the zizmor audit for the grant fix, a positive control showed that `make zizmor` (default persona) reports NOTHING for `permissions: write-all`, at workflow level or on the job, in a `workflow_call` workflow (zizmor 1.31.1). The rule is hidden as a pedantic finding. So "zizmor is green" never covered grants. With `--persona pedantic` the same tree has 31 findings (auditor gives the same 31 plus other rules).
+
+**Mechanism.** zizmor has no per-rule persona, so `make zizmor` now also runs `scripts/zizmor_excessive_permissions.py`: a second run with `--persona pedantic --format json`, filtered to `excessive-permissions` findings that `zizmor.yml` does not ignore. Every other pedantic rule is dropped, so none can fail or add noise. It prints how many files it examined and refuses 0. Two fixtures in `tests/fixtures/zizmor-excessive-permissions/` (`write-all` at workflow level, and on the job, both `workflow_call`) are a positive control: if either is not reported the script exits 1 ("gate is INACTIVE"), so the check cannot go quietly inactive again.
+
+**Resolution of the 31 findings.** 27 are relocations: in 23 workflows the grant sat at workflow level (id-token, deployments, packages, or contents: write for release) and is now in the job's own block with the same scope, so the effective grant is identical and no caller is affected; `permissions_source` in the catalog moves from workflow to job. `env-up.yml` is also a relocation, not a removal: five of its jobs call reusable workflows whose jobs declare `id-token: write`, so the caller job must keep it (a caller's grant caps the callee); those five jobs (f6-service-accounts, f5-wif-link, f7-deploy-scope, f8-secrets, domain-mappings) now carry it, and the other jobs (f9-environments, turnstile) no longer inherit it, which narrows them. 4 are waivers in `zizmor.yml` for `ci-go.yml` and `ci-node.yml`: their badge jobs have no permissions block on purpose and inherit the caller's grant (2026-08-11); a top-level block would cap them below the caller's grant and break the badge push. `undocumented-permissions` and `anonymous-definition` are untouched.
+
+**Why it wasn't caught earlier.** The rule was hidden by the default persona, and a green `make zizmor` was read as "grants audited".
+
+## 2026-12-11 — catalog: declared_permissions is the effective GITHUB_TOKEN grant, with permissions_source (RCA)
+
+**Symptom.** `catalog.json` reported `declared_permissions: inherits-caller` for a job that has no `permissions:` block of its own, although its workflow sets a top-level `permissions:`. A caller reading the catalog (and `AGENTS.md`) concluded the job takes whatever the caller grants, and could grant less than the job really runs with.
+
+**Root cause.** `scripts/gen_catalog.py` read only the job's own block (`job.get("permissions", "inherits-caller")`) and never the workflow-level one. A job with no block of its own gets the workflow's top-level grant, not the caller's, so the string was wrong for every such job.
+
+**Why it wasn't caught.** No test covered the grant fields, and the catalog check only compares the generator's output with the file, so a wrong rule regenerates cleanly. `AGENTS.md` described the wrong rule and reviewers read it as the contract.
+
+**Fix.** `declared_permissions` keeps its name and now holds the EFFECTIVE grant: the job's own block, else the workflow-level block, else `inherits-caller`. A new sibling key `permissions_source` (`job`, `workflow` or `caller`) says which. The key set only grows by one, but the VALUE of `declared_permissions` changed for jobs with no block of their own: 39 of 72 catalog jobs now show the workflow-level grant instead of `inherits-caller` (only the two badge jobs still inherit). Readers of the key inside this repo are `AGENTS.md` only (reworded first); readers in consumer repos are UNVERIFIED, so the release note must say in words that the value changed. `permissions: {}` is kept as a grant of nothing, not as `inherits-caller`.
+
+**Prevention.** `tests/run_gen_catalog_tests.py` pins the three sources, the empty block and the scalar form, and that every catalog job carries `permissions_source`. The red and the green land in one PR.
 
 ## 2026-12-11 — Re-vendor workflow-preflight: rw_pins version groups and holds
 

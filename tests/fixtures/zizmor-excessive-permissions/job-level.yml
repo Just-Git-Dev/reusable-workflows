@@ -1,0 +1,11 @@
+# Positive control for scripts/zizmor_excessive_permissions.py: write-all on the JOB.
+name: control-job-level
+on: workflow_call
+permissions: {}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    permissions: write-all
+    steps:
+      - run: echo hi
+        shell: bash

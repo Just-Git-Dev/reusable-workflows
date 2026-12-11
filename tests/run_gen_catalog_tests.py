@@ -240,7 +240,43 @@ def generator_cases():
               fresh["key_recipients"].get("distribute-env-secrets"))
 
 
+def grant_cases():
+    print("\ngrants: effective GITHUB_TOKEN permissions per job")
+    head = "name: t\non:\n  workflow_call:\n"
+    with tempfile.TemporaryDirectory(dir=ROOT / ".scratch" if (ROOT / ".scratch").is_dir() else None) as d:
+        def jobs_of(body):
+            p = Path(d) / "t.yml"
+            p.write_text(head + body)
+            return gc.contract(p)["jobs"]
+
+        j = jobs_of("permissions:\n  contents: read\njobs:\n  a:\n    runs-on: x\n    steps: []\n")["a"]
+        check("workflow-level block is the effective grant of a job with none",
+              j.get("declared_permissions") == {"contents": "read"} and j.get("permissions_source") == "workflow", j)
+
+        j = jobs_of("permissions:\n  contents: read\njobs:\n  a:\n    runs-on: x\n    permissions:\n      id-token: write\n    steps: []\n")["a"]
+        check("a job's own block wins over the workflow's",
+              j.get("declared_permissions") == {"id-token": "write"} and j.get("permissions_source") == "job", j)
+
+        j = jobs_of("jobs:\n  a:\n    runs-on: x\n    steps: []\n")["a"]
+        check("no block anywhere is inherits-caller from the caller",
+              j.get("declared_permissions") == "inherits-caller" and j.get("permissions_source") == "caller", j)
+
+        j = jobs_of("permissions: {}\njobs:\n  a:\n    runs-on: x\n    steps: []\n")["a"]
+        check("an empty workflow-level block is a grant of nothing, not inherits-caller",
+              j.get("declared_permissions") == {} and j.get("permissions_source") == "workflow", j)
+
+        j = jobs_of("permissions: read-all\njobs:\n  a:\n    runs-on: x\n    steps: []\n")["a"]
+        check("a scalar workflow-level grant is carried through",
+              j.get("declared_permissions") == "read-all" and j.get("permissions_source") == "workflow", j)
+
+    cat = json.loads((ROOT / "catalog.json").read_text())
+    jobs = [j for w in cat["workflows"].values() for j in w["jobs"].values()] if isinstance(cat.get("workflows"), dict) \
+        else [j for w in cat["workflows"] for j in w["jobs"].values()]
+    check("every catalog job has permissions_source", bool(jobs) and all("permissions_source" in j for j in jobs), len(jobs))
+
+
 def main():
+    grant_cases()
     trace_cases()
     env_cases()
     generator_cases()

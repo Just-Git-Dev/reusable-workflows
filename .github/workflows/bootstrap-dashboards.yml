@@ -62,7 +62,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: bootstrap-dashboards-${{ inputs.gcp_project }}
@@ -75,6 +74,9 @@ env:
 
 jobs:
   apply:
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:

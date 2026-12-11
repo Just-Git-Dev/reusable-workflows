@@ -245,8 +245,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
-  deployments: write
 
 concurrency:
   # Never cancel an in-flight deploy of the same service. build_only runs mutate
@@ -262,6 +260,10 @@ env:
 
 jobs:
   deploy:
+    permissions:
+      contents: read
+      id-token: write
+      deployments: write
     name: build · push · ${{ inputs.build_only && 'build-only' || inputs.deploy_mode }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}

@@ -240,7 +240,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   # Per service: two concurrent updates race to create revisions, and the loser's config is
@@ -255,6 +254,9 @@ env:
 
 jobs:
   update:
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}
     defaults:

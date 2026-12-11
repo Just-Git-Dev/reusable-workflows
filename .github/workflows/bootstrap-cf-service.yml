@@ -169,7 +169,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   # Per hostname: two runs against one hostname would race on the same DNS record and the
@@ -185,6 +184,9 @@ env:
 
 jobs:
   bootstrap:
+    permissions:
+      contents: read
+      id-token: write
     # '' must mean NO environment; the `|| null` form guarantees it (no repo precedent for '').
     environment: ${{ inputs.environment != '' && inputs.environment || null }}
     runs-on: ubuntu-latest

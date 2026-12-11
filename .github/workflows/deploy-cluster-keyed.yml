@@ -218,7 +218,6 @@ on:
 
 permissions:
   contents: read
-  packages: write # ghcr push with the workflow token
 
 concurrency:
   group: deploy-keyed-${{ inputs.cluster_name }}-${{ inputs.namespace }}-${{ inputs.svc_name }}
@@ -231,6 +230,9 @@ env:
 
 jobs:
   deploy:
+    permissions:
+      contents: read
+      packages: write # ghcr push with the workflow token
     name: build · push · ${{ inputs.deploy_method }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}
