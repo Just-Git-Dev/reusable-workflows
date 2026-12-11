@@ -219,4 +219,3 @@ Proposed homes in brackets; move them and delete this section.
   [docs/PLATFORM.md]
 - actions/rotate-external-secret/action.yml:159 still pins create-github-app-token 64ab729a (v3.3.0); not covered by the release-flow mint test, bump separately
 - cleanup-gar-images.yml (step "probe update permission", ~L789) and retire-gar-packages.yml (~L246) call testIamPermissions and grep the body with no HTTP status check, so a 403/5xx reads as "not granted"; use the status-checked form in actions/env-up/lib.sh `testperms`
-- scripts/gen_catalog.py:203 reports `inherits-caller` for any job without job-level `permissions`, even when the workflow sets top-level `permissions` (39 jobs); fold the top-level block in (contract plan unit I1)

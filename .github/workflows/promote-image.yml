@@ -246,8 +246,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
-  deployments: write
 
 concurrency:
   # Per-environment when `environment` is set — same key scheme as rollback-service,
@@ -264,6 +262,10 @@ env:
 
 jobs:
   promote:
+    permissions:
+      contents: read
+      id-token: write
+      deployments: write
     name: retag${{ inputs.deploy_target != 'none' && format(' · roll {0}', inputs.deploy_target) || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}

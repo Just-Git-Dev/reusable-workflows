@@ -81,7 +81,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   # Plans and applies get separate groups: GitHub keeps one PENDING run per group and cancels
@@ -96,6 +95,9 @@ env:
 
 jobs:
   alerts:
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:

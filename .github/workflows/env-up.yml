@@ -132,7 +132,6 @@ on:
 permissions:
   contents: read
   actions: read
-  id-token: write
 
 # The group must not equal any nested workflow's group, or the nested job waits on its own caller.
 concurrency:
@@ -288,6 +287,10 @@ jobs:
       github-token: ${{ secrets.github-token }}
 
   f6-service-accounts:
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     name: F6 service accounts
     needs: f9-environments
     uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-service-accounts.yml@v7.1.0
@@ -299,6 +302,10 @@ jobs:
       environment: ${{ inputs.environment }}
 
   f5-wif-link:
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     name: F5 WIF link
     needs: f6-service-accounts
     uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-wif-link.yml@v7.1.0
@@ -312,6 +319,10 @@ jobs:
       environment: ${{ inputs.environment }}
 
   f7-deploy-scope:
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     name: F7 deploy scope
     needs: f5-wif-link
     uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-deploy-scope.yml@v7.1.0
@@ -324,6 +335,10 @@ jobs:
       environment: ${{ inputs.environment }}
 
   f8-secrets:
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     name: F8 secrets
     needs: f7-deploy-scope
     uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-secrets.yml@v7.1.0
@@ -338,6 +353,10 @@ jobs:
 
   # A skipped optional job must not skip the jobs after it: the status functions below.
   domain-mappings:
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     name: domain mappings
     needs: f8-secrets
     if: ${{ !failure() && !cancelled() && inputs.domain_mappings != '' }}

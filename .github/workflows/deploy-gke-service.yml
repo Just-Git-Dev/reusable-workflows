@@ -207,8 +207,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
-  deployments: write
 
 concurrency:
   group: deploy-gke-${{ inputs.cluster_name }}-${{ inputs.namespace }}-${{ inputs.svc_name }}
@@ -221,6 +219,10 @@ env:
 
 jobs:
   deploy:
+    permissions:
+      contents: read
+      id-token: write
+      deployments: write
     name: build · push · ${{ inputs.deploy_method }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}

@@ -47,6 +47,21 @@ rules:
       - repos-create.yml
       - repos-settings.yml
       - repos-variables.yml
+  excessive-permissions:
+    ignore:
+      # Not hit by `make zizmor` (default persona hides this rule); gated by
+      # scripts/zizmor_excessive_permissions.py, which honours this policy. The badge jobs carry no
+      # permissions block ON PURPOSE: they inherit the caller's grant so a caller that wants no
+      # badge commit never has to give contents: write (DECISIONS.md 2026-08-11). A top-level block
+      # would cap them below the caller's grant and break the badge push. zizmor flags both the
+      # workflow ("no permissions: block") and the job.
+      # Line entries, not whole files: a `permissions: write-all` added to any other job must still
+      # be reported. Line 21 is the workflow (no top-level block), 394/522 the `badges:` job. If an
+      # edit moves these lines, `make zizmor` reports the finding: update the numbers.
+      - ci-go.yml:21
+      - ci-go.yml:394
+      - ci-node.yml:21
+      - ci-node.yml:522
   unpinned-images:
     ignore:
       # The service-container image is a caller input (`image: ${{ inputs.postgres_image }}`);

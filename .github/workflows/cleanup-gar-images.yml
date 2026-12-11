@@ -205,7 +205,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   # Deletions run with `xargs -P 8`; never let two sweeps of the same repo
@@ -220,6 +219,9 @@ env:
 
 jobs:
   cleanup:
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     # '' must mean NO environment; the `|| null` form guarantees it (same as bootstrap-cf-service).
     environment: ${{ inputs.environment != '' && inputs.environment || null }}

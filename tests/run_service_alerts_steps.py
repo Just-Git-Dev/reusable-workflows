@@ -270,7 +270,7 @@ def run(check, extract_step, service_yml):
     text = service_yml.read_text()
     for u in re.findall(r"uses:\s*(\S+)", text):
         check(f"{u} is SHA-pinned", re.search(r"@[0-9a-f]{40}$", u) is not None, u)
-    perms = doc.get("permissions") or {}
+    perms = doc["jobs"]["alerts"].get("permissions") or {}  # on the job: no write scope at workflow level
     check("permissions declared explicitly", perms == {"contents": "read", "id-token": "write"},
           perms)
     self_co = [s for s in steps if s.get("with", {}).get("path") == ".alertgen-src"]

@@ -125,7 +125,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
@@ -134,6 +133,9 @@ env:
 
 jobs:
   verify:
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:

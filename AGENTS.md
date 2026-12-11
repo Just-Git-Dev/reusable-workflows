@@ -101,13 +101,16 @@ These are not style preferences. Each one has cost someone a broken pipeline.
 called workflow declares more than the caller granted, GitHub aborts the whole run at
 startup with `startup_failure` and **no logs** — before any job-level `if:` is evaluated. It
 is not enough for the job to be skipped. Grant what the workflow's jobs declare
-(`jobs.*.declared_permissions` in `catalog.json`); `inherits-caller` means the job takes
-whatever you give it.
+(`jobs.*.declared_permissions` in `catalog.json`). That value is the job's EFFECTIVE grant: its
+own `permissions:` block, else the workflow's top-level block, else the string `inherits-caller`
+(the job takes whatever you give it). `jobs.*.permissions_source` (`job`, `workflow` or `caller`)
+says where the value comes from.
 
 **`id-token: write` is needed even by workflows that look read-only.** `service-alerts`
 reads its own commit from the job's OIDC token (`job_workflow_sha`) — even under `dry_run` —
 so a caller that grants only `contents: read` fails at startup with no logs, per the trap
-above. `catalog.json` lists it under `declared_permissions`; grant exactly that.
+above. `catalog.json` lists it under `declared_permissions` (the effective grant; `permissions_source`
+says whether it came from the job or the workflow's top-level block); grant exactly that.
 
 **`environment:` is not allowed on a job that calls a reusable workflow.** Permitted keys
 are `name`, `uses`, `with`, `secrets`, `needs`, `if`, `permissions`, `strategy`,

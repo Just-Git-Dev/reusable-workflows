@@ -107,7 +107,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: pg-backup-${{ inputs.gcp_project }}-${{ inputs.db_name }}
@@ -120,6 +119,9 @@ env:
 
 jobs:
   backup:
+    permissions:
+      contents: read
+      id-token: write
     name: pg_dump -> artifact
     runs-on: ubuntu-latest
     timeout-minutes: 20

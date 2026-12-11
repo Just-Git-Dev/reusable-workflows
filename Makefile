@@ -253,11 +253,14 @@ preflight: tools
 
 # zizmor security audit of the workflows and composite actions, default persona, policy in
 # zizmor.yml. --offline: the online audits need a token, and a PR from a fork must not be handed
-# one. Only the lint job installs zizmor, so its version check lives here, not in `tools`.
+# one. The second command gates excessive-permissions, which the default persona hides (see its docstring).
+# Only the lint job installs zizmor, so its version check lives here, not in `tools`.
 # Asserts files exist so "no findings" cannot mean "looked at nothing".
 zizmor:
 	@got=$$(zizmor --version 2>/dev/null | awk '{print $$2}'); \
 	[ "$$got" = "$(ZIZMOR_VERSION)" ] || { echo "zizmor: '$$got' != pinned $(ZIZMOR_VERSION); install: brew install zizmor (or the v$(ZIZMOR_VERSION) release from github.com/zizmorcore/zizmor)"; exit 1; }
 	@n=$$(ls .github/workflows/*.yml | wc -l | tr -d ' '); [ "$$n" -gt 0 ] || { echo "zizmor: no workflows found"; exit 1; }
 	zizmor --offline --no-progress --config zizmor.yml .github/workflows actions
+	python3 scripts/zizmor_excessive_permissions.py
+	python3 tests/run_zizmor_excessive_permissions_tests.py
 	@echo "zizmor: audited $$(ls .github/workflows/*.yml | wc -l | tr -d ' ') workflow files plus actions/"

@@ -38,7 +38,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
@@ -46,6 +46,8 @@ concurrency:
 
 jobs:
   release:
+    permissions:
+      contents: write
     name: sweep-gate, then tag + publish
     runs-on: ubuntu-latest
     timeout-minutes: 10

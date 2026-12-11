@@ -122,7 +122,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   # Two releases racing the same migration Job must serialize, not interleave —
@@ -137,6 +136,9 @@ env:
 
 jobs:
   run:
+    permissions:
+      contents: read
+      id-token: write
     name: ${{ inputs.execute && 'converge · execute' || 'converge only' }} · ${{ inputs.job }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}

@@ -775,10 +775,11 @@ def wrapper_cases():
           len(job_outs) == 3 and all(f"steps.{call.get('id')}.outputs." in str(v) for v in job_outs.values()),
           job_outs)
     check("the wrapper keeps permissions, concurrency and timeout",
-          doc.get("permissions", {}).get("id-token") == "write"
-          and doc.get("permissions", {}).get("actions") == "read"
+          # The grant sits on the job (zizmor excessive-permissions: no write scope at workflow level).
+          doc["jobs"]["sync"].get("permissions", {}).get("id-token") == "write"
+          and doc["jobs"]["sync"].get("permissions", {}).get("actions") == "read"
           and doc.get("concurrency", {}).get("cancel-in-progress") is False
-          and doc["jobs"]["sync"].get("timeout-minutes") == 10, doc.get("permissions"))
+          and doc["jobs"]["sync"].get("timeout-minutes") == 10, doc["jobs"]["sync"].get("permissions"))
 
 
 def main():

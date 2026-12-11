@@ -194,13 +194,22 @@ def contract(path: Path) -> dict | None:
         for name, spec in (call.get("outputs") or {}).items()
     }
 
-    # What the called workflow's jobs ask for. A job that declares nothing inherits
-    # the caller's grant — which is how the badge jobs avoid forcing `contents: write`
-    # on callers that do not want it. See DECISIONS.md 2026-08-11.
+    # What the called workflow's jobs ask for: the EFFECTIVE grant, the job's own block, else the
+    # workflow's top-level block, else `inherits-caller` (the badge jobs avoid forcing
+    # `contents: write` on callers that do not want it, DECISIONS.md 2026-08-11).
+    # `permissions_source` says which of the three it is. Membership tests, not truthiness:
+    # `permissions: {}` is a real grant of nothing.
     jobs = {}
     for job_name, job in (doc.get("jobs") or {}).items():
+        if "permissions" in job:
+            granted, source = job["permissions"], "job"
+        elif "permissions" in doc:
+            granted, source = doc["permissions"], "workflow"
+        else:
+            granted, source = "inherits-caller", "caller"
         jobs[job_name] = {
-            "declared_permissions": job.get("permissions", "inherits-caller"),
+            "declared_permissions": granted,
+            "permissions_source": source,
             "conditional": "if" in job,
         }
 
