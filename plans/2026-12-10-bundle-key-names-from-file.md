@@ -38,6 +38,8 @@ DECISIONS 2026-12-10 "Deploys take bundle key names from the committed secret-ke
 - [x] `/usr/bin/grep -n "versions access"` on both workflows → 0 hits.
 - [x] `make ci` green (31/31; catalog.json regenerated for the new input).
 - [x] DECISIONS entry with RCA; TODO item closed.
-- [ ] PR → CI green → squash merge.
-- [ ] Owner go → stamp `v7.1.0` → `release.yml`.
-- [ ] Tell consumer C the tag; live proof = its re-run of the failed stage.yml on v7.1.0.
+- [x] PR #237 → CI green (21/21) → squash merge (3416da4).
+- [x] Owner go (2026-12-10) → stamp #238 → `release.yml` run 48598480797; tag `v7.1.0` → ec8b54f.
+- [x] Live proof: consumer C's two stage deploys on v7.1.0 are green (runs 48600546992, 7/7 jobs,
+      and 48602605949, 4/4 jobs; the first called `deploy-cloud-run.yml@ec8b54f`). The red on
+      v6.9.1 was 48581453947.
