@@ -168,6 +168,13 @@ The two changes:
 Recommendation: yes to both, (a) only with the own-repo condition. Alternative: none found inside
 the ruled form (1.2).
 
+**Answer (owner, 2026-12-12): yes to both.** (a) A repo may name its own verifier for pins back
+into itself; the checker skips the tag rule for those pins only, prints how many it skipped and
+which command covers them, refuses if that command is not in the local gate, and accepts the
+setting only from the repo the pins point into. (b) A pin back into the same repo at a commit that
+exists only in the local clone is read from the clone; a commit found neither locally nor on
+GitHub still fails.
+
 **Q3. What does a PR write when it adds a new inner call?** Example: a PR adds `actions/foo` and a
 wrapper workflow that calls it. Tag form fails the checker; a SHA with `# v7.1.0` fails R3 because
 `actions/foo` does not exist at v7.1.0.
