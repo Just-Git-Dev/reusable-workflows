@@ -157,18 +157,27 @@ def test_action_pins_are_swept_and_reconciled():
 
 
 def test_workflow_action_pins_are_swept_and_checked():
-    # A wrapper workflow calls its composite action REMOTELY at a release tag
-    # (`uses: Just-Git-Dev/reusable-workflows/actions/<name>@vX.Y.Z`). That pin lives in
-    # the workflow, not a doc: if the sweep skipped workflows, workflow vX.Y.Z would
-    # call the action at the PREVIOUS tag (where it may not exist) and `--check` would
-    # still pass. Found stamping v4.1.0, before release.
+    # A wrapper workflow calls its composite action REMOTELY (`uses: Just-Git-Dev/reusable-workflows/
+    # actions/<name>@<sha>  # vX.Y.Z`). That pin lives in the workflow, not a doc: if the sweep skipped
+    # workflows, workflow vX.Y.Z would call the action at the PREVIOUS release (where it may not
+    # exist) and `--check` would still pass. Found stamping v4.1.0, before release (2026-10-21 RCA).
+    # Since the SHA stamp the inner-ref scan carries it: it must find the SHA-form ref whose
+    # comment is the file's stamp, and `--check` must count it.
     files = {_rel(p) for p in S.pin_files(ROOT)}
+    total = 0
     for wrapper in (".github/workflows/sync-bundle-key.yml",
                     ".github/workflows/rotate-external-secret.yml"):
         check(f"workflow pins: {wrapper} is swept", wrapper in files, True)
-    report = S.scan(ROOT)
-    check("workflow pins: wrapper pin collected by scan",
-          ".github/workflows/sync-bundle-key.yml" in report.pins, True)
+        text = (ROOT / wrapper).read_text()
+        refs = [ref for line in text.splitlines() if (ref := S.parse_inner_ref(line))
+                and ref["target"].startswith("actions/")]
+        check(f"workflow pins: {wrapper} has a SHA ref carrying the file's stamp",
+              [(ref["kind"], ref["comment"]) for ref in refs], [("sha", S.find_stamp(text))] * len(refs) or None)
+    for p in S.reusables():
+        total += sum(1 for line in p.read_text().splitlines() if S.parse_inner_ref(line))
+    run = subprocess.run([sys.executable, str(SCRIPT_SRC), "--check"], cwd=ROOT, capture_output=True, text=True)
+    check("workflow pins: --check counts every inner ref, wrappers included",
+          f"examined {total} inner refs" in run.stdout + run.stderr, True)
 
 
 def _rel(p):
@@ -847,6 +856,185 @@ def test_repo_check_examines_inner_refs_and_checkouts():
           re.search(r"examined 11 inner refs, 30 checkouts", out) is not None, True)
 
 
+# --------------------------------------------------------------------------
+# wave 4b: the tag anchor (rule 4a), R3(a)'s existence clause (5.1a)
+
+NEW_ACTION = "name: {n}\nruns:\n  using: composite\n  steps: []\n"
+NEXT_VN = "v1.0.1"  # a patch bump of VN, so that a prefix match would be caught
+
+
+def _tagged_repo():
+    """A stamped repo with VN tagged at its last commit, T."""
+    r, c0, c1, t = stamped_repo()
+    r.tag(VN)
+    return r, c0, c1, t
+
+
+def _drift_leaf(r):
+    r.write(LEAF_PATH, r.read(LEAF_PATH) + "# edited after the tag\n")
+    return r.commit("leaf edited after the tag")
+
+
+def _wrote_or_pinned(out):
+    return re.search(r"^\s*(pinned|wrote)\b", out, re.M) is not None
+
+
+def test_tag_anchor_writes_the_tag_commit_when_the_callee_drifted():
+    r, c0, c1, t = _tagged_repo()
+    try:
+        _drift_leaf(r)
+        r.write(TOP_PATH, top_text(VN, VN))  # the ref is put back in tag form
+        r.commit("top back in tag form")
+        rc, out = r.run(VN)
+        check("tag anchor drift: exits 0", rc, 0)
+        check("tag anchor drift: top names the tag's commit",
+              re.search(rf"leaf\.yml@{t}\s+# {VN}\b", r.read(TOP_PATH)) is not None, True)
+        check("tag anchor drift: pending 0", pending_of(out), 0)
+        rc, out = r.run("--check")
+        check("tag anchor drift: --check passes", rc, 0)
+    finally:
+        cleanup(r)
+
+
+def test_tag_anchor_keeps_a_valid_ref_when_the_callee_drifted():
+    r, c0, c1, t = _tagged_repo()
+    try:
+        r.write(TOP_PATH, top_text(VN, t))
+        r.commit("top names T")
+        _drift_leaf(r)
+        rc, out = r.run(VN)
+        check("tag anchor keep: exits 0", rc, 0)
+        check("tag anchor keep: pending 0", pending_of(out), 0)
+        check("tag anchor keep: writes no file", r.dirty(), "")
+    finally:
+        cleanup(r)
+
+
+def test_tag_anchor_new_target_fails_and_names_the_next_release():
+    r, c0, c1, t = _tagged_repo()
+    try:
+        for n in ("b", "c"):
+            r.write(f"actions/{n}/action.yml", NEW_ACTION.format(n=n))
+        calls = "".join(f"      - uses: {OWN}/actions/{n}@{VN}\n" for n in ("b", "c"))
+        r.write(WRAP_PATH, wrap_text(VN).split("      - uses:")[0] + calls)  # tag form, written here
+        r.write(TOP_PATH, top_text(VN, VN))  # a ref the run could have written: a partial write would show
+        r.commit("new calls to actions added after the tag")
+        rc, out = r.run(VN)
+        check("new target: exits 1", rc, 1)
+        check("new target: names the next release", "make release-stamp VERSION=" in out, True)
+        check("new target: names actions/b", "actions/b" in out, True)
+        check("new target: names actions/c", "actions/c" in out, True)
+        check("new target: no pinned or wrote line", _wrote_or_pinned(out), False)
+        check("new target: no file written", r.dirty(), "")
+    finally:
+        cleanup(r)
+
+
+def test_tag_anchor_write_does_not_survive_the_next_release():
+    r, c0, c1, t = _tagged_repo()
+    try:
+        _drift_leaf(r)
+        r.write(TOP_PATH, top_text(VN, VN))
+        r.commit("top back in tag form")
+        r.run(VN)  # case 20's write
+        check("next release: the tag-anchor write happened",
+              re.search(rf"leaf\.yml@{t}\s+# {VN}\b", r.read(TOP_PATH)) is not None, True)
+        r.commit("stamp VN against its tag")
+        outs = rounds(r, ver=NEXT_VN)
+        check("next release: every round exits 0", [rc for rc, _ in outs], [0] * len(outs))
+        check("next release: pending 0 at the end", pending_of(outs[-1][1]), 0)
+        stale = []
+        for p in sorted((r.dir / ".github" / "workflows").glob("*.yml")):
+            for line in p.read_text().splitlines():
+                if ("uses:" in line or "WORKFLOW_SOURCE_SHA" in line) and (
+                        t in line or re.search(rf"#\s*{re.escape(VN)}\b", line)):
+                    stale.append(f"{p.name}: {line.strip()}")
+        check("next release: no line names T or the old version", stale, [])
+        check("next release: round 1 keeps nothing", re.search(r"kept 0\b", outs[0][1]) is not None, True)
+        rc, out = r.run("--check", "--expect", NEXT_VN)
+        check("next release: --check --expect passes", rc, 0)
+    finally:
+        cleanup(r)
+
+
+def test_sha_ref_to_a_target_absent_at_its_sha_is_not_a_pin():
+    # (i) tag anchor: the target is absent at T too
+    r, c0, c1, t = _tagged_repo()
+    try:
+        r.write("actions/b/action.yml", NEW_ACTION.format(n="b"))
+        r.write(WRAP_PATH, wrap_text(t))
+        r.commit("a pin of a target added after the tag")
+        rc, out = r.run("--check")
+        check("absent target (i): --check exits 1", rc, 1)
+        check("absent target (i): names actions/b", "actions/b" in out, True)
+        check("absent target (i): says it does not exist", "does not exist" in out, True)
+        check("absent target (i): says it ships with the next release",
+              "ships with the next release" in out, True)
+        # vacuous (the header line carries it); the line above is the discriminating one
+        check("absent target (i): names the release command", "make release-stamp VERSION=" in out, True)
+        check("absent target (i): not the 'must match that tree' hint", "must match that tree" in out, False)
+        rc, out = r.run("--check", "--expect", VN)
+        check("absent target (i): --check --expect exits 1", rc, 1)
+        rc, out = r.run(VN)
+        check("absent target (i): the stamp exits 1", rc, 1)
+        check("absent target (i): the stamp names actions/b", "actions/b" in out, True)
+        check("absent target (i): the stamp names the release command", "make release-stamp VERSION=" in out, True)
+        check("absent target (i): the stamp prints no pinned or wrote line", _wrote_or_pinned(out), False)
+        check("absent target (i): tree stays clean", r.dirty(), "")
+        check("absent target (i): the wrapper is untouched", r.read(WRAP_PATH), wrap_text(t))
+    finally:
+        cleanup(r)
+    # (ii) HEAD anchor, no tag: a target that exists in no commit
+    r, c0, c1, c2 = stamped_repo()
+    try:
+        r.write(WRAP_PATH, wrap_text(c1).replace("actions/b@", "actions/zz@"))
+        r.commit("a pin of a target that exists nowhere")
+        rc, out = r.run("--check")
+        check("absent target (ii): --check exits 1", rc, 1)
+        check("absent target (ii): names actions/zz", "actions/zz" in out, True)
+        check("absent target (ii): says it does not exist", "does not exist" in out, True)
+    finally:
+        cleanup(r)
+    # (iv) tag anchor, the target is at T but absent at the pinned S: re-stampable, not "next release"
+    r, c0, c1, c2 = stamped_repo()
+    try:
+        r.write("actions/b/action.yml", NEW_ACTION.format(n="b"))
+        r.write(WRAP_PATH, wrap_text(c2))
+        r.commit("action b and a pin of it at the parent")
+        r.tag(VN)
+        rc, out = r.run("--check")
+        check("absent target (iv): --check exits 1", rc, 1)
+        check("absent target (iv): says actions/b does not exist", "actions/b does not exist" in out, True)
+        check("absent target (iv): not 'ships with the next release'",
+              "ships with the next release" in out, False)
+    finally:
+        cleanup(r)
+
+
+def test_existence_clause_keeps_the_r2_labels():
+    # (iii) guard: an unknown SHA keeps its R2 label; the clause must not run ahead of the R2 checks
+    r = base_repo()
+    try:
+        stamped_repo(r, c0="d" * 40)
+        rc, out = r.run("--check")
+        check("placement (iii): --check exits non-zero", rc != 0, True)
+        check("placement (iii): R2 label", "not a commit in this repository's history (R2)" in out, True)
+        check("placement (iii): no 'does not exist'", "does not exist" in out, False)
+    finally:
+        cleanup(r)
+    # (v) guard: a commit that resolves but is not an ancestor keeps its R2 label too
+    r = base_repo()
+    try:
+        side = r.git("commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", "side")
+        stamped_repo(r, c0=side)
+        rc, out = r.run("--check")
+        check("placement (v): --check exits non-zero", rc != 0, True)
+        check("placement (v): not an ancestor", "is not an ancestor of" in out, True)
+        check("placement (v): no 'does not exist'", "does not exist" in out, False)
+    finally:
+        cleanup(r)
+
+
 # The files a workflow runs from a checkout of this repo must not read the files the stamp
 # rewrites: the checkout is at S0, which differs from the release only in those files.
 
@@ -1014,6 +1202,12 @@ def main():
         test_doc_pins_stay_tag_form,
         test_repo_check_examines_inner_refs_and_checkouts,
         test_checkout_scripts_do_not_read_stamped_files,
+        test_tag_anchor_writes_the_tag_commit_when_the_callee_drifted,
+        test_tag_anchor_keeps_a_valid_ref_when_the_callee_drifted,
+        test_tag_anchor_new_target_fails_and_names_the_next_release,
+        test_tag_anchor_write_does_not_survive_the_next_release,
+        test_sha_ref_to_a_target_absent_at_its_sha_is_not_a_pin,
+        test_existence_clause_keeps_the_r2_labels,
     ]:
         print(f"{fn.__name__}:")
         try:
