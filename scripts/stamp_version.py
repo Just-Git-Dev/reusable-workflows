@@ -515,6 +515,12 @@ def _cannot_verify_if_shallow(what: str) -> int | None:
     return None
 
 
+def new_since_sentence(version: str) -> str:
+    """Why a call to something added after tag `version` cannot be pinned in that release (Q3-X).
+    `<next>` is printed as written: the script cannot know the next release's number."""
+    return f"new since {version}; it ships with the next release: `make release-stamp VERSION=<next>`"
+
+
 def sweep(version: str) -> int:
     shallow = _cannot_verify_if_shallow("the inner pins")
     if shallow:
@@ -544,6 +550,25 @@ def sweep(version: str) -> int:
         new[name], changed = stamp_tree(new[name], tree)
         trees += changed
 
+    # Rule 4a: under a tag anchor a call to a target that does not exist at the tag cannot be pinned in
+    # this release. Collect every one and refuse the whole run before anything is printed or written.
+    if gate.tag:
+        refused = []
+        for name in sorted(new):
+            v = find_stamp(new[name]) or version
+            for i, line in enumerate(new[name].split("\n"), 1):
+                ref = parse_inner_ref(line)
+                if ref is None or exists_at(ROOT, gate.anchor, ref["target"]):
+                    continue
+                if not (ref["kind"] == "sha" and ref["comment"] == v and gate.problem(ref["ref"], ref["target"]) is None):
+                    refused.append(f"  {name}:{i} -> {ref['target']}")
+        if refused:
+            print(f"::error::{len(refused)} inner call(s) to a target that does not exist at tag {version} "
+                  f"({gate.anchor}); {new_since_sentence(version)}")
+            for r in refused:
+                print(r)
+            return 1
+
     # 2. WORKFLOW_SOURCE_SHA: path-less, so only R2 and R3b apply
     stamped = kept = pending = 0
     for name in sorted(new):
@@ -567,13 +592,15 @@ def sweep(version: str) -> int:
             if ref is None:
                 continue
             tgt = ref["target"]
-            fin = final(tgt) if tgt.startswith(".github/workflows/") else None
+            # under a tag anchor the callee is judged as released (T), never as edited since (rule 4a)
+            fin = final(tgt) if tgt.startswith(".github/workflows/") and not gate.tag else None
             if (ref["kind"] == "sha" and ref["comment"] == v and gate.problem(ref["ref"], tgt) is None
                     and (fin is None or blob_at(ROOT, ref["ref"], tgt) == fin)):
                 kept += 1
                 continue
             writable = exists_at(ROOT, gate.anchor, tgt) and (
-                not tgt.startswith(".github/workflows/") or (fin is not None and blob_at(ROOT, gate.anchor, tgt) == fin))
+                gate.tag or not tgt.startswith(".github/workflows/")
+                or (fin is not None and blob_at(ROOT, gate.anchor, tgt) == fin))
             if not writable:
                 pending += 1
                 print(f"  deferred {name}:{i + 1} -> {tgt} (its content is not final at {gate.anchor} yet)")
