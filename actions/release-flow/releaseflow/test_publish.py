@@ -170,6 +170,23 @@ class PublishRepoTests(unittest.TestCase):
         self.assertEqual(res.status, publish.DEPLOY_FAILED)
         self.assertIn("timed out", res.detail)
         self.assertLess(clock.now, publish.DEPLOY_TIMEOUT_S + publish.POLL_S + 60)
+        # the rerun path really ran (else this passes vacuously), and only once
+        self.assertEqual(len(self.reruns(f)), 1)
+        self.assertGreater(clock.now, 100 * publish.POLL_S)
+        self.assertIn("waiting for attempt 2", res.detail)
+
+    def test_no_rerun_is_started_with_too_little_budget_left(self):
+        # a failure seen ~30 s before the deadline must not start a rerun that would be
+        # abandoned (and may then go live while the release is reported failed)
+        n = int((publish.DEPLOY_TIMEOUT_S - 30) // publish.POLL_S)
+        f, e = world()
+        f.repo("core").deploy_script = (
+            [("in_progress", None)] * n + [("completed", "failure")]
+            + [("in_progress", None)] * 10**4)
+        res, _ = run(f, e["core"])
+        self.assertEqual(res.status, publish.DEPLOY_FAILED)
+        self.assertEqual(self.reruns(f), [])
+        self.assertIn("not re-run", res.detail)
 
     def test_deploy_run_never_appears_times_out(self):
         f, e = world(deploys=None)
@@ -255,10 +272,10 @@ class PublishRepoTests(unittest.TestCase):
         self.assertIn("ambiguous", res.detail)
         self.assertEqual(self.reruns(f), [])
 
-    def test_worst_case_duration_fits_a_75_minute_job(self):
+    def test_worst_case_duration_fits_the_55_minute_job(self):
         f, e = world(deploys=[("in_progress", None)])
-        # worst case: every attempt runs until its own timeout... but a timeout is not retried,
-        # so the real worst case is two failures then a hang on the third attempt
+        # worst case: a failure, then a rerun that hangs; the one shared deadline ends the wait
+        # (a timeout is not retried), so the whole step stays inside the job timeout
         f.repo("core").deploy_script = (
             [("completed", "failure")] + [("in_progress", None)] * 10**4)
         res, clock = run(f, e["core"], Health(DEGRADED))

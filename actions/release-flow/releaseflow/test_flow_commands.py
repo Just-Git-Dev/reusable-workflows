@@ -226,7 +226,7 @@ class DownloadTests(unittest.TestCase):
 
     def test_worst_case_covers_the_asset_wait_and_stays_under_the_token_lifetime(self):
         # one deadline shared by every attempt, not one per attempt
-        deploy = publish.DEPLOY_TIMEOUT_S + publish.POLL_S + publish.API_TIMEOUT_S
+        deploy = publish.DEPLOY_TIMEOUT_S + publish.POLL_S + 2 * publish.API_TIMEOUT_S
         assets_wait = (publish.HEALTH_TRIES * publish.API_TIMEOUT_S
                        + (publish.HEALTH_TRIES - 1) * publish.HEALTH_WAIT_S)
         health_wait = (publish.HEALTH_TRIES * publish.HEALTH_TIMEOUT_S

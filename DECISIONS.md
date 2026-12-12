@@ -200,7 +200,7 @@
 
 **Fix.** The wait is one SHARED deadline across the first wait and every rerun: `DEPLOY_TIMEOUT_S = JOB_TIMEOUT_S (55 min) - SAFETY_MARGIN_S (5 min) - proof worst case (health/assets, ~3.8 min) - one poll overshoot`, about 45 min. A shared deadline (not per attempt) because three per-attempt waits at that size would outlive the job and the 60 min App token. `WORST_CASE_S` is now ~50 min (< 55, still test-pinned). On expiry the status is `published-deploy-failed` with "timed out ... all attempts together". Tests added: a Deploy completing after 22+ min is LIVE; a rerun after a long wait gets only the remaining time.
 
-**Prevention.** Tests now cover a slow-but-successful Deploy and the shared deadline; `JOB_TIMEOUT_S` is documented as equal to the workflow's `timeout-minutes`, and `WORST_CASE_S < 55 min` is asserted in two test files.
+**Prevention.** Tests now cover a slow-but-successful Deploy and the shared deadline; `test_slot_chaining` (tests/release_flow_workflows/test_workflow_shape.py) reads `JOB_TIMEOUT_S` from publish.py and asserts all six publish-N `timeout-minutes` equal it, and `WORST_CASE_S < 55 min` is asserted in two test files. Review follow-up: a rerun is never started with under `MIN_RERUN_S` (10 min) of budget left (it would be abandoned and might still go live), and the deadline starts at the top of `publish_repo`; `DEPLOY_TIMEOUT_S` = 2695 s, `WORST_CASE_S` = 3000 s (50 min).
 
 ## 2026-12-12 — Contract-block parser, contracts.json and catalog keys land with no adopter (I1b, PR-4)
 
