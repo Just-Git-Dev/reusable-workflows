@@ -1,8 +1,11 @@
 # SHA-stamp this repo's own inner calls and checkouts at release
 
-Date: 2026-12-12. Rev 4 (after critic reviews R1 to R3). Branch: `plan/sha-stamp-inner-pins` (from
-`origin/main` `ead5b64`). Status: all eight owner questions answered 2026-12-12 (Q1-A, Q2 yes,
-Q3-X, Q4 include, Q5 applied, Q6 yes, Q7 yes, Q8 yes); building in the section 7 waves.
+Date: 2026-12-12. Rev 5 (rev 4 after critic reviews R1 to R3, plus the section 0 amendment; rev 5
+is not yet critic-reviewed). Branch: `plan/sha-stamp-inner-pins` (from `origin/main` `ead5b64`,
+merged up to `7d522cc`; never pushed, VERIFIED by `git ls-remote`). Status: Q1 to Q8 answered
+2026-12-12 (Q1-A, Q2 yes, Q3-X, Q4 include, Q5 applied, Q6 yes, Q7 yes, Q8 yes); waves 1 to 4 built;
+the build stopped on the gap in section 0; **Q9 (the first release's number) is open** and holds
+only the merge and tag of the release PR.
 
 **Q5 is answered and applied (owner, 2026-12-12):** branch ruleset 29360578 "no branches named like
 a release tag" blocks creating `refs/heads/v[0-9]*`, with no bypass. Read back as active, target
@@ -22,6 +25,107 @@ Controlling documents, in order:
    `scripts/workflow_preflight.py` (vendored), `.github/workflows/release.yml`, `ci.yml`.
 
 Where the brief, rev 1 or a comment disagrees with the code, the code wins; differences are in 1.2.
+
+---
+
+## 0. Rev 5 amendment (2026-12-12): the migration gap and the first release's number
+
+Section 0 wins over sections 5, 7 and 8 where they differ; those sections are edited to match.
+Everything marked VERIFIED here was run or read for rev 5; outputs are in the workspace scratch
+folder `.scratch/sha-stamp/` (`rev5-ci/`, `rev5-dryrun.log`, `rev5-contract-*.txt`), not in the repo.
+
+**0.1 What happened.** Waves 1 to 4 are built (`80a9710` to `3ca5f58`), and one stamp run is
+committed as `e06c6ee` "release: stamp v7.1.0 (round 1)". It wrote 22 refs at the v7.1.0 commit and
+left `env-up.yml`'s 7 nested calls **pending**; a second run says "stamped 0, kept 22, pending 7"
+(VERIFIED, reproduced). No further round can change that.
+
+**0.2 Root cause: the writer is stricter than the checker, against 5.1 step 3.** With tag `vN`
+present the anchor is the tag's commit T (`scripts/stamp_version.py:448-449`). `--check` accepts
+every ref at T (`:474-491`; the diff of T against T is empty). The writer also demands that the
+callee's **working-tree** text equals its text at the anchor, both to keep a ref (`:571-572`) and
+to write one (`:575-576`). Wave 4 edited all 7 callees, so under a tag anchor that never becomes
+true. This is not special to the migration: after any release, the first edit to a callee makes
+the stamp call a correct ref pending, and the Q3 path "a new call to an existing target: run
+`stamp_version.py <current version>`" stops working. Step 4 of 5.1 said "changed" without saying
+against what; that is the spec bug, fixed in 5.1.
+
+**0.3 Resolution: fix the writer; the build PR stays an ordinary squash PR; the release follows as
+its own PR.** Under a tag anchor the stamp writes T for every ref that is not already valid, in one
+round, with no working-tree comparison (5.1 step 4a). Rev 4's sequence then holds as approved.
+
+Rejected: "this branch becomes the release PR, stamped with the next version". Reasons:
+
+- It leaves the writer bug on `main` for the next person who re-stamps a released version.
+- Q3-X does not make this PR a release. Q3-X covers a new inner call, or a callee's *inputs*
+  changing with its caller. Wave 4 changed no input, secret, output or token grant: 0 of 48
+  published workflows differ between `origin/main` and `HEAD` (VERIFIED by script, with a positive
+  control: v7.0.0 to v7.1.0 reports the two `secret_keys_file` inputs). A callee edited after the
+  tag while its caller still names T is the normal state between releases (section 6, case 7).
+- The owner's standing approvals name a squash for the build PR and a merge commit for the release
+  PR. A merge commit of this branch would put its 16 commits on `main` one by one, 9 of them plan
+  edits and one titled "release: stamp v7.1.0", and would review the tool and its first live run
+  together. Whether the approvals stretch to that is not this plan's to decide, and it need not be.
+
+**0.4 Proof, in a throwaway clone** (`rev5_dryrun.sh`; nothing in this repo was changed).
+
+- *Migration state*, the 7 lines written as `@ec8b54f745389d65bcd412a1269232f197c2a7a3  # v7.1.0`:
+  `--check`, the pin checker, zizmor, the env-up, turnstile, sync and rotate tests, `catalog`, the
+  638 release-flow tests, and **today's** vendored preflight `lint` and `calls` all pass. The
+  unmodified stamp still reports "kept 22, pending 7" on that tree: the bug, isolated.
+- *Release state*, the unmodified stamp run for v7.2.0 on top: round 1 "stamped 22, kept 0,
+  pending 7", round 2 "stamped 7, kept 22, pending 0", round 3 writes nothing;
+  `--check --expect v7.2.0` passes; no file outside the stamp's rewrite list changes, so
+  `catalog.json` is untouched (rev 4 had this as INFERRED). Today's preflight then fails: `lint`
+  with 11 `TAG_SHA_MISMATCH` ("v7.2.0 does not exist"), `calls` with 14 findings. That is the wave
+  3b precondition, now measured.
+
+**0.5 Red at `e06c6ee` today.** All 31 `make ci` targets run one by one: 27 pass, 4 fail.
+
+| Target | Failure | Turns green with |
+|---|---|---|
+| `zizmor` | 7 `unpinned-uses`, `env-up.yml:281,297,312,329,345,364,378` | B2 (section 7, wave 4b) |
+| `pinned` | the same 7 lines, tag form | B2 |
+| `step-bodies` | `tests/run_env_up_tests.py:576`, case 16 | B2 |
+| `stamp-tests` | `tests/run_stamp_tests.py:170` "wrapper pin collected by scan" | B3; **no stamp fixes it** |
+
+The fourth is a stale guard, not listed in section 6: it expects a tag-form pin in
+`sync-bundle-key.yml`, and a stamped wrapper has none (`PIN_RE` matches `@vX.Y.Z` only,
+`stamp_version.py:47-51`). It stays red in the release state too (VERIFIED in the clone).
+
+**0.6 `e06c6ee` is kept, not reverted.** Its 22 refs are true (`make version-sweep` passes at
+`HEAD`), the fixed stamp keeps them and writes only the missing 7, a revert would only restore the
+placeholders of `3ca5f58` (also red), and the squash removes the commit and its title from `main`.
+
+**0.7 The first stamped release is v7.2.0, a minor (recommended; the owner confirms in Q9).**
+Rule: `README.md:198-202`. Evidence per commit, `v7.1.0..origin/main` (12 commits, not 13) plus
+this branch. The script compared inputs (required, default, type), secrets, outputs and the token
+grant a caller must allow, for 48 of 48 published workflows: **0 differ** from v7.1.0 to `main`,
+and 0 from `main` to `HEAD`.
+
+| Commit | Caller-visible change | Level |
+|---|---|---|
+| `ec834b9`, `a9dbe61`, `7214af4`, `b66bef6`, `b3a2548` | docs, TODO, plans only | none |
+| `ef2b773` | docs; 2 lines in `scripts/check_docs_coverage.py` (own gate) | none |
+| `b8b8039` | re-vendored `scripts/workflow_preflight.py` (own gate) | none |
+| `060fb26` | grants moved from workflow level to the job in 23 workflows; the union a caller must allow is unchanged (e.g. `env-up.yml:132-135` at v7.1.0 already held `actions: read` and `id-token: write`; `sync-bundle-key.yml:175-178` likewise); `catalog.json` gains `permissions_source` and the value of `declared_permissions` changes for 39 jobs (`scripts/gen_catalog.py:212-224`) | minor (new key); the value change goes in the release note |
+| `ccc9171` | GAR probe: only a 200 listing the permission is a grant (`cleanup-gar-images.yml:794-801`, `retire-gar-packages.yml:251-258`); messages unchanged | fix on a destructive workflow: **Q9** |
+| `ead5b64` | `catalog.json` keys `contract`, `probe_types`, `contract_checks` (`catalog.json:543,637`); `actions/preconditions/contracts.json`; no adopter | minor |
+| `8b3c53e` | release-publish waits for Deploy on one shared deadline, about 45 min (`actions/release-flow/releaseflow/publish.py:49-61`) | patch |
+| `7d522cc` | new action `actions/preconditions`, called by no workflow (0 `uses:` lines); env-up's probe is the shared one, capped at 30 s (`actions/preconditions/lib.sh:18`, `actions/env-up/lib.sh:12,58`) | minor |
+| this branch | own inner calls and checkouts by SHA; README "What a pin covers" (`README.md:208`); `release.yml` `branch` input (`:48`, our own workflow, not published) | minor |
+
+No row is a new required input, a removed input, a changed default or a new permission. The only
+candidate for a major is `ccc9171` under "a behaviour change on a destructive path": see Q9.
+
+**0.8 Corrections to rev 4.**
+
+- "The version the release gate computes" (Q6, 8.3, 8.6): nothing computes a version.
+  `release.yml` takes `version` as an input (`:44`) and its gate only checks that the tree is
+  stamped with it (`:111-114`). The number is chosen by section 0.7 and confirmed in Q9.
+- "A normal squash PR: this change is not a release" (wave 5) and "`main` carries SHA pins at the
+  v7.1.0 commit" (8.2) hold again, through wave 4b.
+- Wave 3b must precede the release's **stamp**, not just its push: it changes
+  `scripts/workflow_preflight.py`, which is runtime under R3(b), so it must be in S0's history.
 
 ---
 
@@ -330,6 +434,28 @@ say so. Recommendation: yes.
 "hash", superseding fleet ruling 2 for this repo's own files only; the comment that cites the
 ruling is rewritten to say so.
 
+**Q9 (rev 5, open). Is the first stamped release v7.2.0?** This is the owner's by an earlier
+ruling, not a new doubt: the workflow-contract plan left the release type of the GAR probe fix
+(`ccc9171`) to the owner "at release time", with patch recommended
+(`plans/2026-12-11-workflow-contract.md:1166`, `:1716`, `:2131`; `DECISIONS.md` 2026-12-11 "GAR
+permission probe" says the same). Example of the only case that changes: the permission check
+answers 403 and its error text names the permission. v7.1.0 recorded that as "granted"; the fix
+records it as "missing", so cleanup degrades or warns and retire stops, as both already did for a
+refusal whose text does not name the permission (from the DECISIONS entry; the step tests pin
+it). What the v7.1.0 run went on to do after the false "granted" was not traced for this plan
+[unverified], so "nothing more is deleted than before" is likely but not shown.
+
+- **Yes, v7.2.0 (recommended).** The fix makes a refused check behave as the docs already say a
+  refusal behaves; everything else in the release is additive (section 0.7), and it matches the
+  "likely a minor, e.g. v7.2.0" in the Q6 answer.
+- **No, v8.0.0.** Read the README rule literally: any behaviour change on a destructive path is
+  a major. Cost: every caller's Dependabot PR shows a major bump for a release that needs no change
+  from them.
+
+Blocks only steps 6 and 7 of section 8.3 (merge and tag), because a tag cannot be renumbered.
+Steps 1 to 5 go ahead with v7.2.0; if the answer is v8.0.0, run `make release-stamp VERSION=v8.0.0`
+on the release branch (two more commits) and change the DECISIONS entry's title.
+
 ---
 
 ## 3. Threat model
@@ -384,8 +510,16 @@ Limits, stated plainly:
 3. Anchor: tag `vN` if it exists (then S = the tag's commit: migration, re-stamp of a released
    version, a new call to an existing target). Otherwise `HEAD`.
 4. Targets first. A ref is **valid** when it is in SHA form, its comment is vN, and R2 and R3 hold
-   against the anchor and the working tree. Valid: kept. Invalid with a target unchanged against
-   `HEAD`: written as `@<HEAD>  # vN`. Invalid with a changed target: left, counted **pending**.
+   against the anchor. The two anchors differ in what else is asked (rev 5, section 0.2):
+   - (4a) **Anchor is tag `vN`, commit T.** The working tree is not consulted: a `vN` ref promises
+     the callee as released, not as edited since. Valid: kept. Invalid and the target exists at T:
+     written as `@<T>  # vN`. One round, never pending. Invalid and the target does **not** exist
+     at T (an action or workflow added after the tag): the stamp writes nothing for that ref and
+     exits 1, naming Q3-X: "new since vN; it ships with the next release:
+     `make release-stamp VERSION=<next>`". Another round could not help, so it must not ask for one.
+   - (4b) **Anchor is `HEAD`** (no tag yet). A ref to a workflow is valid only if that workflow's
+     text at S also equals its final text in this round. Valid: kept. Invalid with a target whose
+     final text equals `HEAD`'s: written as `@<HEAD>  # vN`. Otherwise left, counted **pending**.
 5. Print stamped, kept, pending. Pending > 0 prints the next step.
 
 `make release-stamp VERSION=vN` runs rounds with a commit between (`release: stamp vN (round k)`),
@@ -498,6 +632,26 @@ stated in the evidence. **Guard** = passes today and must keep passing.
     `stamp_version.py:174-187`: `docs/*.md`, `README.md`, `AGENTS.md`, `.github/workflows/*.yml`)
     outside the reasoned list. Proven able to fail with a fixture script that does.
 
+Rev 5 cases (wave 4b, unit B1; each fixture stamps and tags vN first, then edits `leaf.yml` in a
+later commit, which is the state the build hit):
+
+20. `test_tag_anchor_writes_the_tag_commit_when_the_callee_drifted`: `top.yml`'s ref is put back
+    in tag form; one stamp run writes T with `# vN`, reports pending 0, and `--check` passes
+    (red today: pending 1; the live tree shows "pending 7").
+21. `test_tag_anchor_keeps_a_valid_ref_when_the_callee_drifted`: the ref already names T; the run
+    reports it kept, pending 0, and writes no file (red today: reported pending).
+22. `test_tag_anchor_new_target_fails_and_names_the_next_release`: a commit after the tag adds
+    action `b` and a call to it; the stamp for vN exits 1 and the message names
+    `make release-stamp VERSION=` (red today: exit 0 with pending 1, and `make release-stamp`
+    would then loop five rounds).
+23. `test_workflow_action_pins_are_swept_and_checked` (`tests/run_stamp_tests.py:159-171`,
+    unit B3) is rewritten, not deleted: the 2026-10-21 RCA it guards ("a wrapper's pin of its
+    action moves with the release and is checked") is now carried by the inner-ref scan, so it
+    asserts that `parse_inner_ref` finds a SHA-form ref whose comment is the file's stamp in
+    `sync-bundle-key.yml` and `rotate-external-secret.yml`, and that `--check` counts them.
+    Case 11 (`test_restamp_of_released_version_uses_the_tag_commit`) stays as the guard for an
+    unedited callee.
+
 `tests/run_pinned_actions_tests.py` (fixture gains a `WORKFLOW_VERSION` line). Red: own SHA with
 matching comment passes; own exact tag fails; own ref in a file with no stamp fails; a comment
 newer than the stamp fails (the Dependabot guard); `.github/dependabot.yml` carries the ignore.
@@ -564,8 +718,16 @@ Gate: the stamp and pin tests are green except case 18 and the shape tests, whic
 | V1 | builder | `scripts/workflow_preflight.py` (re-vendored with the skill's vendor script, never hand-edited), `.workflow-preflight.json` (the new `self_callee` key) |
 
 Both files change together; the key without the new script makes `make preflight` fail outright.
-Wave 3b may ride the build PR or follow as its own PR, but it must be on `main` before the first
-stamped release (8.3). Waves 3 and 4 do not need it: at migration S is the tag's own commit.
+The key's shape, as the fleet-tool unit reports it [unverified, not read for this plan]:
+`{"self_callee": {"repo": "Just-Git-Dev/reusable-workflows", "version_file": "...", "verifier":
+"make version-sweep"}}`. Wave 3b may ride the build PR or follow as its own squash PR. **It must be
+on `main` before the release branch is cut** (rev 5; rev 4 said "before the first stamped
+release"): it changes `scripts/workflow_preflight.py`, which is not on the non-runtime list
+(`stamp_version.py:340-347`), so under R3(b) it has to be in S0's history, and the pre-push gate
+needs it for the stamped commits (section 0.4). Waves 3, 4 and 4b do not need it: at migration S
+is the tag's own commit, and today's preflight passes on that tree (VERIFIED, section 0.4).
+Acceptance for V1, both in the clone of `rev5_dryrun.sh`: `lint` and `calls` pass in the migration
+state and in the release state, and the release-state output says how many own pins it deferred.
 
 **Wave 4, convert the workflows (3 agents, then one stamp run).** Hand edit, mechanical: add the
 `WORKFLOW_SOURCE_SHA` key and switch each checkout's `ref:`. Guard test 19 must be green first.
@@ -578,11 +740,29 @@ stamped release (8.3). Waves 3 and 4 do not need it: at migration S is the tag's
 
 Then one agent runs `python3 scripts/stamp_version.py v7.1.0` (it writes the 11 refs and every
 `WORKFLOW_SOURCE_SHA` to the v7.1.0 commit; no hand edit), then `make ci` with real exit codes.
-`catalog.json` should not change (INFERRED from `scripts/gen_catalog.py:65-66,259`).
+`catalog.json` does not change (VERIFIED in the clone, section 0.4).
 
-**Wave 5.** One read-only `critic`: R1 to R3 for all 11 lines and 30 checkouts by its own
-`git rev-parse`; red evidence exists; no caller name in the diff or PR text. Then a normal squash
-PR: this change is not a release.
+*State, rev 5:* done as `3ca5f58` and `e06c6ee`, except that the stamp wrote 22 of the 29 values
+and left 7 pending (section 0). Wave 4b finishes it.
+
+**Wave 4b (rev 5), close the gap. Four units in order, one agent each, a commit after each.**
+
+| Unit | Type | Owns | Does |
+|---|---|---|---|
+| B0 | builder (docs) | `DECISIONS.md` (via `decisions add`), and any doc line that states the pending rule | Before the tests: the RCA entry for section 0.2 (symptom, root cause, why not caught: no fixture edited a callee after the tag, and section 6 never ran the stamp on the real tree before wave 4; fix; prevention: cases 20 to 22). Whether `docs/` or `AGENTS.md` restate step 4 is [unverified]: grep first, change only a line that is now wrong. |
+| B1 | builder | `tests/run_stamp_tests.py` (cases 20 to 22), then `scripts/stamp_version.py` (`sweep` only, the two conditions at `:571-576`) | Red first: the three cases fail for the stated reason, output kept in scratch. Then rule 4a of 5.1. `check()` and `Gate` are not touched. |
+| B2 | builder (no hand edit) | `.github/workflows/env-up.yml`, through the stamp only | `python3 scripts/stamp_version.py v7.1.0`. Expected report: "stamped 7, kept 22, pending 0"; the diff is 7 lines in one file. Any other number is a stop, not a retry. |
+| B3 | builder (tests) | `tests/run_stamp_tests.py` (case 23) | Rewrites the stale guard (section 0.5). |
+
+Gate after B3: `make ci` passes all 31 targets, run so that every target reports its own exit
+code. B1 and B3 touch one file, so they never run at the same time. The squash makes the order of
+these commits irrelevant to `main`; CI sees only the PR head.
+
+**Wave 5.** One read-only `critic` on rev 5 and the result: R1 to R3 for all 11 lines and 30
+checkouts by its own `git rev-parse` (every S must be `ec8b54f745389d65bcd412a1269232f197c2a7a3`);
+rule 4a against cases 20 to 22; red evidence exists; no caller name in the diff or PR text. Then
+a normal squash PR: this change is not a release. The owner pre-approved the squash on critic SHIP
+and all checks green (Q6 answer).
 
 ---
 
@@ -590,26 +770,76 @@ PR: this change is not a release.
 
 1. Q5 ruleset first, on its own, today; confirmed by the read-back and the refused probe push in
    Q5, not by `git ls-remote --heads origin 'v*'`. Then this plan may be pushed.
-2. Merge the build PR (squash). `main` carries SHA pins at the v7.1.0 commit. No tag moved.
-3. First stamped release (the version the release gate computes, likely v7.2.0; v7.1.1 below is
-   an example). **Precondition: wave 3b is merged**; without it the
-   pre-push check refuses C1, a commit GitHub has not seen. Then: branch from `main`;
-   `make release-stamp VERSION=v7.1.1`; `make ci`; push; PR; merge with a merge commit; then at
-   once (full, then short)
-   `gh workflow run release.yml -R Just-Git-Dev/reusable-workflows -f version=v7.1.1 -f branch=main`
-   `gh workflow run release.yml -f version=v7.1.1`
+2. Build PR (rev 5: after wave 4b and the wave 5 critic). First push of this branch; the pre-push
+   hook runs `make ci` on the pushed commit and refuses a dirty tree (`.githooks/pre-push:33-41`).
+   Squash-merge on critic SHIP and all checks green (pre-approved, Q6 answer). `main` then carries
+   29 SHA values at the v7.1.0 commit. No tag moved, no release, no window: tag v7.1.0 exists, so
+   `--check` on every other PR compares against the tag as before. Read back on `main`:
+   `python3 scripts/stamp_version.py --check` prints "examined 11 inner refs, 30 checkouts".
+3. First stamped release, **v7.2.0** (section 0.7; Q9 holds steps 6 and 7 only). Run from a
+   worktree of the release branch, never from the workspace root.
+   0. Preconditions, each read back, not assumed: the build PR is on `main`; **wave 3b is on
+      `main`** (`git show origin/main:.workflow-preflight.json` holds `"verifier"`); the fleet-tool
+      unit passed its own review [unverified here]; no open PR is about to merge runtime code.
+      Dependabot PR #242 (a `setup-node` bump in the workflows) is open today: merge it before
+      step 1 or leave it until after step 7, never in between.
+   1. `git fetch origin --tags`, then
+      `git worktree add ../.worktrees/rw-stamp-v7.2.0 -b stamp/v7.2.0 origin/main`. The branch name
+      must not look like a tag (ruleset 29360578) nor like a backport line (`release/v<N>`).
+   2. Write the release's `DECISIONS.md` entry **before** stamping (`decisions add`): what v7.2.0
+      carries (the table in 0.7), the Q9 answer, and the caller note of step 6 below. Commit it.
+      That commit is S0. Nothing but the stamp's own commits may follow it.
+   3. `git status --short` prints nothing (the target runs `git add -A`, `Makefile:148`, so a stray
+      file would ride into a release commit). Then `make release-stamp VERSION=v7.2.0`. Expected,
+      as measured in the clone: round 1 "stamped 22, kept 0, pending 7", round 2 "stamped 7, kept
+      22, pending 0", then "version sweep is consistent at v7.2.0". Two commits, C1 and C2. Any
+      other numbers: stop.
+   4. Push (the pre-push hook runs `make ci`, now with the re-vendored preflight). Confirm with
+      `git ls-remote origin refs/heads/stamp/v7.2.0` equal to `git rev-parse HEAD`. Open the PR
+      against `main`, title "release: v7.2.0".
+   5. CI green on the PR head (`prstate <N>`), then a read-only `critic`: 22 values name S0, 7
+      name C1, S0 is C1's parent and C1 is C2's, and `git diff --name-only S0 HEAD` lists only
+      published workflows, `docs/*.md`, `README.md`, `AGENTS.md`.
+      If `main` moved: `git merge origin/main` (never a rebase); if that brought runtime code,
+      run step 3 again (two more commits) and repeat steps 4 and 5.
+   6. Merge with a merge commit, never squash (pre-approved, Q6 answer; needs Q9):
+      `gh pr merge <N> -R Just-Git-Dev/reusable-workflows --merge`
+      `gh pr merge <N> --merge`
+      Read back: `git fetch origin && git log -1 --format=%P origin/main` shows two parents, and
+      `git merge-base --is-ancestor <C1> origin/main` exits 0.
+   7. At once, in the same sitting (Q6b; full, then short):
+      `gh workflow run release.yml -R Just-Git-Dev/reusable-workflows -f version=v7.2.0 -f branch=main`
+      `gh workflow run release.yml -f version=v7.2.0`
+      Wait for it in the background. The pre-approval is the owner's word in this plan; the
+      permission prompt for `gh pr merge` and `gh workflow run` is still the owner's to answer.
+   8. After the tag: step 5 of this section (read-back), then update or re-run every PR that was
+      held, #242 included, and send the caller note (step 6 of this section).
 4. Dependabot. "It opened no PR" proves nothing: after a sweep `main` already names the newest
    version, so there is nothing to bump whether the ignore works or not. The control is the
    checker (a re-pointed ref fails a required check, tested in section 6). Live confirmation:
    read the next Dependabot update-job log for the ignore decision on own refs; if the log does not
    show ignore decisions, record CANNOT-VERIFY rather than "works".
-5. Read back from the destination: at the tag, 11 own `uses:` lines with a SHA and `# v7.1.1`;
-   30 checkouts on `WORKFLOW_SOURCE_SHA`; every distinct S behind the tag on GitHub; the release
-   reads `immutable: true`.
-6. Callers change nothing: inputs, outputs and permissions are the same, as the release gate rules for the 12 carried commits (the version is the one the gate computes). They see
-   a SHA where the log used to show `@v7.1.0` for inner actions, nested workflows and the checkout.
-   Each caller's own session confirms one run on the new tag, and that its Actions allow-list does
-   not depend on a tag pattern ([unverified] for every caller).
+5. Read back from the destination: at the tag, 11 own `uses:` lines with a SHA and `# v7.2.0`;
+   30 checkouts on `WORKFLOW_SOURCE_SHA`; every distinct S (two: S0 and C1) behind the tag on
+   GitHub; the release reads `immutable: true`; CI on the tag push is green.
+6. What callers are told (the release note and the `DECISIONS.md` entry; no caller is named).
+   - **Nothing to change.** No input, secret, output or required permission differs from v7.1.0
+     in any of the 48 workflows (compared by script, section 0.7). Grants are now written per job;
+     a caller that grants what it granted for v7.1.0 is still right.
+   - Run logs show a commit SHA where they showed `@v7.1.0`, for inner actions, nested workflows
+     and the checkout of this repo. A pin may be the tag or its SHA with the tag as a comment
+     (README, "What a pin covers").
+   - `catalog.json`: `declared_permissions` now holds the effective grant, where it said
+     `inherits-caller` for 39 jobs, and `permissions_source` is new. This must be said in words
+     (`DECISIONS.md` 2026-12-11, catalog entry). New keys `contract`, `probe_types`,
+     `contract_checks`, all empty.
+   - Fixes: the two GAR workflows no longer read a refused permission check as granted;
+     release-publish waits for a slow Deploy, about 45 min in all; env-up's doctor gives up on a
+     hung permission probe after 30 s.
+   - New action `actions/preconditions`: no workflow calls it yet, nothing to adopt.
+   Each caller's own session takes the bump, confirms one run on the new tag, and checks that its
+   Actions allow-list does not depend on a tag pattern ([unverified] for every caller). This
+   session sends the note; it does not edit or run anything in a caller's repo.
 7. Backports per Q7. If ported later: cherry-pick scripts, tests and `release.yml`; rounds on a
    branch from `release/v<N>`; merge commit; dispatch with `-f branch=release/v<N>`.
 
@@ -636,4 +866,12 @@ PR: this change is not a release.
    and guarded), zizmor's online audits [unverified]; zizmor runs offline here (`zizmor.yml:2`).
 9. **Graph growth.** A third level means a third round; the fixpoint handles it, capped at 5.
 10. **A caller's own tooling follows our inner refs** [unverified]; callers' sessions check (8.6).
-11. **The first stamped release is the first live run.** It carries the 12 unreleased commits since v7.1.0 (Q6a amended); the gate numbers it.
+11. **The first stamped release is the first live run.** It carries the 12 unreleased commits
+    since v7.1.0 (Q6a amended) as v7.2.0 (section 0.7, Q9). The rounds, the gate command and the
+    old preflight's refusal were rehearsed in a clone (section 0.4); `release.yml`'s new `branch`
+    input, tag push and read-back step have never run [unverified until step 7]. If the gate
+    step fails, no tag exists and the fix is a PR; if a later step fails, the tag exists and is
+    immutable, so the repair is a new patch release, never a moved tag.
+12. **A writer rule nobody exercises between releases (rev 5).** Rule 4a only runs when someone
+    re-stamps a released version. Cases 20 to 22 hold it; the migration (unit B2) is its one live
+    use so far.
