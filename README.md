@@ -147,7 +147,7 @@ and [DECISIONS.md](DECISIONS.md).
 
 ## Usage
 
-Call a workflow with `uses:`, pin an exact release tag, and pass inputs. Grant
+Call a workflow with `uses:`, pin an exact release tag (or its commit SHA with the tag as a comment), and pass inputs. Grant
 `id-token: write` for any workflow that authenticates to GCP with WIF.
 
 ```yaml
@@ -189,7 +189,7 @@ jobs:
 
 ## Versioning
 
-**Pin an exact `vX.Y.Z` tag.** Releases are immutable — once cut, a tag is never
+**Pin an exact `vX.Y.Z` tag, or its commit SHA with the tag as a comment (see What a pin covers).** Releases are immutable — once cut, a tag is never
 moved — so upgrading is a reviewed commit in *your* repo, and a fix here can never
 change your production ops behind your back. **Never use `@main`.**
 
@@ -208,7 +208,7 @@ change your production ops behind your back. **Never use `@main`.**
 #### What a pin covers
 
 A workflow of this repo calls other workflows and actions of this repo, and 30 of its steps
-check this repo out to run a script. From the first stamped release (the first release after
+check this repo out to run a script. From the first stamped release (the first release on `main` after
 `v7.1.0`) none of those follows a tag name. Each inner call is written as a full commit SHA with
 the version in a comment (`@<40-char sha>  # vX.Y.Z`), and each checkout reads
 `WORKFLOW_SOURCE_SHA`. So a caller that pins this repo by SHA fixes the YAML **and** the code it
@@ -217,7 +217,7 @@ calls and checks out. The comment means "same code as `vX.Y.Z`", not "this SHA i
 
 **Older releases do not have this.** Up to and including `v7.1.0`, inner calls and own checkouts
 are by tag name (`@v7.1.0`, `ref: ${{ env.WORKFLOW_VERSION }}`). What protects them is the tag
-ruleset and the branch ruleset (no branch may be named like a release tag), and nothing written
+ruleset and the branch ruleset (no branch may be named like a release tag), and, apart from the release-flow tree check, nothing written
 in the files. Doc examples stay in tag form: a page cannot know the SHA of the release it ships in.
 
 **To SHA-pin from a caller**, resolve the tag's commit and write it with the version as a comment:
@@ -326,9 +326,9 @@ tag-push CI run still fires as belt-and-braces.
 - **Third-party actions are pinned to full commit SHAs** (version in a trailing
   comment). These workflows mint cloud credentials and dump databases, so a moved
   tag would be a supply-chain event. CI enforces this on every PR.
-  First-party `Just-Git-Dev/reusable-workflows/...@vX.Y.Z` refs are exempt on
-  purpose — semver here tracks the *input contract*, and a SHA would pin the bytes
-  and discard it. To check that exemption in a consumer repo, run the gate rather
+  A caller's first-party ref may be an exact tag (exempt from the SHA rule;
+  semver here tracks the *input contract*) or a SHA with a `# vX.Y.Z` comment (see
+  What a pin covers). This repo's own inner refs are always SHA-stamped. To check that exemption in a consumer repo, run the gate rather
   than grepping for it:
 
   ```bash

@@ -85,12 +85,11 @@ whose code is that release's code.
 - *Why not `uses: ./.github/workflows/<x>.yml`.* Which repository a local `./` reference
   resolves against inside a workflow called cross-repo is not stated by GitHub. For local
   **actions** it resolves against the caller's workspace (DECISIONS 2026-09-15, measured). Relying
-  on it for workflows would need a blocking probe first. The remote tag form needs none.
+  on it for workflows would need a blocking probe first. The remote SHA-stamped form needs none.
 - *Reuses an existing mechanism.* Published workflows already call this repo's own composite
-  actions remotely at a tag (`sync-bundle-key.yml:217`, `rotate-external-secret.yml:133`).
-  `scripts/stamp_version.py` sweeps `Just-Git-Dev/reusable-workflows/.github/workflows/<f>.yml@vX.Y.Z`
-  pins inside published workflows (`PIN_RE`, `pin_files()`), so a release moves every nested pin
-  with the stamp and `--check` fails on a stale one. No new release machinery.
+  actions remotely at a stamped commit SHA (`sync-bundle-key.yml:217`, `rotate-external-secret.yml:133`).
+  `make release-stamp` writes each nested call as `@<sha>  # vX.Y.Z` in round 2 (pointing at
+  round 1's commit), and `--check` fails on a stale or tag-form one.
 - *Cost, accepted.* A branch build of `env-up.yml` calls the nested workflows at the stamped commit,
   not at the branch. A test of a changed F-workflow through env-up therefore needs a release.
 - *Nesting depth.* Caller → `env-up` → `repos-*` is two levels of reusable nesting, inside

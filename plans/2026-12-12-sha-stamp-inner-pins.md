@@ -283,7 +283,7 @@ name, so it lists `refs/heads/release/v3` and looks like a hit.
 
 - *(a) The first one.* Converting `main` changes no tag. Example: a caller on v7.1.0 keeps
   tag-name inner calls and checkouts until a tag cut after this work exists. Recommendation: cut
-  **v7.1.1** straight after the build lands, with nothing else in it, as the first live run.
+  **v7.1.1** straight after the build lands as the first live run; it carries the 12 commits since v7.1.0 and the release gate numbers it (likely a minor).
 - *(b) Every release: the tag is cut in the same sitting as the merge, and until it is, CI holds
   PRs that change released code.* Example: v7.1.1 is stamped on `main` but not yet tagged, and a
   PR edits `scripts/repos_plan.py`. With no tag, R3 compares against `HEAD`, so that PR's required
@@ -606,7 +606,7 @@ PR: this change is not a release.
 5. Read back from the destination: at the tag, 11 own `uses:` lines with a SHA and `# v7.1.1`;
    30 checkouts on `WORKFLOW_SOURCE_SHA`; every distinct S behind the tag on GitHub; the release
    reads `immutable: true`.
-6. Callers change nothing: inputs, outputs and permissions are the same (patch release). They see
+6. Callers change nothing: inputs, outputs and permissions are the same, as the release gate rules for the 12 carried commits (the version is the one the gate computes). They see
    a SHA where the log used to show `@v7.1.0` for inner actions, nested workflows and the checkout.
    Each caller's own session confirms one run on the new tag, and that its Actions allow-list does
    not depend on a tag pattern ([unverified] for every caller).
@@ -636,4 +636,4 @@ PR: this change is not a release.
    and guarded), zizmor's online audits [unverified]; zizmor runs offline here (`zizmor.yml:2`).
 9. **Graph growth.** A third level means a third round; the fixpoint handles it, capped at 5.
 10. **A caller's own tooling follows our inner refs** [unverified]; callers' sessions check (8.6).
-11. **The first stamped release is the first live run.** Keep it empty of other changes (Q6).
+11. **The first stamped release is the first live run.** It carries the 12 unreleased commits since v7.1.0 (Q6a amended); the gate numbers it.

@@ -201,7 +201,7 @@
 **Decision.** What this supersedes (plan section 1.7):
 
 - Part of 2026-12-10 "the checker refuses own SHA pins": its reasons (the stamp could not sweep a SHA; Dependabot maintained it) no longer hold. Its tie between the gate ref and `WORKFLOW_VERSION` is kept, through the `# vX.Y.Z` comment plus the tree rule.
-- The reasoning at `scripts/check_pinned_actions.py:17-22`: a new action exists at S0, the commit just before the stamp.
+- The reasoning at `scripts/check_pinned_actions.py:17-22` (owner rulings 2026-10-21 and R15 2026-12-05): a new action exists at S0, the commit just before the stamp.
 - The promise at `ci.yml:175-178` that an unrelated PR is never failed by a release happening; between a release PR's merge and its tag, PRs that change released code are held (Q6b).
 - The comment now means "byte-identical to vN", not "this SHA is tag vN". Docs keep the tag form `@vX.Y.Z`; a doc cannot know its own release's SHA.
 

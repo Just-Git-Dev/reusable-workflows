@@ -338,8 +338,8 @@ publish. Only an empty slot, or a rehearsal, may be skipped.
 ### How the workflows load the CLI, and why that is pinned by content
 
 A reusable workflow cannot use `./actions/…` from this repo: `./` resolves against the
-*caller's* checkout (DECISIONS 2026-09-15). A version-tag `uses:` would fail this repo's
-SHA-pin gate. So each shared workflow
+*caller's* checkout (DECISIONS 2026-09-15). A stamped SHA in `uses:` can only point at a
+commit before the release commit, and the tree check below is kept as a second check. So each shared workflow
 checks out this repo at its baked-in `WORKFLOW_SOURCE_SHA`, a full commit SHA stamped at release
 by `scripts/stamp_version.py` (the release commit itself cannot be named, so the stamp names a
 commit whose code is the release's code; `WORKFLOW_VERSION` still carries the `vX.Y.Z`), and then asserts that the checked-out `actions/release-flow` tree
