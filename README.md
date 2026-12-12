@@ -267,9 +267,9 @@ checkouts at the commit just before the stamp. Round 2 points the nested workflo
 
 **What the gate checks.** For every own ref `@<sha>  # vN`: (1) `vN` is the file's own
 `WORKFLOW_VERSION`; (2) the SHA is an ancestor of the commit that is tagged, so it stays
-reachable while the tag exists; (3) the tree at the SHA is the release's tree, apart from the
-files the stamp itself rewrites and a short listed set of non-runtime files (decision log, TODO,
-plans, tests). Every own checkout must read `WORKFLOW_SOURCE_SHA`, and no tag form may be left.
+reachable while the tag exists; (3) the tree at the SHA is the release's tree, and the called
+workflow or action exists at that SHA, apart from the files the stamp itself rewrites and a
+short listed set of non-runtime files (decision log, TODO, plans, tests). Every own checkout must read `WORKFLOW_SOURCE_SHA`, and no tag form may be left.
 It prints how many refs and checkouts it examined, and a shallow clone fails as unverifiable
 (`git fetch --unshallow --tags`) rather than passing.
 
