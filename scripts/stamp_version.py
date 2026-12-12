@@ -476,6 +476,11 @@ class Gate:
             return f"{sha} is not an ancestor of {self.where()} (R2)"
         if anc != 0:
             return f"cannot test whether {sha} is an ancestor of {self.anchor}"
+        if target and not exists_at(self.root, sha, target):  # R3(a)'s existence clause (absent == absent is no pin)
+            msg = f"{target} does not exist at {sha} (R3a)"
+            if self.tag and not exists_at(self.root, self.anchor, target):
+                return f"{msg}; {new_since_sentence(self.version)}"
+            return f"{msg}{self.hint()}"
         r = _git(self.root, "diff", "--name-only", "-z", sha, self.anchor)
         if r.returncode != 0:
             return f"cannot diff {sha} against {self.anchor}"
