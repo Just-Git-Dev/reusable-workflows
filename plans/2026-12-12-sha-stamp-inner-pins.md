@@ -1,11 +1,13 @@
 # SHA-stamp this repo's own inner calls and checkouts at release
 
-Date: 2026-12-12. Rev 5 (rev 4 after critic reviews R1 to R3, plus the section 0 amendment; rev 5
-is not yet critic-reviewed). Branch: `plan/sha-stamp-inner-pins` (from `origin/main` `ead5b64`,
-merged up to `7d522cc`; never pushed, VERIFIED by `git ls-remote`). Status: Q1 to Q8 answered
-2026-12-12 (Q1-A, Q2 yes, Q3-X, Q4 include, Q5 applied, Q6 yes, Q7 yes, Q8 yes); waves 1 to 4 built;
-the build stopped on the gap in section 0; **Q9 (the first release's number) is open** and holds
-only the merge and tag of the release PR.
+Date: 2026-12-12. Rev 6 (rev 4 after critic reviews R1 to R3; rev 5 added the section 0 amendment;
+rev 6 applies the five text findings of the critic's review of rev 5, verdict REVISE with no design
+change: Q9's traced fact, rule 4a's abort before any write, the invariant that makes 4a safe and
+its guard case 24, update-by-merge only, and PR #242). Branch: `plan/sha-stamp-inner-pins` (from
+`origin/main` `ead5b64`, merged up to `7d522cc`; never pushed, VERIFIED by `git ls-remote`). Status:
+Q1 to Q8 answered 2026-12-12 (Q1-A, Q2 yes, Q3-X, Q4 include, Q5 applied, Q6 yes, Q7 yes, Q8 yes);
+waves 1 to 4 built; the build stopped on the gap in section 0; **Q9 (the first release's number)
+is answered: v7.2.0, a minor** (section 2, owner 2026-12-12).
 
 **Q5 is answered and applied (owner, 2026-12-12):** branch ruleset 29360578 "no branches named like
 a release tag" blocks creating `refs/heads/v[0-9]*`, with no bypass. Read back as active, target
@@ -444,16 +446,35 @@ state it plainly.
 ruling, not a new doubt: the workflow-contract plan left the release type of the GAR probe fix
 (`ccc9171`) to the owner "at release time", with patch recommended
 (`plans/2026-12-11-workflow-contract.md:1166`, `:1716`, `:2131`; `DECISIONS.md` 2026-12-11 "GAR
-permission probe" says the same). Example of the only case that changes: the permission check
-answers 403 and its error text names the permission. v7.1.0 recorded that as "granted"; the fix
-records it as "missing", so cleanup degrades or warns and retire stops, as both already did for a
-refusal whose text does not name the permission (from the DECISIONS entry; the step tests pin
-it). What the v7.1.0 run went on to do after the false "granted" was not traced for this plan
-[unverified], so "nothing more is deleted than before" is likely but not shown.
+permission probe" says the same).
 
-- **Yes, v7.2.0 (recommended).** The fix makes a refused check behave as the docs already say a
-  refusal behaves; everything else in the release is additive (section 0.7), and it matches the
-  "likely a minor, e.g. v7.2.0" in the Q6 answer.
+The one case that changes, traced in `cleanup-gar-images.yml` (VERIFIED by reading both versions
+for rev 6, critic-rev5 finding 1; read, not run): the image repo is locked (`immutable=true`),
+`dry_run` is false, and the permission check answers 403 with the permission named in its error
+text.
+
+- **v7.1.0: red, nothing deleted.** The probe greps the answer's text for the permission name
+  (`:794` at v7.1.0), so the refusal is recorded as `can_update=true`. "Unlock immutable tags" then
+  runs `gcloud ... update`, gets the 403 and fails (`:840-847`; the same step at v7.1.0,
+  `:831-838`, and neither version has a `continue-on-error`). "Execute deletions" has
+  `if: inputs.dry_run == false` with no status function (`:849-851`), which GitHub reads as "and
+  every earlier step succeeded", so it is skipped.
+- **With the fix (`ccc9171`): green with warnings, untagged manifests deleted.** Only a 200 that
+  lists the permission is a grant (`:801-806`), so the probe records `can_update=false` and the
+  run takes the degraded branch (`:817-827`): it deletes UNTAGGED manifests, skips every tagged
+  image, and passes with warnings.
+
+So for that set of callers **more is deleted than under v7.1.0, and a red run turns green.** It is
+the documented degraded mode, and the same path a refusal whose text does not name the permission
+already took under v7.1.0. The owner's answer above was given on this premise.
+`retire-gar-packages.yml` was not traced [unverified]: "retire stops" is the DECISIONS entry's
+wording, and if true it means less deletion there, not more.
+
+- **Yes, v7.2.0 (recommended, and the owner's answer).** The fix makes a refused check behave as
+  the docs already say a refusal behaves, at the price stated above: untagged manifests go where
+  v7.1.0 failed and deleted nothing, and the release note says so in words (section 8, step 6).
+  Everything else in the release is additive (section 0.7), and it matches the "likely a minor,
+  e.g. v7.2.0" in the Q6 answer.
 - **No, v8.0.0.** Read the README rule literally: any behaviour change on a destructive path is
   a major. Cost: every caller's Dependabot PR shows a major bump for a release that needs no change
   from them.
@@ -520,9 +541,21 @@ Limits, stated plainly:
    - (4a) **Anchor is tag `vN`, commit T.** The working tree is not consulted: a `vN` ref promises
      the callee as released, not as edited since. Valid: kept. Invalid and the target exists at T:
      written as `@<T>  # vN`. One round, never pending. Invalid and the target does **not** exist
-     at T (an action or workflow added after the tag): the stamp writes nothing for that ref and
-     exits 1, naming Q3-X: "new since vN; it ships with the next release:
-     `make release-stamp VERSION=<next>`". Another round could not help, so it must not ask for one.
+     at T (an action or workflow added after the tag): the run is **refused as a whole**. It
+     aborts before writing any file (no workflow, no doc pin, not even the refs it could have
+     written) and exits 1, naming Q3-X: "new since vN; it ships with the next release:
+     `make release-stamp VERSION=<next>`". This is the cycle check's pattern
+     (`stamp_version.py:527`, which stops the run ahead of the first write at `:589`), and it is
+     what keeps `make release-stamp` clean: the target leaves on a non-zero exit before its
+     `git add -A` (`Makefile:147-148`), so a partial write would stay behind as a dirty tree for
+     the next run. Another round could not help, so it must not ask for one.
+     *Why 4a is safe without the working-tree comparison:* every ref it writes carries `# vN` for
+     a vN that is **already tagged**, and no later release can keep such a ref. The next stamp
+     sets each file's `WORKFLOW_VERSION` to vN+1, so a `# vN` ref is no longer valid and is
+     rewritten; one left behind by hand fails R1 under `--check` (`stamp_version.py:635`); and
+     the release gate is always anchored on `HEAD`, never on an old tag, because `release.yml`
+     refuses an existing tag (`:97-104`) before the gate runs (`:111-114`) and the anchor falls
+     back to `HEAD` when the tag is absent (`stamp_version.py:448-449`). Held by case 24.
    - (4b) **Anchor is `HEAD`** (no tag yet). A ref to a workflow is valid only if that workflow's
      text at S also equals its final text in this round. Valid: kept. Invalid with a target whose
      final text equals `HEAD`'s: written as `@<HEAD>  # vN`. Otherwise left, counted **pending**.
@@ -649,7 +682,9 @@ later commit, which is the state the build hit):
 22. `test_tag_anchor_new_target_fails_and_names_the_next_release`: a commit after the tag adds
     action `b` and a call to it; the stamp for vN exits 1 and the message names
     `make release-stamp VERSION=` (red today: exit 0 with pending 1, and `make release-stamp`
-    would then loop five rounds).
+    would then loop five rounds). The same commit also puts `top.yml`'s ref back in tag form, a
+    ref the run could have written, so that a partial write would show: after the refused run
+    `git status --porcelain` prints nothing (rule 4a: the run aborts before writing any file).
 23. `test_workflow_action_pins_are_swept_and_checked` (`tests/run_stamp_tests.py:159-171`,
     unit B3) is rewritten, not deleted: the 2026-10-21 RCA it guards ("a wrapper's pin of its
     action moves with the release and is checked") is now carried by the inner-ref scan, so it
@@ -657,6 +692,14 @@ later commit, which is the state the build hit):
     `sync-bundle-key.yml` and `rotate-external-secret.yml`, and that `--check` counts them.
     Case 11 (`test_restamp_of_released_version_uses_the_tag_commit`) stays as the guard for an
     unedited callee.
+24. `test_tag_anchor_write_does_not_survive_the_next_release` (rev 6, unit B1; the invariant in
+    rule 4a): after case 20's write of T with `# vN` is committed, the stamp for vN+1 is run in
+    rounds with a commit between, as `make release-stamp` does, until it reports pending 0. Then
+    no `uses:` line and no `WORKFLOW_SOURCE_SHA` names T or carries `# vN`, the report shows
+    kept 0 in round 1, and `--check --expect vN+1` passes. Its first half is case 20, so it is
+    red today for case 20's reason; its second half is a guard, already true of the unmodified
+    stamp in the clone (section 0.4: "stamped 22, kept 0" in round 1) but held by no test until
+    now.
 
 `tests/run_pinned_actions_tests.py` (fixture gains a `WORKFLOW_VERSION` line). Red: own SHA with
 matching comment passes; own exact tag fails; own ref in a file with no stamp fails; a comment
@@ -755,8 +798,8 @@ and left 7 pending (section 0). Wave 4b finishes it.
 
 | Unit | Type | Owns | Does |
 |---|---|---|---|
-| B0 | builder (docs) | `DECISIONS.md` (via `decisions add`), and any doc line that states the pending rule | Before the tests: the RCA entry for section 0.2 (symptom, root cause, why not caught: no fixture edited a callee after the tag, and section 6 never ran the stamp on the real tree before wave 4; fix; prevention: cases 20 to 22). Whether `docs/` or `AGENTS.md` restate step 4 is [unverified]: grep first, change only a line that is now wrong. |
-| B1 | builder | `tests/run_stamp_tests.py` (cases 20 to 22), then `scripts/stamp_version.py` (`sweep` only, the two conditions at `:571-576`) | Red first: the three cases fail for the stated reason, output kept in scratch. Then rule 4a of 5.1. `check()` and `Gate` are not touched. |
+| B0 | builder (docs) | `DECISIONS.md` (via `decisions add`), and any doc line that states the pending rule | Before the tests: the RCA entry for section 0.2 (symptom, root cause, why not caught: no fixture edited a callee after the tag, and section 6 never ran the stamp on the real tree before wave 4; fix; prevention: cases 20 to 22 and 24). Whether `docs/` or `AGENTS.md` restate step 4 is [unverified]: grep first, change only a line that is now wrong. |
+| B1 | builder | `tests/run_stamp_tests.py` (cases 20 to 22 and 24), then `scripts/stamp_version.py` (`sweep` only, the two conditions at `:571-576`) | Red first: the four cases fail for the stated reason (case 24 on its first half), output kept in scratch. Then rule 4a of 5.1, the abort before any write included. `check()` and `Gate` are not touched. |
 | B2 | builder (no hand edit) | `.github/workflows/env-up.yml`, through the stamp only | `python3 scripts/stamp_version.py v7.1.0`. Expected report: "stamped 7, kept 22, pending 0"; the diff is 7 lines in one file. Any other number is a stop, not a retry. |
 | B3 | builder (tests) | `tests/run_stamp_tests.py` (case 23) | Rewrites the stale guard (section 0.5). |
 
@@ -764,9 +807,9 @@ Gate after B3: `make ci` passes all 31 targets, run so that every target reports
 code. B1 and B3 touch one file, so they never run at the same time. The squash makes the order of
 these commits irrelevant to `main`; CI sees only the PR head.
 
-**Wave 5.** One read-only `critic` on rev 5 and the result: R1 to R3 for all 11 lines and 30
+**Wave 5.** One read-only `critic` on this plan (rev 6) and the result: R1 to R3 for all 11 lines and 30
 checkouts by its own `git rev-parse` (every S must be `ec8b54f745389d65bcd412a1269232f197c2a7a3`);
-rule 4a against cases 20 to 22; red evidence exists; no caller name in the diff or PR text. Then
+rule 4a against cases 20 to 22 and 24; red evidence exists; no caller name in the diff or PR text. Then
 a normal squash PR: this change is not a release. The owner pre-approved the squash on critic SHIP
 and all checks green (Q6 answer).
 
@@ -787,8 +830,13 @@ and all checks green (Q6 answer).
    0. Preconditions, each read back, not assumed: the build PR is on `main`; **wave 3b is on
       `main`** (`git show origin/main:.workflow-preflight.json` holds `"verifier"`); the fleet-tool
       unit passed its own review [unverified here]; no open PR is about to merge runtime code.
-      Dependabot PR #242 (a `setup-node` bump in the workflows) is open today: merge it before
-      step 1 or leave it until after step 7, never in between.
+      Dependabot PR #242 (a `setup-node` bump, open today) is **not** such a PR. Its three files,
+      `ci-node.yml`, `deploy-cloudflare-pages.yml` and `deploy-cloudflare-worker.yml`, are
+      published workflows, so they are on the stamp's rewrite list, and none is the target of an
+      own inner ref (VERIFIED for rev 6: the PR's file list, and 12 distinct targets across the
+      own `uses:` lines). Merging it at any point therefore breaks neither R3(a) nor R3(b) and
+      needs no re-stamp. A preference only: merge it before step 1 or after step 7, because in
+      between it costs one more update of the release PR (step 5).
    1. `git fetch origin --tags`, then
       `git worktree add ../.worktrees/rw-stamp-v7.2.0 -b stamp/v7.2.0 origin/main`. The branch name
       must not look like a tag (ruleset 29360578) nor like a backport line (`release/v<N>`).
@@ -806,8 +854,13 @@ and all checks green (Q6 answer).
    5. CI green on the PR head (`prstate <N>`), then a read-only `critic`: 22 values name S0, 7
       name C1, S0 is C1's parent and C1 is C2's, and `git diff --name-only S0 HEAD` lists only
       published workflows, `docs/*.md`, `README.md`, `AGENTS.md`.
-      If `main` moved: `git merge origin/main` (never a rebase); if that brought runtime code,
-      run step 3 again (two more commits) and repeat steps 4 and 5.
+      If `main` moved: required checks are strict (`required_status_checks.strict` is `true`,
+      read back from the branch protection API for rev 6), so **every** move of `main` forces
+      this PR to update before it can merge. **Update with a merge only:** `git merge origin/main`
+      in the worktree, or the merge option of GitHub's "Update branch" button. Never that
+      button's "with rebase" option and never a local rebase: either one rewrites C1, and the 7
+      refs that name C1 then point at a commit outside the branch. If the merge brought runtime
+      code, run step 3 again (two more commits) and repeat steps 4 and 5.
    6. Merge with a merge commit, never squash (pre-approved, Q6 answer; needs Q9):
       `gh pr merge <N> -R Just-Git-Dev/reusable-workflows --merge`
       `gh pr merge <N> --merge`
@@ -819,7 +872,7 @@ and all checks green (Q6 answer).
       Wait for it in the background. The pre-approval is the owner's word in this plan; the
       permission prompt for `gh pr merge` and `gh workflow run` is still the owner's to answer.
    8. After the tag: step 5 of this section (read-back), then update or re-run every PR that was
-      held, #242 included, and send the caller note (step 6 of this section).
+      held (#242 too, if it was left to wait), and send the caller note (step 6 of this section).
 4. Dependabot. "It opened no PR" proves nothing: after a sweep `main` already names the newest
    version, so there is nothing to bump whether the ignore works or not. The control is the
    checker (a re-pointed ref fails a required check, tested in section 6). Live confirmation:
@@ -856,7 +909,9 @@ and all checks green (Q6 answer).
 1. **Runtime code merged between stamping and tagging.** Before the release PR merges: update by
    merge and re-stamp. After it merges: Q6b holds such PRs; the gate would refuse the tag anyway.
 2. **Squash by habit, or a rebase of the release branch.** C1 is lost; checks fail closed; re-run
-   the rounds.
+   the rounds. The likeliest way in is GitHub's "Update branch" button: required checks are
+   strict, so every move of `main` asks for an update, and the button also offers "with rebase".
+   Update with a merge only, never "with rebase" (section 8, step 3.5).
 3. **An immutable tag cannot be fixed.** Everything is caught before the tag: the gate, and the
    same comparison on the release PR (no tag yet, so PR mode compares against `HEAD`).
 4. **The window freeze (Q6b) outlasts minutes** if `release.yml` fails for another reason; PRs that
@@ -879,5 +934,5 @@ and all checks green (Q6 answer).
     step fails, no tag exists and the fix is a PR; if a later step fails, the tag exists and is
     immutable, so the repair is a new patch release, never a moved tag.
 12. **A writer rule nobody exercises between releases (rev 5).** Rule 4a only runs when someone
-    re-stamps a released version. Cases 20 to 22 hold it; the migration (unit B2) is its one live
+    re-stamps a released version. Cases 20 to 22 and 24 hold it; the migration (unit B2) is its one live
     use so far.
