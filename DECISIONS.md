@@ -2,9 +2,10 @@
 
 ## Index
 
-185 entries total — 51 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+186 entries total — 52 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
 - `2026-12-12` — [release-publish: Deploy wait is one shared deadline bounded by the job timeout (F-058)](#2026-12-12--release-publish-deploy-wait-is-one-shared-deadline-bounded-by-the-job-timeout-f-058)
+- `2026-12-12` — [Release tags are immutable (ruleset + immutable releases) and own inner calls will be SHA-stamped](#2026-12-12--release-tags-are-immutable-ruleset--immutable-releases-and-own-inner-calls-will-be-sha-stamped)
 - `2026-12-12` — [Contract-block parser, contracts.json and catalog keys land with no adopter (I1b, PR-4)](#2026-12-12--contract-block-parser-contractsjson-and-catalog-keys-land-with-no-adopter-i1b-pr-4)
 - `2026-12-11` — [GAR permission probe: only a 200 whose JSON lists the permission is a grant (RCA, I0)](#2026-12-11--gar-permission-probe-only-a-200-whose-json-lists-the-permission-is-a-grant-rca-i0)
 - `2026-12-11` — [Workflow contract: documentation page and status table (docs only, nothing released)](#2026-12-11--workflow-contract-documentation-page-and-status-table-docs-only-nothing-released)
@@ -201,6 +202,19 @@
 **Fix.** The wait is one SHARED deadline across the first wait and every rerun: `DEPLOY_TIMEOUT_S = JOB_TIMEOUT_S (55 min) - SAFETY_MARGIN_S (5 min) - proof worst case (health/assets, ~3.8 min) - the last poll's overshoot (sleep + API call) - one spare API call`, about 45 min. A shared deadline (not per attempt) because three per-attempt waits at that size would outlive the job and the 60 min App token. `WORST_CASE_S` is now ~50 min (< 55, still test-pinned). On expiry the status is `published-deploy-failed` with "timed out ... all attempts together". Tests added: a Deploy completing after 22+ min is LIVE; a rerun after a long wait gets only the remaining time.
 
 **Prevention.** Tests now cover a slow-but-successful Deploy and the shared deadline; `test_slot_chaining` (tests/release_flow_workflows/test_workflow_shape.py) reads `JOB_TIMEOUT_S` from publish.py and asserts all six publish-N `timeout-minutes` equal it, and `WORST_CASE_S < 55 min` is asserted in two test files. Review follow-up: a rerun is never started with under `MIN_RERUN_S` (10 min) of budget left (it would be abandoned and might still go live), and the deadline starts at the top of `publish_repo`; `DEPLOY_TIMEOUT_S` = 2695 s, `WORST_CASE_S` = 3000 s (50 min).
+
+## 2026-12-12 — Release tags are immutable (ruleset + immutable releases) and own inner calls will be SHA-stamped
+
+**Context.** Since v6.8.2 this repo's own inner calls are pinned by exact tag, not SHA (2026-12-10 "Own actions and workflows are pinned by exact tag only"): a Dependabot-maintained SHA pin had shipped an old release gate, and `stamp_version.py` could only sweep the `@vX.Y.Z` form. A consumer's security review (2026-12-12) pointed out the cost of that choice: a caller that pins `release-plan.yml` by SHA still runs `actions/check-release-gate@v7.1.0` inside it, with the caller's GitHub App token. The repo had no tag ruleset and immutable releases were off, so anyone with write access could move `v7.1.0` and the moved code would run with that token. Verified read-only on main `ead5b64`: 11 own-repo `uses:` lines are tag pins (release-plan.yml, rotate-external-secret.yml, ensure-turnstile.yml, sync-bundle-key.yml, and 7 in env-up.yml), `rulesets` was `[]`, immutable releases `enabled: false`.
+
+**Decision (owner, 2026-12-12): do both.**
+
+1. *Done now, repo settings:* a tag ruleset "release tags are immutable" (id 29344566) on `refs/tags/v*` blocks deletion, update and non-fast-forward with no bypass list, and immutable releases are enabled (read back `enabled: true`). A published `vX.Y.Z` can no longer be moved or deleted, so a tag pin now names fixed code. Not tested by moving a real tag: a probe tag would itself be undeletable.
+2. *To build:* `stamp_version.py` stamps each own-repo inner call as `@<full sha>  # vX.Y.Z` at release, so the pin holds even if the repo settings are later changed. This needs the inner calls to point at a commit that already holds the stamped code (the release commit cannot name its own SHA), and `check_pinned_actions.py` must then accept an own SHA pin that carries a matching version comment, reversing part of the 2026-12-10 rule. Designed in its own plan; nothing changes in workflow files in this entry.
+
+**Why both.** The ruleset closes the hole today with no release, but it is a setting an admin can switch off without a trace in the code. The SHA stamp makes the pin true in the code itself, which is what a caller reads when it audits a pin. The 2026-12-10 failure (a stale SHA) is avoided because the stamp writes the SHA at release time from the same sweep that writes the tag, instead of leaving it to Dependabot.
+
+**Also recorded here.** TODO item "release-publish fixed Deploy wait" (same branch): `release-publish` waits a fixed 15 minutes for the Deploy run, which times out when Deploy has to run Tests itself.
 
 ## 2026-12-12 — Contract-block parser, contracts.json and catalog keys land with no adopter (I1b, PR-4)
 
