@@ -42,7 +42,8 @@ HEALTH_TIMEOUT_S = 15               # http_get_json default
 # longer than the 10 min measured for a bare one (n=59). So the wait gets whatever the job can
 # spare, as ONE SHARED deadline across the first wait and every rerun (retries x a fixed wait
 # could outlive the job). Budget = job timeout - SAFETY_MARGIN_S (job setup, summary, clock
-# skew) - the proof loop's worst case - one poll overshoot, so publish.py always exits with a
+# skew) - the proof loop's worst case - the last poll's overshoot (one sleep + one API call)
+# - one more API call of spare, so publish.py always exits with a
 # clear status before GitHub kills the job. The proof is the health loop (image: HTTP calls)
 # or the asset loop (download: API calls), whichever is longer.
 JOB_TIMEOUT_S = 55 * 60             # keep equal to timeout-minutes of the publish-N jobs
@@ -54,7 +55,8 @@ _HEALTH_WORST_S = HEALTH_TRIES * HEALTH_TIMEOUT_S + _WAITS_S
 _ASSETS_WORST_S = HEALTH_TRIES * API_TIMEOUT_S + _WAITS_S
 _PROOF_WORST_S = max(_HEALTH_WORST_S, _ASSETS_WORST_S)
 # Total Deploy wait across all attempts (2695 s, ~45 min); the last poll may overshoot it by
-# POLL_S + API_TIMEOUT_S, and a rerun POST by another API_TIMEOUT_S.
+# POLL_S + API_TIMEOUT_S; the second API_TIMEOUT_S is spare margin (a rerun always starts
+# at least MIN_RERUN_S before the deadline, so its POST never overshoots it).
 DEPLOY_TIMEOUT_S = JOB_TIMEOUT_S - SAFETY_MARGIN_S - _PROOF_WORST_S - POLL_S - 2 * API_TIMEOUT_S
 WORST_CASE_S = DEPLOY_TIMEOUT_S + POLL_S + 2 * API_TIMEOUT_S + _PROOF_WORST_S   # 50 min, < 55
 

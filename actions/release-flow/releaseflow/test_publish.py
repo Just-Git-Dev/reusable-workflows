@@ -204,6 +204,7 @@ class PublishRepoTests(unittest.TestCase):
 
     def test_max_retries_constant(self):
         self.assertEqual(publish.MAX_DEPLOY_RETRIES, 2)
+        self.assertEqual(publish.MIN_RERUN_S, 10 * 60)   # docs/release-flow.md cites 10 min
 
     def test_failed_deploy_is_rerun_once_then_live(self):
         f, e = world(deploys=[("completed", "failure"), ("in_progress", None),

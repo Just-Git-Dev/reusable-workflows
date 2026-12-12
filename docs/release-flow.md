@@ -273,7 +273,8 @@ merge ──► plan ──► [caller: contracts, images…] ──► drafts �
    sleeps the usual interval (15 s for the runs list, 10 s for assets) and polls again, inside
    the same deadline (the deploy wait's shared budget, about 45 min, see "Why publish is one
    job per service"; 6 tries for assets), so the worst case is unchanged. Five such errors in
-   a row stop the publish as `published-deploy-failed`, with the last HTTP status in the detail. A 4xx is never retried (it will not fix itself). The
+   a row stop the publish as `published-deploy-failed`, with the last HTTP status in the
+   detail. A 4xx is never retried (it will not fix itself). The
    other reads (the draft and tag checks before the PATCH, the one re-read after it) are not
    polls and keep their single try. A
    **write** is never retried: the publish `PATCH` and the rerun of failed jobs each run once,
@@ -321,7 +322,11 @@ case of the health or asset check, which is about 45 min of waiting. If that dea
 publish stops with `published-deploy-failed` ("timed out ... all attempts together") before
 GitHub kills the job. A failed Deploy is re-run only if at least 10 minutes of that budget
 remain (the measured bare Deploy); otherwise publish stops with "not re-run" instead of
-starting a rerun it would abandon, since an abandoned rerun may still go live. One publish can therefore take up to ~50 minutes, so one job walking four services could
+starting a rerun it would abandon, since an abandoned rerun may still go live. The 10
+minutes is sized from a bare Deploy: when Tests failed, `rerun-failed-jobs` reruns Tests and
+Deploy, and that rerun may still be cut off; the timeout detail then says the run may still
+finish. One publish can therefore take up to ~50 minutes, so one job walking four services
+could
 outlive its token halfway through. A matrix cannot promise order or stop at the first failure.
 So `release-publish` has six fixed slots (`publish-1` … `publish-6`). Slot *n* publishes the
 *n*-th listed repo, or is skipped. It runs only if every earlier slot succeeded or was skipped,
