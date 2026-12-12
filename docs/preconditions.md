@@ -80,8 +80,10 @@ An "identity input" is an input that some entry of the workflow names as its `id
 inputs (such as a workload identity provider) are not recognised: the contract has no marker for them,
 so an empty one only warns under `warn` and the login that needs it fails on its own.
 
-Under `strict` a `missing` answer is asked again up to 3 times, 20 seconds apart (at most 4 probe
-calls and 60 seconds before a stop), because a new grant can take a few minutes to show.
+Under `strict` a `missing` answer is asked again up to 3 times, 20 seconds apart, because a new
+grant can take a few minutes to show. That is at most 4 probe calls of up to 30 seconds each plus
+60 seconds of waiting, about 3 minutes before a stop. Only a `granted` answer replaces the
+`missing`: a re-ask that fails to answer (a network error or an unreadable reply) keeps it.
 
 ## Messages
 

@@ -130,6 +130,9 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
       (mechanism unverified for WIF credential-file logins). Size S.
 - [ ] **generator: reject `on_missing: report` + `check: declared`** (`scripts/contract_block.py`, ~:358):
       such an entry's result is always empty, so the verdict step reading it can never pass. Size S.
+- [ ] **preconditions tests: three gaps from the PR-5 code review** (`tests/run_preconditions_tests.py`):
+      no missing, then flake, then granted case, so a loop that stops at the first flake would still pass;
+      no resource holding `&` or `\` for the jq URL fill; nothing asserts curl gets `--connect-timeout`/`--max-time`.
 - [ ] **credential inputs are not recognised by the preconditions helper** (`actions/preconditions/check.sh`,
       identity-input rule; plan section 3 says "identity or credential input"): C7's shape has no
       credential marker, so only identity inputs get the empty-input stop. Decide in the plan whether
