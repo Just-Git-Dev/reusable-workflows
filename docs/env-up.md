@@ -69,13 +69,14 @@ staging project (a copy of prod)", its step 4 (private), and
 
 ## Design decisions
 
-**D1. Chaining: nested `uses:` of the released reusable workflows, pinned at this release's own
-tag.** Each chain step is a job `uses: Just-Git-Dev/reusable-workflows/.github/workflows/<x>.yml@vX.Y.Z`,
-where `vX.Y.Z` is the version env-up itself is released at.
+**D1. Chaining: nested `uses:` of the released reusable workflows, pinned at a full commit SHA
+stamped for this release.** Each chain step is a job `uses: Just-Git-Dev/reusable-workflows/.github/workflows/<x>.yml@<full sha>  # vX.Y.Z`,
+where `vX.Y.Z` in the comment is the version env-up itself is released at and the SHA is a commit
+whose code is that release's code.
 
 - *Why not shelling out (running the other workflows' bodies, the `service-alerts` design B).*
   F5-F9 are whole jobs, each with its own WIF login, its own planner checkout at its stamped
-  version, its own `repo-admin` environment gate and its own "main only" refusal. Copying or
+  commit, its own `repo-admin` environment gate and its own "main only" refusal. Copying or
   extracting their bodies would create a second copy that drifts. `service-alerts` recorded its
   reason for design B as "B is correct whichever way 0c comes out" (0c being the unrun spike on
   whether `./` resolves inside a called workflow; DECISIONS, the service-alerts entry). D1 removes
@@ -90,7 +91,7 @@ where `vX.Y.Z` is the version env-up itself is released at.
   `scripts/stamp_version.py` sweeps `Just-Git-Dev/reusable-workflows/.github/workflows/<f>.yml@vX.Y.Z`
   pins inside published workflows (`PIN_RE`, `pin_files()`), so a release moves every nested pin
   with the stamp and `--check` fails on a stale one. No new release machinery.
-- *Cost, accepted.* A branch build of `env-up.yml` calls the nested workflows at the stamped tag,
+- *Cost, accepted.* A branch build of `env-up.yml` calls the nested workflows at the stamped commit,
   not at the branch. A test of a changed F-workflow through env-up therefore needs a release.
 - *Nesting depth.* Caller → `env-up` → `repos-*` is two levels of reusable nesting, inside
   GitHub's documented limit (INFERRED from GitHub's documentation, not measured here).
@@ -463,8 +464,8 @@ per-test table. Add the runner to `make step-bodies`. Each case is first seen fa
 
 15. Job order by `needs:` (`verdict` additionally needs `f9-environments`, 18b) is exactly doctor-github → doctor-gcp → f9 → f6 → f5 → f7 → f8 →
     domain-mappings → turnstile → verdict.
-16. Every nested `uses:` is `Just-Git-Dev/reusable-workflows/.github/workflows/<x>.yml@vX.Y.Z` with
-    `vX.Y.Z` equal to the file's `WORKFLOW_VERSION` stamp; `scripts/stamp_version.py --check`
+16. Every nested `uses:` is `Just-Git-Dev/reusable-workflows/.github/workflows/<x>.yml@<full sha>  # vX.Y.Z`
+    with `vX.Y.Z` in the comment equal to the file's `WORKFLOW_VERSION` stamp, and no tag form left; `scripts/stamp_version.py --check`
     covers the file.
 17. No job uses `secrets: inherit`; F8's call passes `prune: false` or omits it; no input named
     `mode`, `prune` or `dry_run` exists; the `domain-mappings` and `turnstile` jobs pass

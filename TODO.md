@@ -34,6 +34,10 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 
 ## Ready — release flow
 
+- [ ] `release/v3` keeps tag-form inner calls (owner default, 2026-12-12, plan
+      `plans/2026-12-12-sha-stamp-inner-pins.md` Q7): it is protected by the tag ruleset and the
+      branch ruleset only. Port the SHA stamp to that line only if a v3.8.3 is actually needed.
+      Size M if triggered.
 - [ ] `docs/release-flow.md` §Testing says CI runs the release-flow tests "in `step-bodies`". The
       Makefile runs them in the `release-flow` target, and `step-bodies` lists no release-flow
       runner (`Makefile:170-175`). Fix the sentence. Found while planning RW1. Size S.

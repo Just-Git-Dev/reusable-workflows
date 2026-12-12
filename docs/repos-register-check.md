@@ -31,5 +31,6 @@ jobs:
       register: repos.yaml
 ```
 
-The workflow checks this repo out at its own release tag (`WORKFLOW_VERSION`) to get the planner
+The workflow checks this repo out at the commit stamped for its release (`WORKFLOW_SOURCE_SHA`, a
+full commit SHA whose code is the release's code) to get the planner
 and installs the pinned `requirements-ci.txt` (PyYAML, jsonschema). Pin an exact `vX.Y.Z`.

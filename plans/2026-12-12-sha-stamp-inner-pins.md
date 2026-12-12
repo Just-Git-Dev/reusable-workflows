@@ -294,8 +294,14 @@ name, so it lists `refs/heads/release/v3` and looks like a hit.
   against the commit that wrote it instead of `HEAD`; unrelated PRs never fail, drift is found
   only at the gate, and the check needs a history search per ref.
 
-**Answer (owner, 2026-12-12): yes to both.** (a) v7.1.1 is cut straight after the build lands,
-with nothing else in it, as the first live run. (b) Every release is tagged in the same sitting as
+**Answer (owner, 2026-12-12): yes to both, (a) amended the same day.** (a) The first stamped
+release is cut straight after the build lands, as the first live run. `main` already holds 12
+unreleased commits since v7.1.0 (the Deploy-wait fix, the unadopted preconditions helper and
+more), so "nothing else in it" cannot hold; the owner chose one release that carries everything,
+numbered by the release gate (likely a minor, e.g. v7.2.0), over cutting an unstamped release
+first. The owner also pre-approved (/away, 2026-12-12): squash-merge the build PR on critic SHIP
+and all checks green, and run the release steps (merge the release PR with a merge commit, then
+dispatch `release.yml`). (b) Every release is tagged in the same sitting as
 its merge; until the tag exists, CI holds PRs that change released code (docs, tests and plans
 pass), and each held PR is updated or re-run after the tag is cut.
 
@@ -585,7 +591,8 @@ PR: this change is not a release.
 1. Q5 ruleset first, on its own, today; confirmed by the read-back and the refused probe push in
    Q5, not by `git ls-remote --heads origin 'v*'`. Then this plan may be pushed.
 2. Merge the build PR (squash). `main` carries SHA pins at the v7.1.0 commit. No tag moved.
-3. First stamped release (v7.1.1 if Q6a). **Precondition: wave 3b is merged**; without it the
+3. First stamped release (the version the release gate computes, likely v7.2.0; v7.1.1 below is
+   an example). **Precondition: wave 3b is merged**; without it the
    pre-push check refuses C1, a commit GitHub has not seen. Then: branch from `main`;
    `make release-stamp VERSION=v7.1.1`; `make ci`; push; PR; merge with a merge commit; then at
    once (full, then short)

@@ -205,17 +205,80 @@ change your production ops behind your back. **Never use `@main`.**
   public and most callers are private, so nobody here can see that you are behind;
   a weekly Dependabot PR is the only thing that reliably will.
 
-### Cutting a release
+#### What a pin covers
 
-The version appears in two places that used to be swept by hand — the `@vX.Y.Z`
-pins in every doc example, and the `WORKFLOW_VERSION` stamp in each workflow's
-`env:` (a called workflow cannot discover its own ref at runtime, so the version
-has to be baked in). One script does both, **in the PR that precedes the tag**:
+A workflow of this repo calls other workflows and actions of this repo, and 30 of its steps
+check this repo out to run a script. From the first stamped release (the first release after
+`v7.1.0`) none of those follows a tag name. Each inner call is written as a full commit SHA with
+the version in a comment (`@<40-char sha>  # vX.Y.Z`), and each checkout reads
+`WORKFLOW_SOURCE_SHA`. So a caller that pins this repo by SHA fixes the YAML **and** the code it
+calls and checks out. The comment means "same code as `vX.Y.Z`", not "this SHA is the tag". `make version-sweep` and the
+`Release` workflow check that it is true.
+
+**Older releases do not have this.** Up to and including `v7.1.0`, inner calls and own checkouts
+are by tag name (`@v7.1.0`, `ref: ${{ env.WORKFLOW_VERSION }}`). What protects them is the tag
+ruleset and the branch ruleset (no branch may be named like a release tag), and nothing written
+in the files. Doc examples stay in tag form: a page cannot know the SHA of the release it ships in.
+
+**To SHA-pin from a caller**, resolve the tag's commit and write it with the version as a comment:
 
 ```bash
-python3 scripts/stamp_version.py v1.2.3    # the tag you are about to cut
+gh api repos/Just-Git-Dev/reusable-workflows/commits/vX.Y.Z -q .sha
+```
+
+```yaml
+uses: Just-Git-Dev/reusable-workflows/.github/workflows/<workflow>.yml@<that 40-char sha>  # vX.Y.Z
+```
+
+### Cutting a release
+
+The version appears in places that used to be swept by hand — the `@vX.Y.Z`
+pins in every doc example, and the `WORKFLOW_VERSION` stamp in each workflow's
+`env:` (a called workflow cannot discover its own ref at runtime, so the version
+has to be baked in). The workflows' own inner calls and own checkouts are stamped
+too: they are pinned by commit SHA, and a SHA can only be written once the code it
+points at is final. One command does all of it, **in the PR that precedes the tag**:
+
+```bash
+make release-stamp VERSION=v1.2.3          # the tag you are about to cut
 python3 scripts/stamp_version.py --check   # what CI asserts on every PR
 ```
+
+**Why the release PR has several commits.** `env-up.yml` calls `ensure-turnstile.yml`, which
+calls `actions/ensure-turnstile`: two levels, so one commit cannot point at both. The stamp runs
+in rounds, and `make release-stamp` makes one commit per round
+(`release: stamp v1.2.3 (round k)`), stops when nothing is pending, and gives up after 5. Round 1
+writes `WORKFLOW_VERSION` and the doc pins, and points the composite-action calls and the own
+checkouts at the commit just before the stamp. Round 2 points the nested workflow calls at round 1's commit. It then runs
+`--check --expect v1.2.3` once.
+
+**Rules for the release PR.**
+
+- **Merge it with "Create a merge commit".** A squash would destroy the round commits the SHAs
+  point at, and the tag would no longer contain them. Ordinary PRs stay squash.
+- **Update it from `main` by merge only**, never rebase and never amend: either one rewrites the
+  commits the SHAs point at. If `main` moved and the stamp is now wrong, run `make release-stamp`
+  again on the merged branch.
+- **Stamp last, merge promptly.** Any later change to released code (a workflow, an action or a
+  script it runs) makes the stamp drift.
+- **A PR that adds a new inner call, or changes a callee's inputs together with its caller, is
+  the release PR.** Its feature commits come first, then `make release-stamp`; round 1 pins the
+  new call to the last feature commit. No placeholder ref is allowed on `main`.
+
+**What the gate checks.** For every own ref `@<sha>  # vN`: (1) `vN` is the file's own
+`WORKFLOW_VERSION`; (2) the SHA is an ancestor of the commit that is tagged, so it stays
+reachable while the tag exists; (3) the tree at the SHA is the release's tree, apart from the
+files the stamp itself rewrites and a short listed set of non-runtime files (decision log, TODO,
+plans, tests). Every own checkout must read `WORKFLOW_SOURCE_SHA`, and no tag form may be left.
+It prints how many refs and checkouts it examined, and a shallow clone fails as unverifiable
+(`git fetch --unshallow --tags`) rather than passing.
+
+**On drift** (the check names the file and says what changed), do not edit a ref by hand. Run
+`make release-stamp VERSION=vN` again; it keeps refs that are still valid and rewrites the rest.
+
+**Cut the tag in the same sitting as the merge.** Between the merge and the tag, CI holds any
+PR that changes released code (docs, tests and plans pass), because the stamped version has no
+tag yet. Once the tag exists, update or re-run each held PR.
 
 Merge that, then **cut the release via the `Release` workflow**, not a bare
 `git tag && git push --tags`:
