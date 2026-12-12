@@ -1,0 +1,78 @@
+{
+  "actions": {},
+  "probe_types": {
+    "secret": {
+      "probe_url": "https://example.invalid/v1/{resource}:testIamPermissions",
+      "status": "measured"
+    },
+    "trial-t": {
+      "probe_url": "https://example.invalid/v1/{resource}:testIamPermissions",
+      "status": "trial"
+    }
+  },
+  "schema": 1,
+  "workflows": {
+    "dup": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.x",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        },
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.x2",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        },
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "y",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.y",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "ok": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "z",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.z",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    }
+  }
+}

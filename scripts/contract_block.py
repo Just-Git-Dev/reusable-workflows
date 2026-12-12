@@ -493,7 +493,9 @@ def parse_contract(text, name, load=None, *, waived_sites=None, probe_types=PROB
             requires.append(r)
     effects = list(block.get("effects") or [])
     recovery = name in recovery_workflows
+    default_check = ((_input_specs(doc).get("precondition_check") or {}).get("default"))
     out = {
+        "default_check": default_check if default_check in ("warn", "strict") else None,
         "requires": requires,
         "inputs": block.get("inputs") or {},
         "effects": effects,
@@ -556,10 +558,15 @@ def _runtime_entry(r):
 
 
 def contracts_json(contracts, *, probe_types=PROBE_TYPES):
-    """The run-time subset written to actions/preconditions/contracts.json (build-readiness C7)."""
+    """The run-time subset written to actions/preconditions/contracts.json (build-readiness C7).
+
+    Each workflow lists its OWN entries only: an entry the generator traced from a callee carries `via`
+    and is left out (C7.1). `via` is not an allowed entry key, so a hand-written one never reaches here:
+    gen_catalog.build_all runs workflow_errors on every adopted workflow before it calls this."""
     def part(group):
-        return {n: {"recovery_path": bool(c.get("recovery_path")), "inputs": c.get("inputs") or {},
-                    "requires": [_runtime_entry(r) for r in c.get("requires") or []]}
+        return {n: {"recovery_path": bool(c.get("recovery_path")), "default_check": c.get("default_check"),
+                    "inputs": c.get("inputs") or {},
+                    "requires": [_runtime_entry(r) for r in c.get("requires") or [] if "via" not in r]}
                 for n, c in sorted((contracts.get(group) or {}).items()) if c is not None}
     return {
         "schema": 1,

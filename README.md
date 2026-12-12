@@ -65,6 +65,7 @@ Composite actions under `actions/`, used as a **step** (`uses: Just-Git-Dev/reus
 
 | Action | Purpose |
 |---|---|
+| [`preconditions`](docs/preconditions.md) | Run-time helper of the [workflow contract](docs/workflow-contract.md): after a login, asks Google whether the identity holds the permissions the workflow's contract lists, and warns or stops before anything is written. No workflow uses it yet |
 | [`check-release-gate`](docs/check-release-gate.md) | **Read-only** root-release gate: for each service, the tag still points at the listed commit and the newest GitHub Actions `release-gate` check on it succeeded. It never waits and reports every service before failing |
 | [`ci-verdict`](docs/ci-verdict.md) | **Read-only**, for a service's `release-gate`: did CI already pass on this exact code (same commit, or a PR head with the identical git tree)? Outputs `reuse`, so the gate skips only the steps it marks as CI duplicates. Any doubt means `reuse=false` and the full suite runs |
 | [`image-identity`](docs/image-identity.md) | Proves a smoke job tests exactly what the pull job pulled, even across runner images: `record` saves the images into one tarball and reads each config digest from its own `manifest.json`; `verify` re-hashes, loads and checks every ref. Never uses the store-dependent `docker image inspect .Id`. Fails closed |

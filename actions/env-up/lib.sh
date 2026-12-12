@@ -7,6 +7,9 @@
 PASSED=0
 SKIPPED=""
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The one permission probe, shared with actions/preconditions (the whole repo is checked out at the tag).
+# shellcheck source=/dev/null
+. "$HERE/../preconditions/lib.sh"
 
 # oneline <text>: collapse to one line, cap the length.
 oneline() { printf '%s' "$1" | tr '\n\r' '  ' | cut -c1-400; }
@@ -50,14 +53,7 @@ finish() {
 # testperms <token> <permission...>: print the permissions NOT granted (testIamPermissions on the project).
 # Sets TP_ERR on a non-200 answer. Read-only POST.
 testperms() {
-  local tok="$1" body resp code
+  local tok="$1"
   shift
-  body="$(printf '%s\n' "$@" | jq -R . | jq -sc '{permissions: .}')"
-  resp="$(curl -sS -w '\n%{http_code}' -X POST -H "Authorization: Bearer $tok" \
-    -H 'Content-Type: application/json' -d "$body" \
-    "https://cloudresourcemanager.googleapis.com/v1/projects/${PROJECT_ID}:testIamPermissions")" || { TP_ERR="curl failed"; return 1; }
-  code="${resp##*$'\n'}"
-  resp="${resp%$'\n'*}"
-  if [ "$code" != "200" ]; then TP_ERR="HTTP $code: $resp"; return 1; fi
-  printf '%s\n' "$@" | jq -R . | jq -sr --argjson got "$resp" '. - ($got.permissions // []) | join(" ")'
+  probe_permissions "$tok" "https://cloudresourcemanager.googleapis.com/v1/projects/${PROJECT_ID}:testIamPermissions" "$@" || return 1
 }

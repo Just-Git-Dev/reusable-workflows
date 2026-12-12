@@ -191,6 +191,7 @@ step-bodies: venv
 	$(PY) tests/run_env_up_tests.py
 	$(PY) tests/run_cloud_run_domain_mapping_tests.py
 	$(PY) tests/run_ensure_turnstile_tests.py
+	$(PY) tests/run_preconditions_tests.py
 
 release-gate: venv
 	$(PY) tests/run_check_release_gate_tests.py

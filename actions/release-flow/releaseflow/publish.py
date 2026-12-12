@@ -28,7 +28,6 @@ POSTCHECK_FAILED = "published-postcheck-failed"
 NOT_PUBLISHED = "not published"
 DEFAULT_HEALTH = config.DEFAULT_HEALTH
 
-DEPLOY_TIMEOUT_S = 15 * 60          # per wait. Measured max release Deploy: 10 min (n=59)
 POLL_S = 15
 HEALTH_TRIES = 6
 HEALTH_WAIT_S = 10
@@ -37,18 +36,29 @@ MAX_DEPLOY_RETRIES = 2              # H7: 3 attempts in total (docs/release-flow
 RETRYABLE = ("failure", "cancelled", "timed_out")
 API_TIMEOUT_S = 30                  # urllib_transport default
 HEALTH_TIMEOUT_S = 15               # http_get_json default
-# Worst case for one repo's publish step, to size the job's timeout-minutes: every attempt
-# waits its full timeout (a poll can overshoot the deadline by one sleep + one API call), then
-# the proof loop burns all its tries: the health loop (image: HTTP calls) or the asset loop
-# (download: API calls), whichever is longer. ~51.1 min (download). It MUST stay under the
-# 60 min lifetime of the App installation token minted for the job (test pins < 55 min);
-# measured max deploy is 10 min, so 15 min per attempt leaves headroom without outliving it.
+# One repo's publish step runs in one job (timeout-minutes: 55 in release-publish.yml, sized
+# under the 60 min lifetime of the App installation token minted for the job). The Deploy wait
+# is NOT a fixed per-attempt figure: a Deploy that runs its own Tests job first can take far
+# longer than the 10 min measured for a bare one (n=59). So the wait gets whatever the job can
+# spare, as ONE SHARED deadline across the first wait and every rerun (retries x a fixed wait
+# could outlive the job). Budget = job timeout - SAFETY_MARGIN_S (job setup, summary, clock
+# skew) - the proof loop's worst case - the last poll's overshoot (one sleep + one API call)
+# - one more API call of spare, so publish.py always exits with a
+# clear status before GitHub kills the job. The proof is the health loop (image: HTTP calls)
+# or the asset loop (download: API calls), whichever is longer.
+JOB_TIMEOUT_S = 55 * 60             # keep equal to timeout-minutes of the publish-N jobs
+SAFETY_MARGIN_S = 5 * 60
+MIN_RERUN_S = 10 * 60               # budget a rerun needs: the measured bare Deploy max (n=59)
 MAX_PUBLISH_SLOTS = 6               # the shared workflow has 6 publish jobs; `order` refuses more
-_DEPLOY_WORST_S = (MAX_DEPLOY_RETRIES + 1) * (DEPLOY_TIMEOUT_S + POLL_S + API_TIMEOUT_S)
 _WAITS_S = (HEALTH_TRIES - 1) * HEALTH_WAIT_S
 _HEALTH_WORST_S = HEALTH_TRIES * HEALTH_TIMEOUT_S + _WAITS_S
 _ASSETS_WORST_S = HEALTH_TRIES * API_TIMEOUT_S + _WAITS_S
-WORST_CASE_S = _DEPLOY_WORST_S + max(_HEALTH_WORST_S, _ASSETS_WORST_S)
+_PROOF_WORST_S = max(_HEALTH_WORST_S, _ASSETS_WORST_S)
+# Total Deploy wait across all attempts (2695 s, ~45 min); the last poll may overshoot it by
+# POLL_S + API_TIMEOUT_S; the second API_TIMEOUT_S is spare margin (a rerun always starts
+# at least MIN_RERUN_S before the deadline, so its POST never overshoots it).
+DEPLOY_TIMEOUT_S = JOB_TIMEOUT_S - SAFETY_MARGIN_S - _PROOF_WORST_S - POLL_S - 2 * API_TIMEOUT_S
+WORST_CASE_S = DEPLOY_TIMEOUT_S + POLL_S + 2 * API_TIMEOUT_S + _PROOF_WORST_S   # 50 min, < 55
 
 
 class PublishResult(NamedTuple):
@@ -109,9 +119,10 @@ def _find_draft(reader, base, tag):
     return rel
 
 
-def _wait_run(reader, base, svc, entry, clock, sleep, run_id=None, after_attempt=0,
+def _wait_run(reader, base, svc, entry, clock, sleep, deadline, run_id=None, after_attempt=0,
               title=None):
-    """Poll until THE deploy run is completed -> that run dict. Bounded by DEPLOY_TIMEOUT_S.
+    """Poll until THE deploy run is completed -> that run dict. Stops at `deadline`, a clock()
+    value shared by every attempt of one deploy (DEPLOY_TIMEOUT_S after publish_repo began).
 
     The run is matched strictly: event release, head_branch the tag, head_sha the manifest
     sha, display_title exactly the deploy_run_name template with the tag filled in (set by the
@@ -121,7 +132,6 @@ def _wait_run(reader, base, svc, entry, clock, sleep, run_id=None, after_attempt
     """
     tag = entry.version
     title = title or f"Deploy {tag}"
-    deadline = clock() + DEPLOY_TIMEOUT_S
     path = f"{base}/actions/workflows/{svc.deploy_workflow}/runs?event=release&per_page=30"
     errors = 0
     while True:
@@ -138,15 +148,18 @@ def _wait_run(reader, base, svc, entry, clock, sleep, run_id=None, after_attempt
                 and (mine[0].get("run_attempt") or 1) > after_attempt:
             return mine[0]
         if clock() >= deadline:
-            raise _Stop(f"timed out after {DEPLOY_TIMEOUT_S // 60} min waiting for the "
-                        f"{svc.deploy_workflow} run on {tag}")
+            raise _Stop(f"timed out after {DEPLOY_TIMEOUT_S // 60} min (the job's budget, "
+                        f"all attempts together) waiting for the "
+                        f"{svc.deploy_workflow} run on {tag}"
+                        + (f" (run {run_id}, waiting for attempt {after_attempt + 1}; "
+                           "it may still finish)" if run_id else ""))
         sleep(POLL_S)
 
 
-def _deploy(reader, writer, cfg, base, svc, entry, clock, sleep):
+def _deploy(reader, writer, cfg, base, svc, entry, clock, sleep, deadline):
     """Wait for the deploy run; rerun its failed jobs up to MAX_DEPLOY_RETRIES times."""
     title = cfg.deploy_run_name.replace("{tag}", entry.version)
-    run = _wait_run(reader, base, svc, entry, clock, sleep, title=title)
+    run = _wait_run(reader, base, svc, entry, clock, sleep, deadline, title=title)
     for retry in range(MAX_DEPLOY_RETRIES + 1):
         if run.get("conclusion") == "success":
             return
@@ -157,11 +170,16 @@ def _deploy(reader, writer, cfg, base, svc, entry, clock, sleep):
                         f"Deploy run {run['id']} concluded {run.get('conclusion')!r} "
                         f"after 1 attempt ({why})")
         attempt = run.get("run_attempt") or 1
+        left = deadline - clock()
+        if left < MIN_RERUN_S:   # a rerun abandoned mid-flight may still go live
+            raise _Stop(f"Deploy run {run['id']} concluded {run.get('conclusion')!r}; not re-run: "
+                        f"{int(left)} s left of the job's {DEPLOY_TIMEOUT_S // 60} min budget")
         try:
             writer.rerun_failed(cfg.owner, entry.repo, run["id"])
         except (gh.GitHubError, gh.Refused) as ex:
             raise _Stop(f"rerun of failed deploy run {run['id']} refused: {ex}") from ex
-        run = _wait_run(reader, base, svc, entry, clock, sleep, run["id"], attempt, title)
+        run = _wait_run(reader, base, svc, entry, clock, sleep, deadline, run["id"], attempt,
+                        title)
 
 
 def _dig(body, path):
@@ -208,6 +226,9 @@ def _check_assets(reader, base, release_id, svc, sleep):
 
 
 def publish_repo(reader, writer, cfg, entry, health_get, clock, sleep):
+    # The shared Deploy deadline starts here, so the pre-deploy reads (draft, tag, PATCH) spend
+    # the same budget instead of eating the safety margin.
+    deadline = clock() + DEPLOY_TIMEOUT_S
     svc = cfg.service(entry.repo)
     if svc is None:
         return PublishResult(NOT_PUBLISHED, f"{entry.repo} is not in services.json")
@@ -233,7 +254,7 @@ def publish_repo(reader, writer, cfg, entry, health_get, clock, sleep):
                              f"{ex}. The deploy may already be live; investigate. Nothing "
                              "was reverted.")
     try:
-        _deploy(reader, writer, cfg, base, svc, entry, clock, sleep)
+        _deploy(reader, writer, cfg, base, svc, entry, clock, sleep, deadline)
         if svc.kind == "image":
             _check_health(svc, health_get, sleep)
         elif svc.kind == "download":

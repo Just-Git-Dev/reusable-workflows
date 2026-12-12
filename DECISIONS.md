@@ -2,8 +2,12 @@
 
 ## Index
 
-184 entries total — 50 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+188 entries total — 54 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-12` — [Workflow contract PR-5: the preconditions helper, shared probe, default_check](#2026-12-12--workflow-contract-pr-5-the-preconditions-helper-shared-probe-default_check)
+- `2026-12-12` — [contracts.json lists each workflow's own entries only (plan C7.1; built in PR-5)](#2026-12-12--contractsjson-lists-each-workflows-own-entries-only-plan-c71-built-in-pr-5)
+- `2026-12-12` — [release-publish: Deploy wait is one shared deadline bounded by the job timeout (F-058)](#2026-12-12--release-publish-deploy-wait-is-one-shared-deadline-bounded-by-the-job-timeout-f-058)
+- `2026-12-12` — [Release tags are immutable (ruleset + immutable releases) and own inner calls will be SHA-stamped](#2026-12-12--release-tags-are-immutable-ruleset--immutable-releases-and-own-inner-calls-will-be-sha-stamped)
 - `2026-12-12` — [Contract-block parser, contracts.json and catalog keys land with no adopter (I1b, PR-4)](#2026-12-12--contract-block-parser-contractsjson-and-catalog-keys-land-with-no-adopter-i1b-pr-4)
 - `2026-12-11` — [GAR permission probe: only a 200 whose JSON lists the permission is a grant (RCA, I0)](#2026-12-11--gar-permission-probe-only-a-200-whose-json-lists-the-permission-is-a-grant-rca-i0)
 - `2026-12-11` — [Workflow contract: documentation page and status table (docs only, nothing released)](#2026-12-11--workflow-contract-documentation-page-and-status-table-docs-only-nothing-released)
@@ -188,6 +192,72 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-12 — Workflow contract PR-5: the preconditions helper, shared probe, default_check
+
+PR-5 of the workflow contract (plan `plans/2026-12-11-workflow-contract.md`, units R2, I2, R5, and the generator side of C7.1 and C7.2).
+
+**What landed.** The run-time helper `actions/preconditions` (`action.yml`, `check.sh`, `lib.sh`, `docs/preconditions.md`) with no adopter: no workflow calls it and `.github/workflows/` is untouched. Its tests, `tests/run_preconditions_tests.py`, run under `make step-bodies`. `catalog.json` gains the action's entry; `actions/preconditions/contracts.json` is unchanged because no workflow is adopted.
+
+**The shared probe.** `probe_permissions <token> <url> <permission...>` lives in `actions/preconditions/lib.sh`. env-up's `testperms` is now a call of it with the project URL; its output and its `TP_ERR` texts are unchanged (`tests/run_env_up_tests.py` pins them and stays green untouched). Two differences: a 200 that is not the expected JSON now returns 1 with a `TP_ERR`, where it used to fail inside `jq` with none; and each probe call is capped by curl at 10 s to connect and 30 s in all (code review), so env-up's doctor gives up on a hung API after 30 s instead of at the job timeout. Also from the code review: under `strict`, a re-ask may replace a proven `missing` only with `granted`; a re-ask that fails to answer keeps the `missing`.
+
+**`default_check` (C7.2).** The helper only receives `PC_CHECK`, already resolved, and could not tell the workflow's default from the caller's choice. `parse_contract` now carries `default_check` (the `default:` of the `precondition_check` input, `warn` or `strict`, else `null`) and `contracts_json` copies it. The helper's effective setting is `PC_CHECK` when not empty, else `default_check`; it stops on effective `warn` with a `strict` default and an empty reason. This holds under every answer to PR5-Q2.
+
+**Own entries only (C7.1).** See the entry "2026-12-12 — contracts.json lists each workflow's own entries only" for the decision and its reasons; nothing of it is restated here. `contracts_json` now leaves out every entry that carries `via`.
+
+**RCA for the flattening.** Symptom: a caller's list in `contracts.json` held its callees' entries, unmarked, so a caller's `mode: requires` step would have probed its callees' needs and a caller with two jobs calling one callee listed `bundle-read` twice. Root cause: `contracts_json` wrote the traced list, and `_runtime_entry` dropped `via`. Why it was not caught: R1b's `contracts.json` cases fed `contracts_json` a hand-built dict and never a traced contract (`tests/run_gen_catalog_tests.py`, the cases of "contract block: nested trace, digest, contracts.json"), and the real file holds no entry yet. Fix: one filter in `contracts_json`. Prevention: cases N1-N3 (red first, then green) build contracts with `parse_contract` on the nested fixtures; N5 pins that a hand-written `via` is an unknown key, which is what makes the filter safe.
+
+**Merge ruling (owner, 2026-12-12).** The dispatcher may squash-merge PR-5 once the critic returns SHIP and every PR check is green, with no further owner ask. Source, as the dispatcher states it: the owner typed the ruling in the dispatcher's session on 2026-12-12. It changes nothing the permission system asks for at merge time.
+
+**Held.** R5's held tests stay red until I4 (they name `contract-drift`, `release.yml` and the `preconditions-selftest` job, none of which exist). The assertion that `tests/run_preconditions_tests.py` runs under a target of `make ci` is unheld and turned green with the `Makefile` line.
+
+## 2026-12-12 — contracts.json lists each workflow's own entries only (plan C7.1; built in PR-5)
+
+**Decision (design only; the code change is PR-5's):** `actions/preconditions/contracts.json` lists each workflow's OWN `requires` entries. The entries the generator traces from a callee through a nested `uses:` stay in `catalog.json`, with `via:`, and are left out of `contracts.json`. Spec text: `plans/2026-12-11-workflow-contract.md`, build-readiness item C7.1.
+
+**What was true before.** `contracts_json` in `scripts/contract_block.py` wrote the whole traced list and dropped the `via` mark, so a caller's list held its callees' entries with nothing to tell them from its own, and a caller with two jobs calling one callee held one id twice. Reproduced on the fixtures `nested-caller.yml` and `nested-callee.yml` on 2026-12-12. The real file holds no entry yet and no tag contains the commit that added it, so no release carried such a list. PR-4's review raised it (critic Q9); no earlier decision asked for the flattening.
+
+**Why own entries only.**
+- Each workflow already checks its own needs, in its own job, after its own login. With the flattened list a callee's need is asked twice.
+- A callee's guard probed in the caller's job would stop the caller, under `warn` too, for a destructive step that lives in another job.
+- A callee's `when_state` and `report` entries would be counted in the caller as "left to a `mode: one` step" the caller does not have.
+- The generator's placement rules read the workflow's own block. The run-time file now holds exactly what the generator checked, so one step cannot have two answers.
+- The traced list is partial by design: an entry whose identity, `{x}` or `when` key is not passed down as a plain input is dropped and the caller is marked `complete: false`.
+
+**What `mode: requires` selects.** From the named workflow's own list only: the entries of the named identity that have no `when_state` and are not `report` entries. The rule is the same in a caller and in a callee. A caller with no own entry has `requires: []` and no `mode: requires` step.
+
+**Dedupe rule.** Nothing is merged anywhere. Inside one workflow's list in `contracts.json` an id is unique (the generator already fails on a repeat) and the helper stops on a repeat instead of taking the first. In `catalog.json` two traced entries may share an id and a `via`; a reader matches them by content (`identity`, `permission`, `resource`, `when`), never by id.
+
+**Rejected.** Keeping `via` in `contracts.json` and filtering in `check.sh`: the filter would be needed in every place the helper reads the list, one missed place is a silent extra probe, and nothing at run time uses a traced entry. Flattening and dropping repeats by id: two callees can use one id for two different permissions.
+
+**Left open, for the owner (plan, "PR-5: owner questions").** Whether a chain workflow should check all its callees' permissions at its start, and whether a caller's `precondition_check: warn` reaches the workflows a chain calls. Neither blocks PR-5.
+
+**Tests owed with the change:** N1-N5 (generator side) and P1-P7 (helper side), named in the plan's Phase B amendments 6 and 7.
+
+## 2026-12-12 — release-publish: Deploy wait is one shared deadline bounded by the job timeout (F-058)
+
+**Symptom.** release-publish reported `published-deploy-failed` ("timed out after 15 min") for a service whose Deploy run later succeeded (fleet finding F-058). The Deploy had to run its own Tests job first and took longer than 15 min.
+
+**Root cause.** `publish.py` gave each Deploy wait a fixed `DEPLOY_TIMEOUT_S = 15 * 60`, sized from the 10 min measured for a Deploy that does not run Tests (n=59). Each rerun got a fresh 15 min, so the worst case was retries x wait.
+
+**Why it wasn't caught.** The tests pinned the 15 min figure itself (`test_deploy_timeout` asserted 15-16 min) and only a never-completing run, never a slow run that does complete. The measurement predated Deploys that run Tests.
+
+**Fix.** The wait is one SHARED deadline across the first wait and every rerun: `DEPLOY_TIMEOUT_S = JOB_TIMEOUT_S (55 min) - SAFETY_MARGIN_S (5 min) - proof worst case (health/assets, ~3.8 min) - the last poll's overshoot (sleep + API call) - one spare API call`, about 45 min. A shared deadline (not per attempt) because three per-attempt waits at that size would outlive the job and the 60 min App token. `WORST_CASE_S` is now ~50 min (< 55, still test-pinned). On expiry the status is `published-deploy-failed` with "timed out ... all attempts together". Tests added: a Deploy completing after 22+ min is LIVE; a rerun after a long wait gets only the remaining time.
+
+**Prevention.** Tests now cover a slow-but-successful Deploy and the shared deadline; `test_slot_chaining` (tests/release_flow_workflows/test_workflow_shape.py) reads `JOB_TIMEOUT_S` from publish.py and asserts all six publish-N `timeout-minutes` equal it, and `WORST_CASE_S < 55 min` is asserted in two test files. Review follow-up: a rerun is never started with under `MIN_RERUN_S` (10 min) of budget left (it would be abandoned and might still go live), and the deadline starts at the top of `publish_repo`; `DEPLOY_TIMEOUT_S` = 2695 s, `WORST_CASE_S` = 3000 s (50 min).
+
+## 2026-12-12 — Release tags are immutable (ruleset + immutable releases) and own inner calls will be SHA-stamped
+
+**Context.** Since v6.8.2 this repo's own inner calls are pinned by exact tag, not SHA (2026-12-10 "Own actions and workflows are pinned by exact tag only"): a Dependabot-maintained SHA pin had shipped an old release gate, and `stamp_version.py` could only sweep the `@vX.Y.Z` form. A consumer's security review (2026-12-12) pointed out the cost of that choice: a caller that pins `release-plan.yml` by SHA still runs `actions/check-release-gate@v7.1.0` inside it, with the caller's GitHub App token. The repo had no tag ruleset and immutable releases were off, so anyone with write access could move `v7.1.0` and the moved code would run with that token. Verified read-only on main `ead5b64`: 11 own-repo `uses:` lines are tag pins (release-plan.yml, rotate-external-secret.yml, ensure-turnstile.yml, sync-bundle-key.yml, and 7 in env-up.yml), `rulesets` was `[]`, immutable releases `enabled: false`.
+
+**Decision (owner, 2026-12-12): do both.**
+
+1. *Done now, repo settings:* a tag ruleset "release tags are immutable" (id 29344566) on `refs/tags/v*` blocks deletion, update and non-fast-forward with no bypass list, and immutable releases are enabled (read back `enabled: true`). A published `vX.Y.Z` can no longer be moved or deleted, so a tag pin now names fixed code. Not tested by moving a real tag: a probe tag would itself be undeletable.
+2. *To build:* `stamp_version.py` stamps each own-repo inner call as `@<full sha>  # vX.Y.Z` at release, so the pin holds even if the repo settings are later changed. This needs the inner calls to point at a commit that already holds the stamped code (the release commit cannot name its own SHA), and `check_pinned_actions.py` must then accept an own SHA pin that carries a matching version comment, reversing part of the 2026-12-10 rule. Designed in its own plan; nothing changes in workflow files in this entry.
+
+**Why both.** The ruleset closes the hole today with no release, but it is a setting an admin can switch off without a trace in the code. The SHA stamp makes the pin true in the code itself, which is what a caller reads when it audits a pin. The 2026-12-10 failure (a stale SHA) is avoided because the stamp writes the SHA at release time from the same sweep that writes the tag, instead of leaving it to Dependabot.
+
+**Also recorded here.** TODO item "release-publish fixed Deploy wait" (same branch): `release-publish` waits a fixed 15 minutes for the Deploy run, which times out when Deploy has to run Tests itself.
 
 ## 2026-12-12 — Contract-block parser, contracts.json and catalog keys land with no adopter (I1b, PR-4)
 

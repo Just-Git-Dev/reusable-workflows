@@ -19,7 +19,7 @@ must not rely on it.
 |---|---|
 | The contract block in a workflow header, and the `contract` key in `catalog.json` | planned |
 | The `permissions_source` key in `catalog.json` | planned |
-| The helper action `actions/preconditions` | planned |
+| The helper action `actions/preconditions` | on main, not yet released |
 | The override inputs `precondition_check` and `precondition_check_reason` | planned |
 | The drift gate (`make contract-drift`) | planned |
 | The release gate (`release.yml` runs the catalog and drift checks before it tags) | planned |
@@ -272,8 +272,10 @@ the credential-free workflows are converted.
 ## 2. What the catalog gains
 
 For every workflow, `catalog.json` always has the key `contract`. It is `null` when the workflow is
-not adopted. Otherwise it is `{requires, inputs, effects, github_token, complete}`, and "needs
-nothing" is `requires: []`.
+not adopted. Otherwise it is `{requires, inputs, effects, github_token, complete, default_check}`
+(plus `recovery_path` and the other keys the generator documents), and "needs nothing" is
+`requires: []`. `default_check` is the `default:` of the workflow's `precondition_check` input, `warn`
+or `strict`, and `null` when the workflow declares no such input or its default is any other value.
 
 **A catalog from an older tag has no `contract` key. A reader must treat an absent key as `null`,
 which means CANNOT-VERIFY, and must never default it to "needs nothing".**
@@ -281,6 +283,14 @@ which means CANNOT-VERIFY, and must never default it to "needs nothing".**
 `requires` is traced through nested `uses:`, the way `key_recipients` is: `env-up`'s list includes
 its callees' needs, each with `via:` and the identity mapped back through the `with:` line. A nested
 callee that is not adopted makes `complete: false`. Composite actions carry a block in `action.yml`.
+
+The traced list is for readers of the catalog, and only there. A traced entry is one the generator
+copied from a callee into its caller's list and marked with `via`; an own entry is one written in the
+workflow's own block. Traced entries are never merged and never dropped: two callees, or one callee
+called from two jobs, can give two entries with one `id` and one `via` (`via` names only the direct
+callee), so a reader matches a traced entry by its content (`identity`, `permission`, `resource`,
+`when`), never by `id` or by `via` plus `id`. `contracts.json` does not carry traced entries (see
+below).
 
 At the top level the catalog gains `probe_types` and `contract_checks: {drift_rules: <version>,
 passed_digest: <sha256>}`. With no adopted workflow, `passed_digest` is `null` (and `drift_rules` may
@@ -319,6 +329,7 @@ indent, a final newline) and checked by the same `--check`.
  "probe_types": {"<type>": {"probe_url": "<template over {resource}>", "status": "trial|measured|no-probe"}},
  "workflows": {"<file stem>": {
    "recovery_path": false,
+   "default_check": "<warn or strict; null when the workflow declares neither>",
    "inputs": {"<input>": {"non_empty": true, "one_of": ["a", "b"], "pattern": "<ERE>"}},
    "requires": [{"id": "<id>", "kind": "gcp-iam", "identity": "<input>", "permission": "<name>",
                  "resource": "<template over {input}>", "type": "<probe type or null>",
@@ -331,6 +342,26 @@ indent, a final newline) and checked by the same `--check`.
 An input rule holds only the keys it uses. `when_state` is a boolean here; its words stay in
 `catalog.json`, as do `verdict_step`, `effects`, `evidence` and every note. `type` is `null` for a
 `declared` entry that has none. A `schema` value the helper does not know is the helper's error.
+
+**`contracts.json` lists each workflow's own entries only.** `workflows.<stem>.requires` is the
+workflow's own entries, in the order of its block. The generator leaves out every entry the catalog
+marks with `via`. A caller with no own entry has `requires: []`. The file has no `via`, no `callees`
+and no `complete` key, and `schema` stays 1.
+
+**Each need is checked once, by the workflow that declares it, in the job that logs in as that
+identity.** A callee's helper steps sit in the callee's own jobs and pass the callee's file stem and
+the callee's own `toJSON(inputs)`, so `{x}` and `when` are read with the callee's input names and
+nothing is mapped at run time. A caller's job that calls a callee is a `uses:` job with no steps, so
+it holds no helper step. A caller's helper steps sit in its other jobs and concern its own entries
+only. A caller may guard its own destructive step with an own entry of its own id. Within one
+workflow's list the ids are unique; the helper fails a list that repeats one, and never takes the
+first or the last.
+
+**`default_check` and the effective setting.** The helper is told each workflow's own default. The
+setting a step runs under is the `precondition_check` value the caller passed when it is not empty,
+else `default_check`. A value other than empty, `warn` or `strict` is the helper's error, and so is a
+workflow whose `default_check` is `null`. A caller that sets `warn` where `default_check` is `strict`
+must give a reason; with a `warn` default, `warn` needs none.
 
 ### How `when` is compared
 

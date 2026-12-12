@@ -1,0 +1,65 @@
+name: Preconditions
+description: >-
+  Run-time helper of the workflow contract. Reads actions/preconditions/contracts.json and asks
+  Google whether the logged-in identity holds the permissions a workflow's contract lists. See
+  docs/preconditions.md.
+
+inputs:
+  workflow:
+    description: File stem of the workflow that runs this step.
+    required: true
+  inputs:
+    description: '`${{ toJSON(inputs) }}` of the calling workflow.'
+    required: true
+  mode:
+    description: inputs, requires or one.
+    required: true
+  identity:
+    description: 'mode requires: the name of the input that carries the login.'
+    required: false
+    default: ''
+  id:
+    description: 'mode one: the id of the entry.'
+    required: false
+    default: ''
+  check:
+    description: 'The caller''s precondition_check (warn or strict); empty means the workflow''s own default.'
+    required: false
+    default: ''
+  reason:
+    description: The caller's precondition_check_reason.
+    required: false
+    default: ''
+  contracts_path:
+    description: >-
+      Only RW's own CI sets this, to run the action against a fixture. Default: the
+      contracts.json beside the action.
+    required: false
+    default: ''
+
+outputs:
+  result:
+    description: 'mode one: granted, missing, bad-answer, no-transport or skipped; empty otherwise.'
+    value: ${{ steps.check.outputs.result }}
+  http:
+    description: 'mode one: the HTTP status; empty otherwise.'
+    value: ${{ steps.check.outputs.http }}
+  results:
+    description: One line of JSON with every entry checked (docs/preconditions.md).
+    value: ${{ steps.check.outputs.results }}
+
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        PC_WORKFLOW: ${{ inputs.workflow }}
+        PC_INPUTS: ${{ inputs.inputs }}
+        PC_MODE: ${{ inputs.mode }}
+        PC_IDENTITY: ${{ inputs.identity }}
+        PC_ID: ${{ inputs.id }}
+        PC_CHECK: ${{ inputs.check }}
+        PC_REASON: ${{ inputs.reason }}
+        PC_CONTRACTS_PATH: ${{ inputs.contracts_path }}
+      run: '"$GITHUB_ACTION_PATH/check.sh"'
