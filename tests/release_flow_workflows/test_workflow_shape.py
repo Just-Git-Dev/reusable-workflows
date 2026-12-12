@@ -327,6 +327,12 @@ class PublishTests(unittest.TestCase):
                                              *[f"repo{i}" for i in range(1, wf.SLOTS + 1)]})
 
     def test_slot_chaining(self):
+        # publish.py sizes its Deploy wait from JOB_TIMEOUT_S: the two must not drift apart
+        publish_py = wf.ROOT / "actions" / "release-flow" / "releaseflow" / "publish.py"
+        m = re.search(r"^JOB_TIMEOUT_S = (\d+) \* 60\b", publish_py.read_text(), re.M)
+        self.assertIsNotNone(m, "JOB_TIMEOUT_S = <N> * 60 not found in publish.py")
+        want_minutes = int(m.group(1))
+        examined = 0
         for n in range(1, wf.SLOTS + 1):
             job = self.jobs[f"publish-{n}"]
             self.assertEqual(job["needs"], ["verdict"] + [f"publish-{k}" for k in range(1, n)])
@@ -339,9 +345,11 @@ class PublishTests(unittest.TestCase):
             for k in range(1, n):
                 self.assertIn(f"(needs.publish-{k}.result == 'success' || needs.publish-{k}.result == 'skipped')", cond)
             self.assertNotIn(f"needs.publish-{n}.", cond)
-            self.assertEqual(job["timeout-minutes"], 55)
+            self.assertEqual(job["timeout-minutes"], want_minutes, f"publish-{n}")
             self.assertEqual(job["outputs"], {"result": "${{ steps.p.outputs.result }}"})
             self.assertEqual(job["environment"], "${{ inputs.environment }}")
+            examined += 1
+        self.assertEqual(examined, 6)
 
     def test_slot_asserts_allowed_before_minting_and_mints_one_repo(self):
         for n in range(1, wf.SLOTS + 1):
