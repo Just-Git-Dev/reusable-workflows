@@ -3,8 +3,9 @@
 Date: 2026-12-12. Rev 4 (after critic reviews R1 to R3). Branch: `plan/sha-stamp-inner-pins` (from
 `origin/main` `ead5b64`). Status: design, nothing built.
 
-**Do not push this file before the Q5 branch ruleset is on:** section 3 describes a hole that is
-open today.
+**Q5 is answered and applied (owner, 2026-12-12):** branch ruleset 29360578 "no branches named like
+a release tag" blocks creating `refs/heads/v[0-9]*`, with no bypass. Read back as active, target
+branch, rule `creation`; a probe push of `refs/heads/v0.0.0-probe` was refused with GH013.
 
 Evidence labels: **VERIFIED** = read in source or read back from the API for this plan, with
 `path:line`; **INFERRED** = follows from verified facts; **[unverified]** = not checked.
@@ -200,7 +201,8 @@ but not the scripts that YAML runs.
   permission is a major release by this repo's own rule (`README.md:200-201`).
 
 **Q5. Add a branch ruleset that blocks creating branches named like a release tag. Recommended
-now, before anything else in this plan.** Example: someone with write access pushes a branch called
+now, before anything else in this plan.** **Answer (owner, 2026-12-12): yes. The ruleset is applied
+as id 29360578 and proven by a refused probe push.** Example: someone with write access pushes a branch called
 `v7.1.0`. What is known:
 
 - *Checkouts:* `actions/checkout` resolves a bare ref to a branch first, then a tag
