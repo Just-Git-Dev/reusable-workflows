@@ -2,13 +2,15 @@
 
 Date: 2026-12-11. Repo: `Just-Git-Dev/reusable-workflows` (RW, public), HEAD `a9dbe61` for revisions
 1 to 4; revision 5's checks were run at `8c86075` (not shallow).
-Status: **revision 10** (critic rounds 1 to 4 applied; revision 6 = the build-readiness decisions,
+Status: **revision 11** (revision 11 = the critic round on revision 10, text only, disposition at the end;
+critic rounds 1 to 4 applied; revision 6 = the build-readiness decisions,
 revision 7 = the critic round on them; revision 8 = the secret-read plan's owner ruling BR-Q1 (a); revision 9 =
 the owner rulings from the PR-3 doc-review; revision 10 = C7.1, how `contracts.json` carries a caller's and a
 callee's entries, with its tests and the PR-5 build brief; disposition tables and the change notes at the end).
 Built and merged on `main` at `ead5b64` (VERIFIED from `git log`, 2026-12-12): PR-1 (R0 + I0), PR-2 (R1a +
 I1a), PR-3 (D1, D3), PR-4 (R1b + I1b). Next: PR-5 (R2 + I2, R5 written held), per "PR-5 build brief" at the
-end. Revision 10 has NOT had its critic pass yet.
+end. Revision 10's critic round returned REVISE (text only); revision 11 applies it and awaits the critic's
+confirmation.
 
 Owner's model (2026-12-11): each RW workflow is a function. Its inputs at the top are the contract a
 reviewer reads. The workflow checks that the identity it was handed can do what the workflow needs,
@@ -519,7 +521,8 @@ bounded number of times ("granted recently? it can take a few minutes", U3). `de
 printed, not probed. Last line, always, in `mode: requires` and `mode: one`: `preconditions: examined
 N entries (C checked, T trial, D declared only, S skipped by when), W left to a mode: one step,
 M missing, V cannot-verify, mode=<warn|strict|recovery>`. `W` entries (every `when_state` and every
-`report` entry) are named in the log and are not part of `N`. In `mode: inputs` the last line is
+`report` entry of the step's identity; C7.1, rule 4) are named in the log and are not part of `N`. In
+`mode: inputs` the last line is
 `preconditions: examined N inputs with rules (K violated), mode=<warn|strict|recovery>`. **A step
 that selects zero entries is an error, in every mode** (the generator rejects that placement first,
 §2). This replaces rev 3's "zero for a workflow that has entries", which the pilot's own shape
@@ -1087,17 +1090,21 @@ builders").**
      hand-written via on a requires entry is an unknown key`. Asserts `workflow_errors` names the key
      `via`. It is what makes "an entry with `via` is a traced entry" a safe rule for `contracts_json`.
 7. **R2 gains seven cases for C7.1 (revision 10), in `tests/run_preconditions_tests.py`.** Fixtures: the
-   hand-written `tests/fixtures/preconditions/contracts.json` gains three workflows, `caller` (one own
+   hand-written `tests/fixtures/preconditions/contracts.json` gains five workflows: `caller` (one own
    entry `own-read`, identity `sa`), `callee` (one entry `bundle-read`, identity `service_account`,
-   resource over `{gcp_project}`) and `chain` (`requires: []`); a second file,
-   `tests/fixtures/preconditions/contracts-duplicate-id.json`, holds a workflow `dup` whose list has the id
-   `x` twice and a workflow `ok` with one entry. Every case that asserts "nothing was asked" also asserts
-   something that was (Phase B rule), so none passes on the skeleton.
+   resource over `{gcp_project}`), `chain` (`requires: []`), `mixed-w` (identity `a` with one plain
+   `runtime` entry and one `when_state` entry; identity `b` with one plain `runtime` entry and one `report`
+   entry; for P6) and `mixed-declared` (identity `a` with one `declared` entry only; identity `b` with one
+   `runtime` and one `declared` entry; for P7). `own-read` and `bundle-read` carry two DIFFERENT permission
+   strings, so "this one was asked and that one was not" can be told apart in the stub's record. A second
+   file, `tests/fixtures/preconditions/contracts-duplicate-id.json`, holds a workflow `dup` whose list has
+   the id `x` twice and a unique id `y`, and a workflow `ok` with one entry. Every case that asserts
+   "nothing was asked" also asserts something that was (Phase B rule), so none passes on the skeleton.
    - **P1** `caller: mode requires checks only the caller's own entry (C = 1) and sends no probe for the
      callee's permission`. `PC_WORKFLOW=caller`, `PC_MODE=requires`, `PC_IDENTITY=sa`. Asserts the summary
      reads `examined 1 entries (1 checked`, the keys of `results.entries` are exactly `["own-read"]`, and
      the curl stub recorded exactly one call, whose body names `own-read`'s permission and not
-     `bundle-read`'s.
+     `bundle-read`'s (two different strings in the fixture, so the second half is not empty).
    - **P2** `callee: mode requires under the callee's stem checks the callee's entry, URL filled from the
      callee's own input names`. `PC_WORKFLOW=callee`, `PC_IDENTITY=service_account`, `PC_INPUTS` holding
      `gcp_project`. Asserts `C` = 1, the keys of `results.entries` are `["bundle-read"]`, and the stub's
@@ -1113,15 +1120,16 @@ builders").**
    - **P5** `a duplicate id in one workflow's list is the helper's error before any probe, in mode
      requires and mode one`. `PC_CONTRACTS_PATH` names the duplicate-id fixture, `PC_WORKFLOW=dup`. Asserts,
      in both modes, a non-zero exit, the duplicate-id text naming `dup` and `x`, and 0 stub calls; positive
-     control: `PC_WORKFLOW=ok` with the same file exits 0 with `C` = 1.
-   - **P6** `mode requires: W counts only the named identity's when_state and report entries`. A fixture
-     workflow has identity `a` with one plain entry and one `when_state` entry, and identity `b` with one
-     plain entry and one `report` entry. The call for `a` asserts `C` = 1 and `W` = 1 (not 2), and the log
-     names `a`'s `when_state` id and not `b`'s `report` id.
+     control: `PC_WORKFLOW=ok` with the same file exits 0 with `C` = 1. `mode: one` is run twice on
+     `dup`, with `PC_ID=x` and with `PC_ID=y`, the id that is NOT repeated: both must fail, because the
+     rule is about the list and not about the id the step asked for (C7.1, rule 5 a). A helper that only
+     checks the id it was given passes the first and fails the second.
+   - **P6** `mode requires: W counts only the named identity's when_state and report entries`.
+     `PC_WORKFLOW=mixed-w`. The call for `a` asserts `C` = 1 and `W` = 1 (not 2), and the log names `a`'s
+     `when_state` id and not `b`'s `report` id.
    - **P7** `mode requires for an identity whose only selected entries are declared is the zero-entries
-     error`. Asserts a non-zero exit with the zero-entries text and 0 stub calls; positive control: a
-     second identity of the same workflow, with one `runtime` and one `declared` entry, exits 0 with `C` =
-     1 and `D` = 1.
+     error`. `PC_WORKFLOW=mixed-declared`. The call for `a` asserts a non-zero exit with the zero-entries
+     text and 0 stub calls; positive control: the call for `b` exits 0 with `C` = 1 and `D` = 1.
 
 ### Phase C: core implementation (green)
 
@@ -1829,6 +1837,13 @@ kept only for `vendor.sh` and the hook, which that change did not touch.
      one is an "unknown key" error (`:244-246`) and the generator writes nothing. A caller with no own
      entry has `requires: []`. The file gains no `via`, no `callees` and no `complete` key, and `schema`
      stays 1: the shape of C7 is unchanged, only which entries are listed.
+     **Trap, for whoever moves this code** (critic round on revision 10): filtering on `via` is safe only
+     because of the generator's ORDER. `gen_catalog.build_all` runs `workflow_errors` on every adopted
+     workflow and exits before `contracts_json` is called (`scripts/gen_catalog.py:289-297`).
+     `parse_contract` on its own KEEPS a hand-written `via` (run by the critic; N5 pins the
+     `workflow_errors` half). So a caller of `contracts_json` that skips `workflow_errors` would drop a
+     hand-written own entry without a word. Outside the tests, the only caller of `contracts_json` is
+     `build_all` (`scripts/gen_catalog.py:319`; the critic's repo-wide search).
   3. **Each need is checked once, by the workflow that declares it, in the job that logs in as that
      identity.** A callee's helper steps sit in the callee's own jobs and pass `workflow: <the callee's
      file stem>` and the callee's own `toJSON(inputs)`, so `{x}` and `when` are read with the callee's
@@ -1838,12 +1853,12 @@ kept only for `vendor.sh` and the hook, which that change did not touch.
      the caller's own stamped version, `DECISIONS.md`, "2026-12-04 — env-up ... nested-uses chaining"), so
      both read the same `contracts.json`.
   4. **What `mode: requires` selects.** The rule is the same in a caller and in a callee, because the
-     helper cannot tell which one it runs in and does not need to. Given `workflow: W` and `identity: I`,
-     the helper reads `workflows.W.requires` and no other list, and selects every entry whose `identity` is
+     helper cannot tell which one it runs in and does not need to. Given `workflow: <stem>` and `identity: I`,
+     the helper reads `workflows.<stem>.requires` and no other list, and selects every entry whose `identity` is
      exactly `I`, whose `when_state` is false and whose `on_missing` is not `report`. That set is `N` of
      the summary line. Inside it: an entry with `check: declared` is printed and not probed (`D`); an entry
      whose `when` is false is skipped (`S`); an entry on a `trial` type is probed and reported by the
-     notice line only (`T`); every other entry is probed (`C`). `W` counts the entries of `W` with the
+     notice line only (`T`); every other entry is probed (`C`). `W` counts the entries of `<stem>` with the
      SAME identity `I` that have `when_state` true or `on_missing: report`; they are named in the log and
      left to their `mode: one` steps. An entry of another identity is counted nowhere in that step. If the
      selected set holds no entry with `check: runtime`, the step is the zero-entries error of §3: this is
@@ -1854,16 +1869,24 @@ kept only for `vendor.sh` and the hook, which that change did not touch.
      - **In a caller** the selected entries are the caller's own. A callee's entry is never selected, also
        when the callee's identity is the very input `I` passed down through `with:`.
      - **In a callee** they are the callee's own, never those of a workflow it calls in turn.
-     - **`mode: one`** looks its `id` up among `W`'s own entries only. A callee's id is the unknown-id
+     - **`mode: one`** looks its `id` up among `<stem>`'s own entries only. A callee's id is the unknown-id
        error, at generate time first (`:360-362`) and in the helper too.
      - **A caller with `requires: []`** holds no `mode: requires` and no `mode: one` step: the generator
        rejects one, and the helper stops on one. It has `mode: inputs` steps if its contract has input
        rules, and no helper step at all if it has none.
+     - **A caller may still guard its OWN destructive step on a permission that a callee also needs**
+       (critic round on revision 10, LOW-6). It writes an own entry for it, with an id of its own, and
+       that entry is checked in the caller's job like any other own entry. Own-entries-only forbids
+       nothing here; it only stops a callee's entry from arriving in the caller's list unasked. The
+       drift check reports an entry that the caller's own code does not use as `STALE` unless it carries
+       `source: manual` with a reason (§6), so such an entry carries both. `source` is §6's key and
+       comes with R3 and I3: it is not an allowed entry key at `ead5b64`
+       (`scripts/contract_block.py:38-39`).
   5. **The dedupe rule: nothing is ever merged, and a repeated id is an error where ids must be unique.**
      - (a) `contracts.json`: ids are unique inside one workflow's list. The generator already fails on a
        repeated id in a block (`scripts/contract_block.py:237-243`), and by rule 2 no callee can add a
-       second one. The helper checks it again: when `workflows.W.requires` holds one id twice, the step
-       fails before any probe and names `W` and the id, in `mode: requires` and in `mode: one`. It never
+       second one. The helper checks it again: when `workflows.<stem>.requires` holds one id twice, the step
+       fails before any probe and names the workflow and the id, in `mode: requires` and in `mode: one`, whichever id the step asked for. It never
        takes the first or the last, because `results.entries` is keyed by id and a silent overwrite would
        lose a result.
      - (b) `catalog.json`: traced entries are never merged and never dropped. Two callees, or one callee
@@ -1971,8 +1994,19 @@ kept only for `vendor.sh` and the hook, which that change did not touch.
   - The fixture lint of §10 covers all three new fixture folders, `tests/fixtures/contract/`,
     `tests/fixtures/preconditions/` and `tests/fixtures/drift/`. It prints how many files it read and fails
     on zero.
-- **C9. R5** is written in PR-5, all of it held until `I4` (C1). Its assertion "the new test files are in
-  `make ci`" is met by a line under any target of `make ci`, so C8's line counts.
+    **The count is per folder** (critic round on revision 10, LOW-1). The lint holds a fixed list of the
+    three folders. `tests/fixtures/contract/` and `tests/fixtures/preconditions/` must exist and hold at
+    least one file each; a missing folder or zero files is a failure that names the folder.
+    `tests/fixtures/drift/` does not exist until R3 (VERIFIED absent at `ead5b64`), so the list marks it
+    `absent until R3`: while it is absent the lint prints `skipped tests/fixtures/drift (absent until R3)`
+    and counts it as skipped, never as read; once the folder exists it is held to the same rule as the
+    other two, and R3 takes the mark out. No other folder may be skipped.
+- **C9. R5** is written in PR-5 and held until `I4` (C1), with the exceptions the marker itself forces: a
+  held test that passes is a failure (`tests/held.py`). (1) The assertion that
+  `tests/run_preconditions_tests.py` runs under a target of `make ci` lands UNHELD and red, and turns green
+  in PR-5 with C8's `Makefile` line (C1, rule 1). (2) The parts of R5 that are green already (`make ci` and
+  `ci.yml` run `catalog`) are asserted inside a held test that also has a red part, or as unheld pins.
+  Detail: "PR-5 build brief", step 2 c. (Amended in revision 11; revision 6 read "all of it held".)
 - **C10. Left open by the plan's own words, outside this gate's window:** where a `mode: inputs` step goes
   in a job with no login (Phase D, "Open, noted in rev 5"). It is settled, with its R1 case, before group 6.
   No unit in C2 depends on it.
@@ -2105,8 +2139,8 @@ The owner answered the secret-read plan's BR-Q1 with (a): Google's `deploy-cloud
   - C1 ("all of R5 held until I4") and C9 ("the new test files are in `make ci`" is met by C8's line) cannot
     both hold for one test: a held test that passes is a failure (`tests/held.py`, its second rule). The
     brief resolves it the only way the marker allows (step 2 c).
-  - `Makefile`'s `step-bodies` target (`:179`) now runs five files (`:180-184`), not the three C8 counted.
-    C8's instruction stands: one more line under that target.
+  - `Makefile`'s `step-bodies` target runs 14 test files (`:179-193`), not the three C8 counted (revision
+    10 wrote "five"; corrected in revision 11). C8's instruction stands: one more line under that target.
   - `docs/workflow-contract.md:20-28`: all nine status rows still read `planned`, although PR-1, PR-2 and
     PR-4 are on `main`. C3 says the unit that ships a part flips its row. Filed in `TODO.md`; PR-5 flips
     only its own row.
@@ -2116,7 +2150,7 @@ The owner answered the secret-read plan's BR-Q1 with (a): Google's `deploy-cloud
 
 One builder, one chain of units (C2), in the worktree the dispatcher names, on a branch cut from `main` at
 or after `ead5b64`. Units: R2 (red), the C7.1 generator cases (red), R5 (written, held), then the C7.1
-filter and I2 (green). Controlling text, in this order when two disagree: C7.1, C7, C8, C9, C1, Phase B
+filter and I2 (green). Controlling text, in this order when two disagree: this brief, then C7.1, C7, C8, C9, C1, Phase B
 amendments 4, 6 and 7, then §3 and §2. A point none of them settles is returned as BLOCKED, not chosen.
 
 ### Preconditions of PR-5
@@ -2128,7 +2162,7 @@ amendments 4, 6 and 7, then §3 and §2. A point none of them settles is returne
 | 3 | PR-2 and PR-3 merged (C2: PR-4 waited for both) | MET. `060fb26` (#247), `ef2b773` (#246), VERIFIED in `git log`. |
 | 4 | Owner rulings Q1-Q7 and the build go | MET by the `DECISIONS.md` index line "2026-12-11 — Workflow contract: each workflow is a function (owner rulings Q1-Q7, build go)". The entry itself was not re-read here. |
 | 5 | How `contracts.json` carries a callee's entries is settled before I2 reads it (`TODO.md`) | MET by C7.1 in this revision. |
-| 6 | **Every plan is validated by a critic before it is built** (workspace rule of 2026-12-11) | **NOT MET: BLOCKED.** Revision 10 (C7.1, N1-N5, P1-P7, this brief) has had no critic pass. The builder starts after it. |
+| 6 | **Every plan is validated by a critic before it is built** (workspace rule of 2026-12-11) | **OPEN until the critic says SHIP.** Round 1 on revision 10 (2026-12-12): REVISE, text only, with C7.1's design verified. Its findings are applied in revision 11 (disposition at the end). The builder starts once the critic has confirmed revision 11. |
 | 7 | `make ci` green on the branch before the first edit | NOT CHECKED here. It is the builder's step 0; a red baseline is returned as BLOCKED with the failing target. |
 | 8 | `docs/preconditions.md` and `action.yml` land together (C3; `scripts/check_docs_coverage.py:45-50`, `:62-64`) | Met by the order below (docs in step 1, the skeleton in step 2). |
 | 9 | No workflow gets a contract block before I3, V1 and I4 (sequencing rule) | Holds: PR-5 edits no file under `.github/workflows/`. |
@@ -2164,10 +2198,21 @@ other part of `scripts/contract_block.py`.
      nothing), the fixtures, and `tests/run_preconditions_tests.py` with every R2 case of the Phase B table
      and P1-P7.
    - b. N1-N5 in `tests/run_gen_catalog_tests.py`.
-   - c. R5 in `tests/run_ci_make_tests.py`, each test marked `held("I4")`, with ONE exception that the
-     marker forces: the assertion that `tests/run_preconditions_tests.py` runs under a target of `make ci`
-     is its own test with NO marker. It is red now and turns green in this PR with the `Makefile` line
-     (C1, rule 1). Held, it would pass and so fail the run.
+   - c. R5 in `tests/run_ci_make_tests.py`. What is true today decides each test's marker, because a held
+     test that passes fails the run (`tests/held.py`; C9 as amended).
+     - Green today, VERIFIED at `ead5b64`: `catalog` is a target of `make ci` (`Makefile:19-23`), and
+       `ci.yml` runs `make catalog` (`.github/workflows/ci.yml:141`). Red today: `contract-drift` (no such
+       target, and no hit for it in `ci.yml` or `release.yml`), `release.yml` running either target, and
+       the `preconditions-selftest` job.
+     - **Every test marked `held("I4")` holds at least one part that is red today** (`contract-drift`,
+       `release.yml`, or the `preconditions-selftest` job). A part that is green today is either asserted
+       inside such a test or written as its own test with no marker, a pin.
+     - "The new test files are in `make ci`" is two tests. That `tests/run_preconditions_tests.py` runs
+       under a target of `make ci` has NO marker: it is red now and turns green in this PR with the
+       `Makefile` line (C1, rule 1). That `tests/run_contract_drift_tests.py` does is marked `held("I4")`:
+       the file comes with R3. If the PR of R3 and I3 wires that file into `make ci` before I4, that PR
+       takes this marker off, as the held rule already demands of whoever turns a held test green.
+     - The return lists every R5 test with its marker and, for a held one, the part that is red.
    - d. Run each of the three test files alone and record, per file: how many cases are new, how many fail,
      and that each fails on its own assertion (an import error, a syntax error, exit 127 or a missing file
      is not red). N4 and N5 are pins and are reported apart; a red N5 is a finding. R5's held cases are
@@ -2190,12 +2235,12 @@ other part of `scripts/contract_block.py`.
 
 `make ci` as a whole (it runs every target of `ALL_CHECKS`, `Makefile:19-26`, and prints how many ran).
 Inside it, the targets this PR can break, named so a failure is read and not skimmed: `catalog` (the
-generator tests and `--check`), `step-bodies` (now with the new file), `ci-gate-tests` (R5 and the held
-summary), the target that runs `tests/run_env_up_tests.py` (`Makefile:191`), `docs-coverage`, `doc-anchors`,
-`shellcheck`, `actionlint`, `compile-actions`, `zizmor`, `pinned` and `names`. The builder also confirms, by the count the
-target prints or by a deliberate lint error put in and taken out, that `shellcheck` reads
-`actions/preconditions/*.sh`; if it does not, that is a finding to return. Every `run:` step of the
-composite declares `shell: bash`.
+generator tests and `--check`), `step-bodies` (one target: it gains the new file, and it is also the one
+that runs `tests/run_env_up_tests.py`, `Makefile:191`, whose pins hold `testperms`' output),
+`ci-gate-tests` (R5 and the held summary), `docs-coverage`, `doc-anchors`, `shellcheck`, `actionlint`,
+`compile-actions`, `zizmor`, `pinned` and `names`. `shellcheck` reads every `*.sh` under `actions/` and
+prints how many (`Makefile:114-118`); the builder reports that count before and after (two more:
+`check.sh` and `lib.sh`). Every `run:` step of the composite declares `shell: bash`.
 
 ### Records
 
@@ -2206,14 +2251,13 @@ composite declares `shell: bash`.
   list; why it was not caught: R1b's `contracts.json` cases fed `contracts_json` a hand-built dict and
   never a traced contract, `tests/run_gen_catalog_tests.py:766-781`; fix; prevention: N1-N3); and the
   merge ruling below, with its source.
-- **Merge ruling, as relayed.** The dispatcher's message of 2026-12-12 states an owner ruling of the same
-  day: the dispatcher may squash-merge PR-5 once the critic returns SHIP and every PR check is green, with
-  no further owner ask. Basis: the dispatcher's say-so; the author of this revision did not see the
-  owner's message. The dispatcher confirms the source when the entry is written. The ruling changes
-  nothing the permission system asks for at merge time. **The builder never merges, commits, pushes or
-  opens a PR (C2).**
+- **Merge ruling (owner, 2026-12-12).** The dispatcher may squash-merge PR-5 once the critic returns SHIP
+  and every PR check is green, with no further owner ask. Source, as the dispatcher states it: the owner
+  typed the ruling in the dispatcher's session on 2026-12-12. The ruling changes nothing the permission
+  system asks for at merge time. **The builder never merges, commits, pushes or opens a PR (C2).**
 - **`CHANGELOG.md`:** none exists, so none is written. The builder returns two or three sentences for the
-  release note: a new action, no adopter, no change for any caller; `catalog.json` gains one action entry.
+  release note: a new action with no adopter; env-up's permission probe moved to a shared function, its
+  output unchanged; no other change for any caller; `catalog.json` gains one action entry.
 - **Docs review:** `docs/preconditions.md` gets D3's two steps, a critic pass and then `doc-review`, before
   the PR is pushed (C3). That is the dispatcher's step, after the builder returns.
 - **This plan:** the checklist line "R1, R2, R5 red on their named assertions" is ticked by the dispatcher
@@ -2234,18 +2278,45 @@ state; the held total and names; the final line of `make ci` with its exit code;
 diffs; whether `shellcheck` reads the new scripts; the release-note sentences. Any finding outside the
 files owned goes to `TODO.md` and is named in the return, never fixed inline.
 
+## Critic round on revision 10 disposition (2026-12-12, revision 11)
+
+Verdict: REVISE, text only. C7.1's design was verified by the critic (N1-N5 run against `ead5b64`: three
+red, two green, as claimed) and is unchanged. Each fact the critic cited that this revision now relies on
+was re-read here: `Makefile:19-23`, `:114-118`, `:179-193`; `.github/workflows/ci.yml:141`;
+`scripts/gen_catalog.py:289-297`; `.github/workflows/env-up.yml:202`, `:279`;
+`actions/env-up/doctor-gcp.sh:63`, `:117`; no `tests/fixtures/drift/`.
+
+| # | Severity | Disposition | Where |
+|---|---|---|---|
+| MED-1 | MED | FIXED. Every held R5 test holds a part that is red today; parts green today (`make ci` and `ci.yml` run `catalog`) sit inside such a test or are unheld pins; the drift test file's half stays held. | Brief, step 2 c |
+| MED-2 | MED | FIXED. C9 amended to exempt the `run_preconditions_tests.py`-in-`make ci` assertion; the brief ranks first in its own precedence list. | C9; brief preamble |
+| MED-3 | MED | FIXED. PR5-Q2 gains option (c), empty input = the workflow's own default, with the plan text it changes; (c) is recommended; (a)'s failure on a plain call is written out. The question is now needed before group 0. | PR-5: owner questions |
+| LOW-1 | LOW | FIXED. The fixture lint counts per folder; the absent drift folder is skipped with a named reason until R3. | C8 |
+| LOW-2 | LOW | FIXED. `dup` gains a unique id `y`, and `mode: one` must fail for `y` too; `own-read` and `bundle-read` carry different permission strings. | Phase B amendment 7 (P1, P5) |
+| LOW-3 | LOW | FIXED. P6's and P7's fixture workflows are named: `mixed-w`, `mixed-declared`. | Phase B amendment 7 |
+| LOW-4 | LOW | FIXED. `step-bodies` runs 14 files; the gates list names it once. | Change note of revision 10; brief, Gates |
+| LOW-5 | LOW | FIXED. §3 says `W` is of the step's identity; rule 4 calls the file stem `<stem>`. | §3; C7.1 rules 4 and 5 |
+| LOW-6 | LOW | FIXED. A caller may guard its own destructive step with an own entry, which needs `source: manual` under the drift check. | C7.1 rule 4 |
+| LOW-7 | LOW | FIXED. The release note says env-up's probe moved to a shared function, output unchanged. | Brief, Records |
+| LOW-8 | LOW | NOT APPLIED: the dispatcher asked for LOW-1 to LOW-7. PR5-Q1 stays under "Decisions needed" in `TODO.md`, where it says it blocks nothing. | - |
+| Trap | - | RECORDED. Filtering on `via` is safe only because `build_all` runs `workflow_errors` before `contracts_json`. | C7.1 rule 2 |
+| Merge ruling | - | The "confirm its source" ask is dropped; the source is recorded as the dispatcher states it. | Brief, Records |
+
 ## PR-5: owner questions
 
-Neither blocks PR-5. Both come from C7.1, and both must be answered before the first workflow that calls
-another adopted workflow gets a contract block (the env-up group in Phase D).
+Neither blocks PR-5, which adopts no workflow. Both come from C7.1. PR5-Q1 is needed before the first
+workflow that calls another adopted workflow gets a contract block (the env-up group in Phase D). PR5-Q2
+is needed EARLIER, before the first workflow gets the two override inputs (group 0), because its option
+(c) changes those inputs' default.
 
 **PR5-Q1. Should a workflow that calls other workflows check ALL their permissions at the start?**
 Example: a chain workflow calls seven others, one job each. The sixth lacks a permission. Under C7.1 each
 workflow checks its own needs in its own job, so the first five run and make their changes, and only then
 does the sixth warn or stop.
 - (a) Keep it so. Each workflow checks itself. A chain workflow's own up-front checks are not touched
-  (INFERRED for the env-up chain: its `testperms` exists at `actions/env-up/lib.sh:52-63`; what it covers
-  was not read here).
+  (VERIFIED for the env-up chain: its `doctor-gcp` job, `.github/workflows/env-up.yml:202`, calls
+  `testperms`, `actions/env-up/doctor-gcp.sh:63` and `:117`, and the first callee job waits for it,
+  `env-up.yml:279`).
 - (b) Add, later, a "whole chain" check in the chain's first job that asks about every callee's needs
   before anything is written. It needs every callee's identity, resource and condition to be passed down
   as plain inputs (entries that are not are dropped from the traced list today), a new section in
@@ -2261,9 +2332,25 @@ on, that workflow runs with its own default, which may be `strict`, and stops th
 to let through. The plan has no rule for it (searched for `forward` and for `precondition_check` being
 passed on: no hit).
 - (a) A chain always passes both inputs on, unchanged, to every adopted workflow it calls; the generator
-  fails a chain that does not. One exception by the caller covers the whole call.
+  fails a chain that does not. **As the inputs are defined today this breaks a plain call** (critic round on
+  revision 10, MED-3): the chain cannot tell a `warn` the consumer typed from its own default. Example: the
+  chain's default is still `warn`, the workflow it calls has already moved to `strict`, and the consumer
+  sets nothing. The chain passes on `warn` with an empty reason, and §4 makes the helper fail on `warn`
+  with no reason where the default is `strict`: every plain call of the chain stops. The other way round,
+  a chain on `strict` forces `strict` on a called workflow that is still on `warn`.
 - (b) Nothing is passed on. Each called workflow keeps its own default, and an exception covers only the
-  workflow the consumer called.
-- **Recommendation: (a).** The consumer sees one workflow and gives one reason; (b) makes an exception that
-  silently does not apply. It needs one generator rule and one R1 case, written before the first chain is
-  adopted. Blocks: nothing in PR-5.
+  workflow the consumer called: the consumer's `warn` silently does not reach the rest of the chain.
+- (c) Both inputs default to empty, and empty means "use this workflow's own default". The workflow's own
+  default (`warn` or `strict`) moves out of the input's `default:` into its contract, and the helper reads
+  it from `contracts.json`. A chain passes both inputs on exactly as it got them: empty stays empty, so
+  each called workflow uses its own default; a value the consumer typed reaches every one of them, with
+  its reason. This changes plan text: §4 (the inputs' default and where the workflow's default lives),
+  §9's line "Adding the override inputs with default `warn`: minor. Changing a default to `strict`:
+  major" (the major change becomes the contract's default, not an input's), §1's guard rule where it reads
+  "this workflow's default", C7's schema (one new key per workflow) and how the helper reads `check`. It
+  adds one generator rule (a chain passes both inputs on to every adopted workflow it calls) with its R1
+  case.
+- **Recommendation: (c).** One exception by the consumer covers the whole call, and a consumer who sets
+  nothing gets every workflow's own default. (a) is sound only together with (c)'s change of default.
+  Blocks: nothing in PR-5, whose helper is built on today's §4 and has no adopter; the unit that
+  implements the answer changes the helper's reading of `check` before group 0.

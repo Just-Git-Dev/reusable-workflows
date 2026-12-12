@@ -177,8 +177,10 @@ Owner decisions that block an item, one bullet each, naming the item it blocks. 
 reads this section (`.next-up.json`) and writes a decision deferred with "later" here.
 
 - **PR5-Q2: does a caller's `precondition_check: warn` reach the workflows a chain calls?** Blocks
-  "A chain workflow must pass `precondition_check` and its reason on". Recommended: yes, always
-  forwarded. Text: `plans/2026-12-11-workflow-contract.md`, "PR-5: owner questions".
+  "A chain workflow must pass `precondition_check` and its reason on". Recommended: option (c), both
+  inputs default to empty (= the workflow's own default) and a chain passes them on as they came.
+  Needed before group 0 adds the override inputs. Text: `plans/2026-12-11-workflow-contract.md`,
+  "PR-5: owner questions".
 - **PR5-Q1: should a chain workflow check all its callees' permissions at its start?** Blocks
   nothing today (recommended: no, each workflow checks itself). Same section of the plan.
 
