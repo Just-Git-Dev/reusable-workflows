@@ -299,6 +299,20 @@ ruleset target and a tag-push ruleset would still evaluate before the
 tag-triggered CI run exists. See `plans/provenance-and-release-gate.md` §2
 for the full analysis.
 
+**The `branch` input and backports.** `release.yml` also takes `-f branch=<ref>`, default
+`main`, accepting only `main` or `release/v<N>`. To cut a backport (for example `v3.8.3` from the
+`release/v3` line): branch from `release/v<N>`, run the stamp rounds there, merge into
+`release/v<N>` by merge commit (never squash), then
+`gh workflow run release.yml -f branch=release/v3 -f version=v3.8.3`. A `release/v<N>` branch
+still on tag-form inner calls cannot be released: it carries no stamped SHA, and the read-back
+below refuses it.
+
+**Read-back before the tag.** After the gate and the stamp tests, and *before* the tag is
+pushed, the workflow checks that every stamped SHA in the commit about to be tagged is that
+commit or one of its ancestors, and that at least one was examined. Tags are immutable here, so
+a check after the push could only leave a bad tag and no Release. If it fails, nothing was
+tagged or published: fix the branch and dispatch again.
+
 **Consequence — the tag-push CI run no longer fires for releases.** `release.yml`
 pushes the tag using the default `GITHUB_TOKEN`, and a tag pushed by
 `GITHUB_TOKEN` does not trigger `on: push` workflows — so `ci.yml`'s

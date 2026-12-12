@@ -226,6 +226,9 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
   "PR-5: owner questions".
 - **PR5-Q1: should a chain workflow check all its callees' permissions at its start?** Blocks
   nothing today (recommended: no, each workflow checks itself). Same section of the plan.
+- **Should `refs/heads/release/v*` get a branch ruleset?** `release/v3` has no protection (404), so a
+  direct push there can be released after only the stamp gate and stamp tests (not actionlint, zizmor,
+  pinned or fixtures). Needs an owner decision; cite `.github/workflows/release.yml` `branch` input.
 
 ## Waiting / blocked
 

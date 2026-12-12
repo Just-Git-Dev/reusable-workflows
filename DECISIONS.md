@@ -2,8 +2,9 @@
 
 ## Index
 
-191 entries total — 57 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+192 entries total — 58 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-12` — [release.yml reads back stamped SHAs before the tag push, not after (immutable tags)](#2026-12-12--releaseyml-reads-back-stamped-shas-before-the-tag-push-not-after-immutable-tags)
 - `2026-12-12` — [CI run 45185525186 (PR #199, names job) red by design](#2026-12-12--ci-run-45185525186-pr-199-names-job-red-by-design)
 - `2026-12-12` — [R3(a) also requires the called workflow or action to exist at the SHA (refines the byte-identical rule; RCA)](#2026-12-12--r3a-also-requires-the-called-workflow-or-action-to-exist-at-the-sha-refines-the-byte-identical-rule-rca)
 - `2026-12-12` — [Own inner calls and checkouts are SHA-stamped at release: supersedes tag-only pinning; owner answers Q1-Q8](#2026-12-12--own-inner-calls-and-checkouts-are-sha-stamped-at-release-supersedes-tag-only-pinning-owner-answers-q1-q8)
@@ -195,6 +196,16 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-12 — release.yml reads back stamped SHAs before the tag push, not after (immutable tags)
+
+**Decision.** `release.yml`'s stamped-SHA read-back moved from after the tag push to before it, and now reads the commit about to be tagged (`git rev-parse HEAD`) with local `git merge-base --is-ancestor` instead of `gh api compare`. The examined>0 guard stays.
+
+**Why.** Tags are immutable here (ruleset: no update, no deletion, no bypass), so a check after the push can only leave a permanent tag with no Release. Two ways it could: a tag-form `release/v3` branch (0 stamped SHAs) passes the old gate and fails the read-back, and a transient `gh api compare` error. Checked before the push, either failure tags nothing and the fix is to repair the branch and dispatch again.
+
+**Why local git.** HEAD is the branch tip already on GitHub and the checkout is `fetch-depth: 0`, so "S is an ancestor of HEAD" establishes the same fact the API call did, with no network call and so no retry to bound. Covered by `tests/release_flow_workflows/test_push_credentials.py` (order, 0-SHA, ancestor and non-ancestor cases run against a throwaway repo).
+
+**Source.** Final review of the branch, finding 1 (MEDIUM).
 
 ## 2026-12-12 — CI run 45185525186 (PR #199, names job) red by design
 
