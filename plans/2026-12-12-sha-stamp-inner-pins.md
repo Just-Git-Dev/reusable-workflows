@@ -1,7 +1,8 @@
 # SHA-stamp this repo's own inner calls and checkouts at release
 
 Date: 2026-12-12. Rev 4 (after critic reviews R1 to R3). Branch: `plan/sha-stamp-inner-pins` (from
-`origin/main` `ead5b64`). Status: design, nothing built.
+`origin/main` `ead5b64`). Status: all eight owner questions answered 2026-12-12 (Q1-A, Q2 yes,
+Q3-X, Q4 include, Q5 applied, Q6 yes, Q7 yes, Q8 yes); building in the section 7 waves.
 
 **Q5 is answered and applied (owner, 2026-12-12):** branch ruleset 29360578 "no branches named like
 a release tag" blocks creating `refs/heads/v[0-9]*`, with no bypass. Read back as active, target
@@ -318,6 +319,10 @@ fleet ruling 2). Example: someone hand-types `check-release-gate@v7.1.1` into a 
 zizmor accepts it and only the pin checker objects, afterwards both do. Supersedes that ruling for
 this repo's own files only, and the comment in `zizmor.yml` that cites the ruling is rewritten to
 say so. Recommendation: yes.
+
+**Answer (owner, 2026-12-12): yes.** This repo's `zizmor.yml` policy for its own refs becomes
+"hash", superseding fleet ruling 2 for this repo's own files only; the comment that cites the
+ruling is rewritten to say so.
 
 ---
 
