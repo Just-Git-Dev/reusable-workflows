@@ -1,9 +1,12 @@
 # SHA-stamp this repo's own inner calls and checkouts at release
 
-Date: 2026-12-12. Rev 6 (rev 4 after critic reviews R1 to R3; rev 5 added the section 0 amendment;
-rev 6 applies the five text findings of the critic's review of rev 5, verdict REVISE with no design
-change: Q9's traced fact, rule 4a's abort before any write, the invariant that makes 4a safe and
-its guard case 24, update-by-merge only, and PR #242). Branch: `plan/sha-stamp-inner-pins` (from
+Date: 2026-12-12. Rev 7 (rev 4 after critic reviews R1 to R3; rev 5 added the section 0 amendment;
+rev 6 applied the five text findings of the critic's review of rev 5: Q9's traced fact, rule 4a's
+abort before any write, the invariant that makes 4a safe and its guard case 24, update-by-merge
+only, and PR #242; rev 7 applies the six text findings of its review of rev 6, again REVISE with
+no design change: the release note states both GAR red-to-green cases, package retirement is
+traced, the count of own refs, stale Q9 wording, and cases 22 and 24 made concrete).
+Branch: `plan/sha-stamp-inner-pins` (from
 `origin/main` `ead5b64`, merged up to `7d522cc`; never pushed, VERIFIED by `git ls-remote`). Status:
 Q1 to Q8 answered 2026-12-12 (Q1-A, Q2 yes, Q3-X, Q4 include, Q5 applied, Q6 yes, Q7 yes, Q8 yes);
 waves 1 to 4 built; the build stopped on the gap in section 0; **Q9 (the first release's number)
@@ -98,7 +101,7 @@ The fourth is a stale guard, not listed in section 6: it expects a tag-form pin 
 `HEAD`), the fixed stamp keeps them and writes only the missing 7, a revert would only restore the
 placeholders of `3ca5f58` (also red), and the squash removes the commit and its title from `main`.
 
-**0.7 The first stamped release is v7.2.0, a minor (recommended; the owner confirms in Q9).**
+**0.7 The first stamped release is v7.2.0, a minor (the owner's answer to Q9, 2026-12-12).**
 Rule: `README.md:198-202`. Evidence per commit, `v7.1.0..origin/main` (12 commits, not 13) plus
 this branch. The script compared inputs (required, default, type), secrets, outputs and the token
 grant a caller must allow, for 48 of 48 published workflows: **0 differ** from v7.1.0 to `main`,
@@ -110,20 +113,21 @@ and 0 from `main` to `HEAD`.
 | `ef2b773` | docs; 2 lines in `scripts/check_docs_coverage.py` (own gate) | none |
 | `b8b8039` | re-vendored `scripts/workflow_preflight.py` (own gate) | none |
 | `060fb26` | grants moved from workflow level to the job in 23 workflows; the union a caller must allow is unchanged (e.g. `env-up.yml:132-135` at v7.1.0 already held `actions: read` and `id-token: write`; `sync-bundle-key.yml:175-178` likewise); `catalog.json` gains `permissions_source` and the value of `declared_permissions` changes for 39 jobs (`scripts/gen_catalog.py:212-224`) | minor (new key); the value change goes in the release note |
-| `ccc9171` | GAR probe: only a 200 listing the permission is a grant (`cleanup-gar-images.yml:794-801`, `retire-gar-packages.yml:251-258`); messages unchanged | fix on a destructive workflow: **Q9** |
+| `ccc9171` | GAR probe: only a 200 listing the permission is a grant (at HEAD: `cleanup-gar-images.yml:791-807`, `retire-gar-packages.yml:248-264`); messages unchanged | minor (owner, Q9); the behaviour change is stated in the release note (section 8, item 6) |
 | `ead5b64` | `catalog.json` keys `contract`, `probe_types`, `contract_checks` (`catalog.json:543,637`); `actions/preconditions/contracts.json`; no adopter | minor |
 | `8b3c53e` | release-publish waits for Deploy on one shared deadline, about 45 min (`actions/release-flow/releaseflow/publish.py:49-61`) | patch |
 | `7d522cc` | new action `actions/preconditions`, called by no workflow (0 `uses:` lines); env-up's probe is the shared one, capped at 30 s (`actions/preconditions/lib.sh:18`, `actions/env-up/lib.sh:12,58`) | minor |
 | this branch | own inner calls and checkouts by SHA; README "What a pin covers" (`README.md:208`); `release.yml` `branch` input (`:48`, our own workflow, not published) | minor |
 
 No row is a new required input, a removed input, a changed default or a new permission. The only
-candidate for a major is `ccc9171` under "a behaviour change on a destructive path": see Q9.
+candidate for a major is `ccc9171` under "a behaviour change on a destructive path": the owner
+ruled it a minor (Q9).
 
 **0.8 Corrections to rev 4.**
 
 - "The version the release gate computes" (Q6, 8.3, 8.6): nothing computes a version.
   `release.yml` takes `version` as an input (`:44`) and its gate only checks that the tree is
-  stamped with it (`:111-114`). The number is chosen by section 0.7 and confirmed in Q9.
+  stamped with it (`:111-114`). The number is chosen by section 0.7 and confirmed in Q9 (v7.2.0).
 - "A normal squash PR: this change is not a release" (wave 5) and "`main` carries SHA pins at the
   v7.1.0 commit" (8.2) hold again, through wave 4b.
 - Wave 3b must precede the release's **stamp**, not just its push: it changes
@@ -448,40 +452,59 @@ ruling, not a new doubt: the workflow-contract plan left the release type of the
 (`plans/2026-12-11-workflow-contract.md:1166`, `:1716`, `:2131`; `DECISIONS.md` 2026-12-11 "GAR
 permission probe" says the same).
 
-The one case that changes, traced in `cleanup-gar-images.yml` (VERIFIED by reading both versions
-for rev 6, critic-rev5 finding 1; read, not run): the image repo is locked (`immutable=true`),
-`dry_run` is false, and the permission check answers 403 with the permission named in its error
-text.
+Two cases change, both traced in `cleanup-gar-images.yml` (VERIFIED by reading both versions, for
+rev 6 and rev 7, critic-rev5 finding 1 and critic-rev6 F2; read, not run). In both, `dry_run` is
+false and the permission check answers 403 with the permission named in its error text. v7.1.0
+greps the answer's text for the permission name (`:794` at v7.1.0) and records `can_update=true`;
+the fix (`ccc9171`) takes only a 200 that lists the permission as a grant (`:801-806` at HEAD) and
+records `can_update=false`.
 
-- **v7.1.0: red, nothing deleted.** The probe greps the answer's text for the permission name
-  (`:794` at v7.1.0), so the refusal is recorded as `can_update=true`. "Unlock immutable tags" then
-  runs `gcloud ... update`, gets the 403 and fails (`:840-847`; the same step at v7.1.0,
-  `:831-838`, and neither version has a `continue-on-error`). "Execute deletions" has
-  `if: inputs.dry_run == false` with no status function (`:849-851`), which GitHub reads as "and
-  every earlier step succeeded", so it is skipped.
-- **With the fix (`ccc9171`): green with warnings, untagged manifests deleted.** Only a 200 that
-  lists the permission is a grant (`:801-806`), so the probe records `can_update=false` and the
-  run takes the degraded branch (`:817-827`): it deletes UNTAGGED manifests, skips every tagged
-  image, and passes with warnings.
+*Case 1, the image repo is locked (`immutable=true`): more is deleted, and red turns green.*
 
-So for that set of callers **more is deleted than under v7.1.0, and a red run turns green.** It is
+- **v7.1.0: red, nothing deleted.** "Unlock immutable tags" runs `gcloud ... update`, gets the 403
+  and fails (`:831-838` at v7.1.0, `:840-847` at HEAD; neither version has a
+  `continue-on-error`). "Execute deletions" has `if: inputs.dry_run == false` with no status
+  function (`:840-842` at v7.1.0, `:849-851` at HEAD), which GitHub reads as "and every earlier
+  step succeeded", so it is skipped.
+- **With the fix: green with warnings, untagged manifests deleted.** The run takes the degraded
+  branch (`:817-827` at HEAD): it deletes UNTAGGED manifests, skips every tagged image, and
+  passes with warnings.
+
+*Case 2, the repo is unlocked (`immutable=false`) and `immutable_tags_policy` is `enforce`: the
+same images are deleted, and red turns green.*
+
+- **v7.1.0: red after a full sweep.** There is nothing to unlock, so "Unlock immutable tags" is
+  skipped and "Execute deletions" runs in full. "Ensure immutable-tag end-state" then passes its
+  permission gate (`:1104-1106` at v7.1.0), tries to lock with `update --immutable-tags || true`
+  (`:1109-1110`), reads the state back as not locked, prints "FAILED TO LOCK" and exits 1
+  (`:1127-1131`).
+- **With the fix: green with warnings.** The probe warns that the repo will be left unlocked
+  (`:829-838` at HEAD), the sweep runs the same, and the end-state step stops at its permission
+  gate with a notice and exit 0 (`:1113-1116` at HEAD).
+
+So for case 1's callers **more is deleted than under v7.1.0, and a red run turns green**; for
+case 2's callers only the colour changes, which does not bear on the version number. Case 1 is
 the documented degraded mode, and the same path a refusal whose text does not name the permission
-already took under v7.1.0. The owner's answer above was given on this premise.
-`retire-gar-packages.yml` was not traced [unverified]: "retire stops" is the DECISIONS entry's
-wording, and if true it means less deletion there, not more.
+already took under v7.1.0. The owner's answer above was given on case 1's premise.
+
+`retire-gar-packages.yml`, traced for rev 7 in the locked case (its probe runs only on a locked
+repo, `:245-246` at HEAD, and it has no degraded mode): deletion is **equal**, nothing in either
+version, and both runs are red. v7.1.0 records `can_update=true` (`:251-252` at v7.1.0), "Unlock
+immutable tags" fails on the 403 (`:268-275`) and "Execute retirement" is skipped (`:277-279`,
+the same bare `if:`). The fix records `can_update=false` and exits 1 in the probe step itself
+(`:266-275` at HEAD), so neither later step runs. Only the failing step and its message change.
 
 - **Yes, v7.2.0 (recommended, and the owner's answer).** The fix makes a refused check behave as
   the docs already say a refusal behaves, at the price stated above: untagged manifests go where
-  v7.1.0 failed and deleted nothing, and the release note says so in words (section 8, step 6).
+  v7.1.0 failed and deleted nothing, and the release note says so in words (section 8, item 6).
   Everything else in the release is additive (section 0.7), and it matches the "likely a minor,
   e.g. v7.2.0" in the Q6 answer.
 - **No, v8.0.0.** Read the README rule literally: any behaviour change on a destructive path is
   a major. Cost: every caller's Dependabot PR shows a major bump for a release that needs no change
   from them.
 
-Blocks only steps 6 and 7 of section 8.3 (merge and tag), because a tag cannot be renumbered.
-Steps 1 to 5 go ahead with v7.2.0; if the answer is v8.0.0, run `make release-stamp VERSION=v8.0.0`
-on the release branch (two more commits) and change the DECISIONS entry's title.
+Answered; it no longer holds any step of section 8.3. Had the answer been v8.0.0, the release
+branch would have been re-stamped with `make release-stamp VERSION=v8.0.0` (two more commits).
 
 ---
 
@@ -542,9 +565,11 @@ Limits, stated plainly:
      the callee as released, not as edited since. Valid: kept. Invalid and the target exists at T:
      written as `@<T>  # vN`. One round, never pending. Invalid and the target does **not** exist
      at T (an action or workflow added after the tag): the run is **refused as a whole**. It
-     aborts before writing any file (no workflow, no doc pin, not even the refs it could have
-     written) and exits 1, naming Q3-X: "new since vN; it ships with the next release:
-     `make release-stamp VERSION=<next>`". This is the cycle check's pattern
+     collects every such ref first, then aborts before writing any file (no workflow, no doc
+     pin, not even the refs it could have written) and before printing any line that reports a
+     ref as written (today's `pinned` and `wrote` lines, `stamp_version.py:584,590`), and exits
+     1. The message names **every** new target, not only the first, and names Q3-X: "new since
+     vN; it ships with the next release: `make release-stamp VERSION=<next>`". This is the cycle check's pattern
      (`stamp_version.py:527`, which stops the run ahead of the first write at `:589`), and it is
      what keeps `make release-stamp` clean: the target leaves on a non-zero exit before its
      `git add -A` (`Makefile:147-148`), so a partial write would stay behind as a dirty tree for
@@ -679,12 +704,18 @@ later commit, which is the state the build hit):
     (red today: pending 1; the live tree shows "pending 7").
 21. `test_tag_anchor_keeps_a_valid_ref_when_the_callee_drifted`: the ref already names T; the run
     reports it kept, pending 0, and writes no file (red today: reported pending).
-22. `test_tag_anchor_new_target_fails_and_names_the_next_release`: a commit after the tag adds
-    action `b` and a call to it; the stamp for vN exits 1 and the message names
-    `make release-stamp VERSION=` (red today: exit 0 with pending 1, and `make release-stamp`
-    would then loop five rounds). The same commit also puts `top.yml`'s ref back in tag form, a
-    ref the run could have written, so that a partial write would show: after the refused run
-    `git status --porcelain` prints nothing (rule 4a: the run aborts before writing any file).
+22. `test_tag_anchor_new_target_fails_and_names_the_next_release`: one commit after the tag adds
+    two actions, `b` and `c`, and a new caller `wrap.yml` (`WRAP_PATH`, the shape of
+    `_feature_commit`, `tests/run_stamp_tests.py:759-764`) that calls both in **tag form**
+    (`@vN`; the test writes that text itself, `_feature_commit` writes a SHA). The same commit
+    puts `top.yml`'s ref back in tag form, a ref the run could have written, so that a partial
+    write would show. One stamp run for vN. Asserted: it exits 1; the output names
+    `make release-stamp VERSION=`; it names both `actions/b` and `actions/c` (every new target,
+    not the first); no output line says `pinned` or `wrote`; and `r.dirty()`
+    (`git status --porcelain`, `:466-467`) is empty (rule 4a: the run aborts before writing any
+    file). Red today: exit 0 with the refs reported pending, and `make release-stamp` would then
+    loop five rounds (rev 5 measured pending 1 for a one-call fixture; this fixture's count is
+    not measured).
 23. `test_workflow_action_pins_are_swept_and_checked` (`tests/run_stamp_tests.py:159-171`,
     unit B3) is rewritten, not deleted: the 2026-10-21 RCA it guards ("a wrapper's pin of its
     action moves with the release and is checked") is now carried by the inner-ref scan, so it
@@ -693,10 +724,15 @@ later commit, which is the state the build hit):
     Case 11 (`test_restamp_of_released_version_uses_the_tag_commit`) stays as the guard for an
     unedited callee.
 24. `test_tag_anchor_write_does_not_survive_the_next_release` (rev 6, unit B1; the invariant in
-    rule 4a): after case 20's write of T with `# vN` is committed, the stamp for vN+1 is run in
-    rounds with a commit between, as `make release-stamp` does, until it reports pending 0. Then
-    no `uses:` line and no `WORKFLOW_SOURCE_SHA` names T or carries `# vN`, the report shows
-    kept 0 in round 1, and `--check --expect vN+1` passes. Its first half is case 20, so it is
+    rule 4a): after case 20's write of T with `# vN` is committed, the next version is stamped
+    with `outs = rounds(r, ver=<vN+1>)` (`tests/run_stamp_tests.py:517-526`), where vN+1 is a
+    patch bump of `VN` so that a prefix match would be caught. `rounds` stops on a clean tree,
+    not on the report, so the test asserts the end state itself: every round exits 0 and
+    `pending_of(outs[-1][1]) == 0` (`:475-477`). Then, over the `uses:` and
+    `WORKFLOW_SOURCE_SHA` lines of every published workflow: none names T, and none matches
+    `rf"#\s*{re.escape(VN)}\b"` (the whole version, so `# v1.0.1` is not caught when `VN` is
+    `v1.0.0`). The round-1 report (`outs[0][1]`) says kept 0, and `--check --expect <vN+1>`
+    exits 0. Its first half is case 20, so it is
     red today for case 20's reason; its second half is a guard, already true of the unmodified
     stamp in the clone (section 0.4: "stamped 22, kept 0" in round 1) but held by no test until
     now.
@@ -807,7 +843,7 @@ Gate after B3: `make ci` passes all 31 targets, run so that every target reports
 code. B1 and B3 touch one file, so they never run at the same time. The squash makes the order of
 these commits irrelevant to `main`; CI sees only the PR head.
 
-**Wave 5.** One read-only `critic` on this plan (rev 6) and the result: R1 to R3 for all 11 lines and 30
+**Wave 5.** One read-only `critic` on this plan (rev 7) and the result: R1 to R3 for all 11 lines and 30
 checkouts by its own `git rev-parse` (every S must be `ec8b54f745389d65bcd412a1269232f197c2a7a3`);
 rule 4a against cases 20 to 22 and 24; red evidence exists; no caller name in the diff or PR text. Then
 a normal squash PR: this change is not a release. The owner pre-approved the squash on critic SHIP
@@ -825,7 +861,7 @@ and all checks green (Q6 answer).
    29 SHA values at the v7.1.0 commit. No tag moved, no release, no window: tag v7.1.0 exists, so
    `--check` on every other PR compares against the tag as before. Read back on `main`:
    `python3 scripts/stamp_version.py --check` prints "examined 11 inner refs, 30 checkouts".
-3. First stamped release, **v7.2.0** (section 0.7; Q9 holds steps 6 and 7 only). Run from a
+3. First stamped release, **v7.2.0** (section 0.7; Q9 answered). Run from a
    worktree of the release branch, never from the workspace root.
    0. Preconditions, each read back, not assumed: the build PR is on `main`; **wave 3b is on
       `main`** (`git show origin/main:.workflow-preflight.json` holds `"verifier"`); the fleet-tool
@@ -833,8 +869,9 @@ and all checks green (Q6 answer).
       Dependabot PR #242 (a `setup-node` bump, open today) is **not** such a PR. Its three files,
       `ci-node.yml`, `deploy-cloudflare-pages.yml` and `deploy-cloudflare-worker.yml`, are
       published workflows, so they are on the stamp's rewrite list, and none is the target of an
-      own inner ref (VERIFIED for rev 6: the PR's file list, and 12 distinct targets across the
-      own `uses:` lines). Merging it at any point therefore breaks neither R3(a) nor R3(b) and
+      own inner ref (VERIFIED for rev 6 and recounted for rev 7: the PR's file list, and the 11
+      live own `uses:` lines, which name 11 distinct targets, 7 workflows and 4 actions; the 7
+      commented usage examples in workflow headers are not refs). Merging it at any point therefore breaks neither R3(a) nor R3(b) and
       needs no re-stamp. A preference only: merge it before step 1 or after step 7, because in
       between it costs one more update of the release PR (step 5).
    1. `git fetch origin --tags`, then
@@ -861,7 +898,7 @@ and all checks green (Q6 answer).
       button's "with rebase" option and never a local rebase: either one rewrites C1, and the 7
       refs that name C1 then point at a commit outside the branch. If the merge brought runtime
       code, run step 3 again (two more commits) and repeat steps 4 and 5.
-   6. Merge with a merge commit, never squash (pre-approved, Q6 answer; needs Q9):
+   6. Merge with a merge commit, never squash (pre-approved, Q6 answer; number per Q9):
       `gh pr merge <N> -R Just-Git-Dev/reusable-workflows --merge`
       `gh pr merge <N> --merge`
       Read back: `git fetch origin && git log -1 --format=%P origin/main` shows two parents, and
@@ -892,9 +929,23 @@ and all checks green (Q6 answer).
      `inherits-caller` for 39 jobs, and `permissions_source` is new. This must be said in words
      (`DECISIONS.md` 2026-12-11, catalog entry). New keys `contract`, `probe_types`,
      `contract_checks`, all empty.
-   - Fixes: the two GAR workflows no longer read a refused permission check as granted;
-     release-publish waits for a slow Deploy, about 45 min in all; env-up's doctor gives up on a
-     hung permission probe after 30 s.
+   - **Behaviour change in the GAR image cleanup, stated in these words (the owner's condition on
+     Q9; the traces are in Q9).** The two GAR workflows no longer read a refused permission check
+     as granted when the refusal's own text names the permission. For the image cleanup run with
+     `dry_run: false`, that turns two red runs green:
+     - *Locked repo (immutable tags on).* v7.1.0 failed at "Unlock immutable tags" and deleted
+       nothing. v7.2.0 deletes **untagged manifests** in the documented degraded mode, keeps
+       every tagged image, and passes with warnings. This is the one case where more is deleted
+       than before.
+     - *Unlocked repo with `immutable_tags_policy: enforce`.* v7.1.0 swept, then failed with
+       "FAILED TO LOCK". v7.2.0 deletes the same images, warns that the repo is left unlocked,
+       and passes.
+     - Package retirement is unchanged in effect: on a locked repo it still fails and deletes
+       nothing; only the step that fails and its message differ.
+     - The cure in every case is the one the warning names: grant
+       `artifactregistry.repositories.update`.
+   - Other fixes: release-publish waits for a slow Deploy, about 45 min in all; env-up's doctor
+     gives up on a hung permission probe after 30 s.
    - New action `actions/preconditions`: no workflow calls it yet, nothing to adopt.
    Each caller's own session takes the bump, confirms one run on the new tag, and checks that its
    Actions allow-list does not depend on a tag pattern ([unverified] for every caller). This
