@@ -2,8 +2,9 @@
 
 ## Index
 
-192 entries total — 58 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+193 entries total — 59 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-13` — [step-bodies CI job needs full history (stamp --check is CANNOT-VERIFY on a shallow clone)](#2026-12-13--step-bodies-ci-job-needs-full-history-stamp---check-is-cannot-verify-on-a-shallow-clone)
 - `2026-12-12` — [release.yml reads back stamped SHAs before the tag push, not after (immutable tags)](#2026-12-12--releaseyml-reads-back-stamped-shas-before-the-tag-push-not-after-immutable-tags)
 - `2026-12-12` — [CI run 45185525186 (PR #199, names job) red by design](#2026-12-12--ci-run-45185525186-pr-199-names-job-red-by-design)
 - `2026-12-12` — [R3(a) also requires the called workflow or action to exist at the SHA (refines the byte-identical rule; RCA)](#2026-12-12--r3a-also-requires-the-called-workflow-or-action-to-exist-at-the-sha-refines-the-byte-identical-rule-rca)
@@ -196,6 +197,15 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-13 — step-bodies CI job needs full history (stamp --check is CANNOT-VERIFY on a shallow clone)
+
+**RCA (CI run 49010951067, PR #252, job "step bodies (stubbed commands)").**
+- **Symptom:** env-up structure case 16 "stamp_version.py --check passes" failed in CI with CANNOT-VERIFY (shallow clone); green on the laptop.
+- **Root cause:** the step-bodies job checked out at the default depth 1. `stamp_version.py --check` refuses a shallow clone by design (it compares inner SHA pins against history). The version-sweep job already had `fetch-depth: 0`; step-bodies gained a caller of `--check` (run_env_up_tests.py) on this branch, and its checkout was not updated.
+- **Why it wasn't caught:** `make ci` runs on a full clone, so laptop and CI differ in repo state, not in toolchain. The parity check compares tools, not clone depth.
+- **Fix:** `fetch-depth: 0` on the step-bodies job, with a comment naming the reason.
+- **Prevention:** any job whose tests call `stamp_version.py` needs full history. The same class was found independently in the preflight Option R design review (lint job shallow); that spec now requires the adopter's lint job to fetch full history and gives the shallow case a clear message.
 
 ## 2026-12-12 — release.yml reads back stamped SHAs before the tag push, not after (immutable tags)
 

@@ -329,6 +329,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history and tags: env-up's structure case 16 runs `stamp_version.py --check`,
+          # which is CANNOT-VERIFY on a shallow clone (same reason as the version-sweep job).
+          fetch-depth: 0
           persist-credentials: false
 
       # shellcheck lints these bodies but never runs them — which is how the
