@@ -195,6 +195,11 @@ The same answer covers a PR that changes a callee's inputs together with its cal
 `repos-secrets.yml` gains a required input and `env-up.yml` passes it. Preflight reads the callee
 at the old S and fails, exactly as it does today with the tag, so that PR is also the release PR.
 
+**Answer (owner, 2026-12-12): X.** A PR that adds a new inner call, or that changes a callee's
+inputs together with its caller, is the release PR: its feature commits come first, then
+`make release-stamp VERSION=<next>`, and round 1 pins the new call to the feature commit. No
+placeholder ref is allowed on `main`.
+
 **Q4. Unit B, the 30 checkouts: in this release or later?** Example: a caller pins `env-up.yml` by
 SHA. Six of its seven nested workflows, and env-up itself, then fetch their scripts at the *tag
 name* (`env-up.yml:168,220,414`; one checkout in each `repos-*.yml` and in
