@@ -154,9 +154,21 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
 - [ ] **A chain workflow must pass `precondition_check` and its reason on to the workflows it calls,
       or not: no rule exists** (found 2026-12-12 while settling C7.1). Under C7.1 a callee checks its
       own needs under its OWN override input, so a caller's `warn` does not reach it unless the chain
-      forwards the value. Owner question PR5-Q2 in `plans/2026-12-11-workflow-contract.md`; then one
-      generator rule and one R1 case, before the first chain workflow is adopted (Phase D).
-      (`scripts/contract_block.py`)
+      forwards the value. Owner question PR5-Q2 in `plans/2026-12-11-workflow-contract.md`, needed
+      before group 0 adds the override inputs. Under its recommended option (c): the inputs'
+      `default:` becomes `''`, the generator's source for `default_check` moves to a contract key,
+      the plan's semver line on defaults changes, and one generator rule (a chain passes both inputs
+      on) lands with its R1 case. The helper does not change (plan C7.2). (`scripts/contract_block.py`)
+- [ ] **Generator rule: every adopted workflow declares `precondition_check` with a default of `warn`
+      or `strict`** (plan C7.2, rule 3). Today a workflow without it gets `default_check: null` in
+      `contracts.json` and the helper stops at run time; the stop belongs at generate time. Lands
+      before group 0, with the unit that implements PR5-Q2; R1b's fixtures need the input added.
+      (`scripts/contract_block.py` `_block_errors`)
+- [ ] **No unit adds `source: manual` and its reason key to the contract block's allowed keys**
+      (critic round 2 on the PR-5 plan, LOW-C). The plan's drift section relies on `source: manual`,
+      and C7.1's route for a caller's own guard needs it, but `ENTRY_KEYS` has neither key and
+      neither R3 nor I3 owns `scripts/contract_block.py`. Name the unit and the reason key's name
+      in the brief of R3 and I3. (`scripts/contract_block.py`)
 - [ ] **`docs/workflow-contract.md` status table: every row still reads `planned`** (`:20-28`, seen
       2026-12-12 at `ead5b64`), although PR-1, PR-2 and PR-4 are on `main`. Plan C3 says the unit that
       ships a part flips its row to `on main, not yet released`. Which rows are due was not worked out
