@@ -184,7 +184,7 @@ jobs:
       # action.yml). The ref is REMOTE on purpose: `./actions/...` would resolve to the CALLER's
       # repo. scripts/stamp_version.py rewrites the vX.Y.Z at release.
       - name: Ensure the widget
-        uses: Just-Git-Dev/reusable-workflows/actions/ensure-turnstile@v7.1.0
+        uses: Just-Git-Dev/reusable-workflows/actions/ensure-turnstile@ec8b54f745389d65bcd412a1269232f197c2a7a3  # v7.1.0
         with:
           env: ${{ inputs.env }}
           widget_name: ${{ inputs.widget_name }}

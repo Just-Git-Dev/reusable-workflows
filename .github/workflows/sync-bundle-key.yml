@@ -217,7 +217,7 @@ jobs:
       # cannot see this job's concurrency group; the group is declared above.
       - name: Sync keys into the bundle
         id: sync
-        uses: Just-Git-Dev/reusable-workflows/actions/sync-bundle-key@v7.1.0
+        uses: Just-Git-Dev/reusable-workflows/actions/sync-bundle-key@ec8b54f745389d65bcd412a1269232f197c2a7a3  # v7.1.0
         with:
           # Reason: the action picks `payload_json` (or the keys named in secret_keys_file) out of
           # the job's secrets, and a key name cannot be a static `secrets.NAME`.
