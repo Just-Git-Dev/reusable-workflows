@@ -7,7 +7,7 @@ name: env-up (reusable)
 # It writes nothing of its own. Every chain step is a job that calls an existing reusable workflow
 # at THIS workflow's own release tag (the nested pins below move with scripts/stamp_version.py).
 # A `uses:` job cannot set `environment:`: each called workflow sets it from its `environment`
-# input. The check logic lives in actions/env-up/*.sh, fetched with the planner at WORKFLOW_VERSION.
+# input. The check logic lives in actions/env-up/*.sh, fetched with the planner at the stamped WORKFLOW_SOURCE_SHA commit.
 #
 # Caller example and the full contract: docs/env-up.md.
 
@@ -142,6 +142,7 @@ env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
   WORKFLOW_VERSION: v7.1.0
+  WORKFLOW_SOURCE_SHA: 0000000000000000000000000000000000000000  # v7.1.0
 
 defaults:
   run:
@@ -166,7 +167,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Just-Git-Dev/reusable-workflows
-          ref: ${{ env.WORKFLOW_VERSION }}
+          ref: ${{ env.WORKFLOW_SOURCE_SHA }}
           path: .repos-src
           persist-credentials: false
 
@@ -218,7 +219,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Just-Git-Dev/reusable-workflows
-          ref: ${{ env.WORKFLOW_VERSION }}
+          ref: ${{ env.WORKFLOW_SOURCE_SHA }}
           path: .repos-src
           persist-credentials: false
 
@@ -412,7 +413,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Just-Git-Dev/reusable-workflows
-          ref: ${{ env.WORKFLOW_VERSION }}
+          ref: ${{ env.WORKFLOW_SOURCE_SHA }}
           path: .repos-src
           persist-credentials: false
 
