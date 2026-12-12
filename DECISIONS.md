@@ -2,8 +2,9 @@
 
 ## Index
 
-185 entries total — 51 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+186 entries total — 52 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-12` — [Workflow contract PR-5: the preconditions helper, shared probe, default_check](#2026-12-12--workflow-contract-pr-5-the-preconditions-helper-shared-probe-default_check)
 - `2026-12-12` — [contracts.json lists each workflow's own entries only (plan C7.1; built in PR-5)](#2026-12-12--contractsjson-lists-each-workflows-own-entries-only-plan-c71-built-in-pr-5)
 - `2026-12-12` — [Contract-block parser, contracts.json and catalog keys land with no adopter (I1b, PR-4)](#2026-12-12--contract-block-parser-contractsjson-and-catalog-keys-land-with-no-adopter-i1b-pr-4)
 - `2026-12-11` — [GAR permission probe: only a 200 whose JSON lists the permission is a grant (RCA, I0)](#2026-12-11--gar-permission-probe-only-a-200-whose-json-lists-the-permission-is-a-grant-rca-i0)
@@ -189,6 +190,24 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-12 — Workflow contract PR-5: the preconditions helper, shared probe, default_check
+
+PR-5 of the workflow contract (plan `plans/2026-12-11-workflow-contract.md`, units R2, I2, R5, and the generator side of C7.1 and C7.2).
+
+**What landed.** The run-time helper `actions/preconditions` (`action.yml`, `check.sh`, `lib.sh`, `docs/preconditions.md`) with no adopter: no workflow calls it and `.github/workflows/` is untouched. Its tests, `tests/run_preconditions_tests.py`, run under `make step-bodies`. `catalog.json` gains the action's entry; `actions/preconditions/contracts.json` is unchanged because no workflow is adopted.
+
+**The shared probe.** `probe_permissions <token> <url> <permission...>` lives in `actions/preconditions/lib.sh`. env-up's `testperms` is now a call of it with the project URL; its output and its `TP_ERR` texts are unchanged (`tests/run_env_up_tests.py` pins them and stays green untouched). The one difference: a 200 that is not the expected JSON now returns 1 with a `TP_ERR`, where it used to fail inside `jq` with none.
+
+**`default_check` (C7.2).** The helper only receives `PC_CHECK`, already resolved, and could not tell the workflow's default from the caller's choice. `parse_contract` now carries `default_check` (the `default:` of the `precondition_check` input, `warn` or `strict`, else `null`) and `contracts_json` copies it. The helper's effective setting is `PC_CHECK` when not empty, else `default_check`; it stops on effective `warn` with a `strict` default and an empty reason. This holds under every answer to PR5-Q2.
+
+**Own entries only (C7.1).** See the entry "2026-12-12 — contracts.json lists each workflow's own entries only" for the decision and its reasons; nothing of it is restated here. `contracts_json` now leaves out every entry that carries `via`.
+
+**RCA for the flattening.** Symptom: a caller's list in `contracts.json` held its callees' entries, unmarked, so a caller's `mode: requires` step would have probed its callees' needs and a caller with two jobs calling one callee listed `bundle-read` twice. Root cause: `contracts_json` wrote the traced list, and `_runtime_entry` dropped `via`. Why it was not caught: R1b's `contracts.json` cases fed `contracts_json` a hand-built dict and never a traced contract (`tests/run_gen_catalog_tests.py`, the cases of "contract block: nested trace, digest, contracts.json"), and the real file holds no entry yet. Fix: one filter in `contracts_json`. Prevention: cases N1-N3 (red first, then green) build contracts with `parse_contract` on the nested fixtures; N5 pins that a hand-written `via` is an unknown key, which is what makes the filter safe.
+
+**Merge ruling (owner, 2026-12-12).** The dispatcher may squash-merge PR-5 once the critic returns SHIP and every PR check is green, with no further owner ask. Source, as the dispatcher states it: the owner typed the ruling in the dispatcher's session on 2026-12-12. It changes nothing the permission system asks for at merge time.
+
+**Held.** R5's held tests stay red until I4 (they name `contract-drift`, `release.yml` and the `preconditions-selftest` job, none of which exist). The assertion that `tests/run_preconditions_tests.py` runs under a target of `make ci` is unheld and turned green with the `Makefile` line.
 
 ## 2026-12-12 — contracts.json lists each workflow's own entries only (plan C7.1; built in PR-5)
 

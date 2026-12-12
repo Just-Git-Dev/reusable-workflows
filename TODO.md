@@ -143,7 +143,7 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
       its app-5xx log policy; `logs.gofr_app_5xx` ships without them. Needs a new catalog key,
       renderer support (`conditionMatchedLog.labelExtractors`) and the `spec_hash` input
       (`alerting/alertgen/render_gmp.py`, `alerting/catalog/gcp-logs.yaml`). Unranked, for the owner.
-- [ ] **Settle how `contracts.json` carries nested callee entries, before I2 reads it** (PR-4 review,
+- [x] **Settle how `contracts.json` carries nested callee entries, before I2 reads it** (PR-4 review,
       critic Q9). Today a caller's `requires` list holds its callees' entries flattened in, without
       `via`, so a caller's `mode: requires` step would also probe its callees' needs, and two callees
       can put one id in the list twice. Plan C7 is silent. Decide (keep `via` and filter by it, or list
