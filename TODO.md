@@ -149,6 +149,19 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
       can put one id in the list twice. Plan C7 is silent. Decide (keep `via` and filter by it, or list
       only own entries) with a test, as part of I2. (`scripts/contract_block.py` contracts_json,
       `actions/preconditions/contracts.json`)
+      **Decided 2026-12-12, not built yet:** own entries only (plan C7.1, `DECISIONS.md` entry of that
+      date). PR-5 makes the change with red tests N1-N3 first and ticks this item.
+- [ ] **A chain workflow must pass `precondition_check` and its reason on to the workflows it calls,
+      or not: no rule exists** (found 2026-12-12 while settling C7.1). Under C7.1 a callee checks its
+      own needs under its OWN override input, so a caller's `warn` does not reach it unless the chain
+      forwards the value. Owner question PR5-Q2 in `plans/2026-12-11-workflow-contract.md`; then one
+      generator rule and one R1 case, before the first chain workflow is adopted (Phase D).
+      (`scripts/contract_block.py`)
+- [ ] **`docs/workflow-contract.md` status table: every row still reads `planned`** (`:20-28`, seen
+      2026-12-12 at `ead5b64`), although PR-1, PR-2 and PR-4 are on `main`. Plan C3 says the unit that
+      ships a part flips its row to `on main, not yet released`. Which rows are due was not worked out
+      here (candidates: the contract block and `contract` key, `permissions_source`, the zizmor audit,
+      the Artifact Registry probe fix). Size S, docs only.
 - [ ] **Three contract-block gaps left by PR-4 review 3** (all LOW, before the first adopter):
       (a) `scripts/gen_catalog.py` composite-action check uses `extract_block(text)[0] is not None`
       and drops parse errors, so a malformed block in an `action.yml` passes silently; use
@@ -163,7 +176,11 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
 Owner decisions that block an item, one bullet each, naming the item it blocks. `/next-up`
 reads this section (`.next-up.json`) and writes a decision deferred with "later" here.
 
-- none open
+- **PR5-Q2: does a caller's `precondition_check: warn` reach the workflows a chain calls?** Blocks
+  "A chain workflow must pass `precondition_check` and its reason on". Recommended: yes, always
+  forwarded. Text: `plans/2026-12-11-workflow-contract.md`, "PR-5: owner questions".
+- **PR5-Q1: should a chain workflow check all its callees' permissions at its start?** Blocks
+  nothing today (recommended: no, each workflow checks itself). Same section of the plan.
 
 ## Waiting / blocked
 

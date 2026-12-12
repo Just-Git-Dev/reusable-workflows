@@ -2,10 +2,13 @@
 
 Date: 2026-12-11. Repo: `Just-Git-Dev/reusable-workflows` (RW, public), HEAD `a9dbe61` for revisions
 1 to 4; revision 5's checks were run at `8c86075` (not shallow).
-Status: PLAN ONLY, **revision 8** (critic rounds 1 to 4 applied; revision 6 = the build-readiness decisions,
-revision 7 = the critic round on them; revision 8 = the secret-read plan's owner ruling BR-Q1 (a); disposition
-tables and the revision 8 change note at the end).
-Nothing built. Owner questions Q1-Q7 gate the build; round 4 changed none of them.
+Status: **revision 10** (critic rounds 1 to 4 applied; revision 6 = the build-readiness decisions,
+revision 7 = the critic round on them; revision 8 = the secret-read plan's owner ruling BR-Q1 (a); revision 9 =
+the owner rulings from the PR-3 doc-review; revision 10 = C7.1, how `contracts.json` carries a caller's and a
+callee's entries, with its tests and the PR-5 build brief; disposition tables and the change notes at the end).
+Built and merged on `main` at `ead5b64` (VERIFIED from `git log`, 2026-12-12): PR-1 (R0 + I0), PR-2 (R1a +
+I1a), PR-3 (D1, D3), PR-4 (R1b + I1b). Next: PR-5 (R2 + I2, R5 written held), per "PR-5 build brief" at the
+end. Revision 10 has NOT had its critic pass yet.
 
 Owner's model (2026-12-11): each RW workflow is a function. Its inputs at the top are the contract a
 reviewer reads. The workflow checks that the identity it was handed can do what the workflow needs,
@@ -431,7 +434,9 @@ every job with no block of its own).
 
 The generator also writes `actions/preconditions/contracts.json` (run-time subset per workflow and
 action, with each workflow's `recovery_path`, plus `probe_types`), under the same `--check`, so the
-helper reads a file in its own folder.
+helper reads a file in its own folder. That file lists each workflow's OWN `requires` entries only:
+the entries traced from a callee, which the catalog shows with `via:`, are not in it, because each
+workflow checks its own needs in its own job (build-readiness C7.1, revision 10).
 
 ### 3. The run-time helper: `actions/preconditions`
 
@@ -1054,6 +1059,69 @@ builders").**
    input-rule keys, the environment names and the lint scope are fixed in C7 and C8.
 5. What R3a asserts about the module (detector contract, `TRIGGERS` keys, `Call` fields) is the cross-plan
    block X1-X10.
+6. **R1b gains five cases for C7.1 (revision 10). They land in PR-5, in `tests/run_gen_catalog_tests.py`,
+   in the section "contract block: nested trace, digest, contracts.json", with the `contracts_json` change
+   that turns the red ones green.** Each name below is the `check()` name, word for word. Every case builds
+   its contracts with `parse_contract` on the fixtures `nested-caller.yml` and `nested-callee.yml` (the
+   caller's text changed in the test with the file's own `.replace` idiom where a case needs an own entry or
+   a second calling job) and then calls `contracts_json`.
+   - **N1 (red at `ead5b64`)** `contracts.json: a caller's list holds only its own entries; the callee's
+     entry stays in the catalog with via`. The caller has one own entry `own-read` and one calling job.
+     Asserts, as the positive control, that the parsed contract's ids are `["own-read", "bundle-read"]` and
+     the second carries `via: workflow:nested-callee.yml`; then that the caller's list in `contracts_json`'s
+     output has exactly the ids `["own-read"]` and that no entry of any workflow in the output has a `via`
+     key.
+   - **N2 (red)** `contracts.json: a caller with no own entries has requires [] while its catalog list
+     holds the callee's entry`. Asserts the parsed contract's ids are `["bundle-read"]` (so the trace ran)
+     and the caller's list in the output is `[]`.
+   - **N3 (red)** `contracts.json: one callee called from two jobs adds no entry and no duplicate id to
+     the caller`. The caller has one own entry and two jobs that call the same callee. Asserts the parsed
+     contract holds `bundle-read` twice (so the catalog's list is NOT merged, rule 5 b of C7.1), the
+     caller's list in the output is exactly its own entry, and in every workflow of the output the ids are
+     unique.
+   - **N4 (pin, green today)** `contracts.json: the callee's own entry is listed under the callee, with
+     the callee's input names`. Both workflows are passed to `contracts_json`. Asserts the callee's list
+     holds `bundle-read` with `identity: service_account` and `resource:
+     projects/{gcp_project}/secrets/BUNDLE` (the callee's names, not the caller's `sa` and `{project}`).
+   - **N5 (pin, expected green; the builder confirms and reports a red as a finding)** `contract block: a
+     hand-written via on a requires entry is an unknown key`. Asserts `workflow_errors` names the key
+     `via`. It is what makes "an entry with `via` is a traced entry" a safe rule for `contracts_json`.
+7. **R2 gains seven cases for C7.1 (revision 10), in `tests/run_preconditions_tests.py`.** Fixtures: the
+   hand-written `tests/fixtures/preconditions/contracts.json` gains three workflows, `caller` (one own
+   entry `own-read`, identity `sa`), `callee` (one entry `bundle-read`, identity `service_account`,
+   resource over `{gcp_project}`) and `chain` (`requires: []`); a second file,
+   `tests/fixtures/preconditions/contracts-duplicate-id.json`, holds a workflow `dup` whose list has the id
+   `x` twice and a workflow `ok` with one entry. Every case that asserts "nothing was asked" also asserts
+   something that was (Phase B rule), so none passes on the skeleton.
+   - **P1** `caller: mode requires checks only the caller's own entry (C = 1) and sends no probe for the
+     callee's permission`. `PC_WORKFLOW=caller`, `PC_MODE=requires`, `PC_IDENTITY=sa`. Asserts the summary
+     reads `examined 1 entries (1 checked`, the keys of `results.entries` are exactly `["own-read"]`, and
+     the curl stub recorded exactly one call, whose body names `own-read`'s permission and not
+     `bundle-read`'s.
+   - **P2** `callee: mode requires under the callee's stem checks the callee's entry, URL filled from the
+     callee's own input names`. `PC_WORKFLOW=callee`, `PC_IDENTITY=service_account`, `PC_INPUTS` holding
+     `gcp_project`. Asserts `C` = 1, the keys of `results.entries` are `["bundle-read"]`, and the stub's
+     URL holds the `gcp_project` value.
+   - **P3** `caller with requires []: a mode requires step is the zero-entries error, with 0 probe calls`.
+     `PC_WORKFLOW=chain`. Asserts a non-zero exit, the zero-entries text of the "Messages" table naming
+     `chain`, and 0 stub calls; and, as the positive control, that the same call with `PC_WORKFLOW=caller`
+     exits 0 with `C` = 1.
+   - **P4** `caller: mode one naming a callee's id is the unknown-id error, with 0 probe calls`.
+     `PC_WORKFLOW=caller`, `PC_MODE=one`, `PC_ID=bundle-read`. Asserts a non-zero exit, the unknown-id text
+     naming the id and the workflow, and 0 stub calls; positive control: `PC_ID=own-read` sets `result` to
+     `granted`.
+   - **P5** `a duplicate id in one workflow's list is the helper's error before any probe, in mode
+     requires and mode one`. `PC_CONTRACTS_PATH` names the duplicate-id fixture, `PC_WORKFLOW=dup`. Asserts,
+     in both modes, a non-zero exit, the duplicate-id text naming `dup` and `x`, and 0 stub calls; positive
+     control: `PC_WORKFLOW=ok` with the same file exits 0 with `C` = 1.
+   - **P6** `mode requires: W counts only the named identity's when_state and report entries`. A fixture
+     workflow has identity `a` with one plain entry and one `when_state` entry, and identity `b` with one
+     plain entry and one `report` entry. The call for `a` asserts `C` = 1 and `W` = 1 (not 2), and the log
+     names `a`'s `when_state` id and not `b`'s `report` id.
+   - **P7** `mode requires for an identity whose only selected entries are declared is the zero-entries
+     error`. Asserts a non-zero exit with the zero-entries text and 0 stub calls; positive control: a
+     second identity of the same workflow, with one `runtime` and one `declared` entry, exits 0 with `C` =
+     1 and `D` = 1.
 
 ### Phase C: core implementation (green)
 
@@ -1735,7 +1803,113 @@ kept only for `vendor.sh` and the hook, which that change did not touch.
   step fails loudly, where a string comparison would have skipped the guard and let the destructive run
   go on. INFERRED, not measured: that `toJSON(inputs)` gives a JSON boolean for a `type: boolean` input of
   a called workflow. Rule 4 turns a wrong guess into a failed step on the first run, never a silent skip.
+- **C7.1. Nested callee entries: `contracts.json` lists each workflow's OWN entries only** (2026-12-12,
+  revision 10; an engineering decision, no owner ruling; it settles `TODO.md:"Settle how `contracts.json`
+  carries nested callee entries"`, PR-4 review, critic Q9, on which C7 was silent).
+  Words: a **caller** is a shared workflow with at least one job whose job-level `uses:` names another
+  shared workflow, and that workflow is its **callee**. An **own entry** is a `requires` entry written in
+  a workflow's own contract block. A **traced entry** is one the generator copied from a callee into the
+  caller's list and marked with `via` (`scripts/contract_block.py:419-462`).
+  **What was true at `ead5b64`** (VERIFIED 2026-12-12 by running `parse_contract` and `contracts_json` on
+  the fixtures `nested-caller.yml` and `nested-callee.yml`): `contracts_json` writes every entry of the
+  parsed list (`scripts/contract_block.py:561-562`), traced ones included, and `_runtime_entry` (`:546-555`)
+  drops `via`. So the caller's list in `contracts.json` held the callee's `bundle-read` with the caller's
+  input names (`identity: sa`, `{project}`) and nothing to tell it from an own entry, and a caller with two
+  jobs calling one callee held `bundle-read` twice. The real file holds no entry yet (`workflows: {}`), and
+  no tag contains `ead5b64`, so no release ever carried a list of this kind. No decision recorded the
+  flattening: `DECISIONS.md` has no entry about it (searched for `flatten` and `nested`; the PR-4 entry
+  speaks of the file's empty shape only).
+  1. **The catalog does not change.** `catalog.json`'s `contract.requires` keeps the traced entries, each
+     with `via` and the caller's input names (§2). That list answers a reader's question: "what must the
+     identities I pass be able to do, for the whole call?" `complete`, the digest and `parse_contract` are
+     untouched.
+  2. **`contracts.json` holds own entries only.** `workflows.<stem>.requires` is the workflow's own
+     entries, in the order of its block. `contracts_json` leaves out every entry that carries `via`. That
+     mark is safe: `via` is not an allowed entry key (`scripts/contract_block.py:38-39`), so a hand-written
+     one is an "unknown key" error (`:244-246`) and the generator writes nothing. A caller with no own
+     entry has `requires: []`. The file gains no `via`, no `callees` and no `complete` key, and `schema`
+     stays 1: the shape of C7 is unchanged, only which entries are listed.
+  3. **Each need is checked once, by the workflow that declares it, in the job that logs in as that
+     identity.** A callee's helper steps sit in the callee's own jobs and pass `workflow: <the callee's
+     file stem>` and the callee's own `toJSON(inputs)`, so `{x}` and `when` are read with the callee's
+     input names and nothing is mapped at run time. A caller's job that calls a callee is a `uses:` job; it
+     has no steps and so can hold no helper step. A caller's helper steps sit in its other jobs and concern
+     its own entries only. Caller and callee run the helper from the same tag (a nested call is pinned to
+     the caller's own stamped version, `DECISIONS.md`, "2026-12-04 — env-up ... nested-uses chaining"), so
+     both read the same `contracts.json`.
+  4. **What `mode: requires` selects.** The rule is the same in a caller and in a callee, because the
+     helper cannot tell which one it runs in and does not need to. Given `workflow: W` and `identity: I`,
+     the helper reads `workflows.W.requires` and no other list, and selects every entry whose `identity` is
+     exactly `I`, whose `when_state` is false and whose `on_missing` is not `report`. That set is `N` of
+     the summary line. Inside it: an entry with `check: declared` is printed and not probed (`D`); an entry
+     whose `when` is false is skipped (`S`); an entry on a `trial` type is probed and reported by the
+     notice line only (`T`); every other entry is probed (`C`). `W` counts the entries of `W` with the
+     SAME identity `I` that have `when_state` true or `on_missing: report`; they are named in the log and
+     left to their `mode: one` steps. An entry of another identity is counted nowhere in that step. If the
+     selected set holds no entry with `check: runtime`, the step is the zero-entries error of §3: this is
+     the condition the generator rejects (`scripts/contract_block.py:367-370`), so the generator and the
+     helper cannot disagree about one step. (Engineering readings, INFERRED from §3's "after each login,
+     per identity": `W` per identity, and the zero-entries rule stated on `runtime` entries. §3's
+     "`examined` is at least 1" still holds.)
+     - **In a caller** the selected entries are the caller's own. A callee's entry is never selected, also
+       when the callee's identity is the very input `I` passed down through `with:`.
+     - **In a callee** they are the callee's own, never those of a workflow it calls in turn.
+     - **`mode: one`** looks its `id` up among `W`'s own entries only. A callee's id is the unknown-id
+       error, at generate time first (`:360-362`) and in the helper too.
+     - **A caller with `requires: []`** holds no `mode: requires` and no `mode: one` step: the generator
+       rejects one, and the helper stops on one. It has `mode: inputs` steps if its contract has input
+       rules, and no helper step at all if it has none.
+  5. **The dedupe rule: nothing is ever merged, and a repeated id is an error where ids must be unique.**
+     - (a) `contracts.json`: ids are unique inside one workflow's list. The generator already fails on a
+       repeated id in a block (`scripts/contract_block.py:237-243`), and by rule 2 no callee can add a
+       second one. The helper checks it again: when `workflows.W.requires` holds one id twice, the step
+       fails before any probe and names `W` and the id, in `mode: requires` and in `mode: one`. It never
+       takes the first or the last, because `results.entries` is keyed by id and a silent overwrite would
+       lose a result.
+     - (b) `catalog.json`: traced entries are never merged and never dropped. Two callees, or one callee
+       called from two jobs, can give two entries with one `id` and one `via` (VERIFIED: two jobs calling
+       one callee give two identical entries; `via` names only the direct callee, `:459`, so entries from
+       deeper levels share it too). So neither `id` nor `via` plus `id` is a key in the catalog's list. A
+       reader matches a traced entry by its content (`identity`, `permission`, `resource`, `when`), as §8's
+       rule does. The units that read the list (I3, I6) and `docs/workflow-contract.md` follow this.
+  6. **Why own entries only.**
+     - The callee checks its own needs anyway, in its own job. With the flattened list every need of a
+       callee is asked twice and warned about twice, in two jobs.
+     - A guard would fire in the wrong job. A callee's `guards_destructive` entry probed in the caller's
+       job stops the caller, under `warn` too (§3), with "nothing was changed", for a destructive step
+       that lives in another job: a stop nobody asked for.
+     - A callee's `when_state` and `report` entries would be counted in the caller's `W`, "left to a
+       `mode: one` step" that the caller does not have and that the generator never asks it to have.
+     - The generator's placement rules read the workflow's own block (`scripts/contract_block.py:346`).
+       With the flattened list, one step had two answers: "selects zero entries" at generate time, and the
+       callee's entries at run time. Now the file holds exactly what the generator checked.
+     - The traced list is partial by design: an entry whose identity, `{x}` or `when` key is not passed
+       down as a plain `${{ inputs.x }}` is dropped and the caller is marked `complete: false`
+       (`:436-457`). A caller-side probe would cover some of a callee's needs and silently miss others.
+     - Two callees may use one id for two different permissions.
+  7. **Rejected.**
+     - *Keep `via` in `contracts.json` and filter by it in `check.sh`.* The filter would be needed in every
+       place the helper reads the list (the `mode: requires` selection, the `mode: one` lookup, `W`, the
+       zero-entries rule, the repeated-id check, the summary), and one missed place is a silent extra probe
+       or a wrong count. Nothing at run time uses a traced entry, so the file would carry data whose only
+       correct use is to be ignored. Repeated ids would stay in the file. And one filter in a pure Python
+       function is easier to test than six in bash.
+     - *Flatten, and drop repeats by id.* Two callees' entries with one id can differ; dropping one hides
+       a need.
+     - *A whole-chain check in the caller's first job* (ask about every callee's needs before the first
+       callee writes). Not built and not ruled out: it would be a new mode reading a new section of the
+       file, never a flattened `requires`, and whether it is wanted is the owner's call (PR5-Q1 in "PR-5:
+       owner questions").
+  8. **Tests and files.** Generator side: N1-N5 (Phase B amendment 6). Helper side: P1-P7 (Phase B
+     amendment 7). The change is one filter in `contracts_json` (`scripts/contract_block.py`), made in
+     PR-5 with its red tests first. `docs/workflow-contract.md`'s `contracts.json` section and its
+     nested-trace paragraph gain rules 2, 3 and 5 b in plain words, before the tests. The new stop texts
+     (unknown id, repeated id) go into the "Messages" table of `docs/preconditions.md` first (C8).
 - **C8. R2 and I2 (PR-5).**
+  - **Revision 10 adds to PR-5's files** (C7.1): `scripts/contract_block.py` (`contracts_json` only),
+    `tests/run_gen_catalog_tests.py` (cases N1-N5 only), `docs/workflow-contract.md` (the `contracts.json`
+    section, the nested-trace paragraph, and the helper action's status row), `TODO.md` and `DECISIONS.md`.
+    The full list, the order and the gates are in "PR-5 build brief".
   - Files gain: `docs/preconditions.md` and the `README.md` row (written first, with a "Messages" table);
     `catalog.json` and `contracts.json` (regenerated); and ONE `Makefile` line, `$(PY)
     tests/run_preconditions_tests.py`, under the existing target `step-bodies` (`Makefile:179-182`, which
@@ -1913,3 +2087,183 @@ The owner answered the secret-read plan's BR-Q1 with (a): Google's `deploy-cloud
   is minor. The same rule under `strict`, or switched to `strict`, is major. §9 says this once, so
   that a release author gets one answer.
 - Also corrected here: 5 workflows (not 4) declare `service_account` as `required: false` (§1, line ~404).
+
+## Change note: `contracts.json` lists own entries only; PR-5 build brief (2026-12-12, revision 10)
+
+- **C7.1 added** (under C7): `contracts.json` lists each workflow's own `requires` entries only; the catalog
+  keeps the traced list with `via`; nothing is merged; a repeated id in one workflow's list is the helper's
+  error. §2's last paragraph gains one sentence that says so. No ruling and no owner question of revisions
+  1 to 9 changes.
+- **Tests added** to Phase B's binding amendments: N1-N5 (item 6, generator side) and P1-P7 (item 7, helper
+  side).
+- **C8** gains the files C7.1 adds to PR-5.
+- **Two sections appended:** "PR-5 build brief" and "PR-5: owner questions".
+- **Found while checking PR-5's preconditions, each VERIFIED at `ead5b64`:**
+  - R5 is not written yet: `tests/run_ci_make_tests.py` has no test that names `preconditions` and no
+    `held("I4")` use (the same search finds the file's `held` self-check at `:183`, so it did look). C9
+    already says R5 is written in PR-5; the brief below treats it as work to do.
+  - C1 ("all of R5 held until I4") and C9 ("the new test files are in `make ci`" is met by C8's line) cannot
+    both hold for one test: a held test that passes is a failure (`tests/held.py`, its second rule). The
+    brief resolves it the only way the marker allows (step 2 c).
+  - `Makefile`'s `step-bodies` target (`:179`) now runs five files (`:180-184`), not the three C8 counted.
+    C8's instruction stands: one more line under that target.
+  - `docs/workflow-contract.md:20-28`: all nine status rows still read `planned`, although PR-1, PR-2 and
+    PR-4 are on `main`. C3 says the unit that ships a part flips its row. Filed in `TODO.md`; PR-5 flips
+    only its own row.
+  - The repo has no `CHANGELOG.md` (VERIFIED: no such file at the root), so PR-5 has none to update.
+
+## PR-5 build brief
+
+One builder, one chain of units (C2), in the worktree the dispatcher names, on a branch cut from `main` at
+or after `ead5b64`. Units: R2 (red), the C7.1 generator cases (red), R5 (written, held), then the C7.1
+filter and I2 (green). Controlling text, in this order when two disagree: C7.1, C7, C8, C9, C1, Phase B
+amendments 4, 6 and 7, then §3 and §2. A point none of them settles is returned as BLOCKED, not chosen.
+
+### Preconditions of PR-5
+
+| # | Precondition (source) | State on 2026-12-12 |
+|---|---|---|
+| 1 | PR-4 (R1b + I1b) merged (C2) | MET. `ead5b64`, "contract PR-4 ... (#248)", VERIFIED in `git log`. |
+| 2 | PR-1 merged: `tests/held.py` exists and `OPEN_UNITS` holds `I4` (C1) | MET. VERIFIED: `OPEN_UNITS = ("group-0", "I4")`. |
+| 3 | PR-2 and PR-3 merged (C2: PR-4 waited for both) | MET. `060fb26` (#247), `ef2b773` (#246), VERIFIED in `git log`. |
+| 4 | Owner rulings Q1-Q7 and the build go | MET by the `DECISIONS.md` index line "2026-12-11 — Workflow contract: each workflow is a function (owner rulings Q1-Q7, build go)". The entry itself was not re-read here. |
+| 5 | How `contracts.json` carries a callee's entries is settled before I2 reads it (`TODO.md`) | MET by C7.1 in this revision. |
+| 6 | **Every plan is validated by a critic before it is built** (workspace rule of 2026-12-11) | **NOT MET: BLOCKED.** Revision 10 (C7.1, N1-N5, P1-P7, this brief) has had no critic pass. The builder starts after it. |
+| 7 | `make ci` green on the branch before the first edit | NOT CHECKED here. It is the builder's step 0; a red baseline is returned as BLOCKED with the failing target. |
+| 8 | `docs/preconditions.md` and `action.yml` land together (C3; `scripts/check_docs_coverage.py:45-50`, `:62-64`) | Met by the order below (docs in step 1, the skeleton in step 2). |
+| 9 | No workflow gets a contract block before I3, V1 and I4 (sequencing rule) | Holds: PR-5 edits no file under `.github/workflows/`. |
+| 10 | The `command_calls.py` module | Not needed: R2, I2 and R5 do not wait for it (build-readiness preamble). |
+| 11 | U3 (how long a new grant takes to show) and the JSON type of a boolean input in `toJSON(inputs)` | Unmeasured, and not blockers: C8 fixes the retry numbers as defaults, and C7's rule 4 turns a wrong guess into a failed step. |
+| 12 | `TODO.md:"Three contract-block gaps left by PR-4 review 3"` | Open, and not a blocker: they bind "before the first adopter", and PR-5 adopts nothing. Not in PR-5's scope. |
+
+### Files owned
+
+New: `tests/run_preconditions_tests.py`; `tests/fixtures/preconditions/` (with `contracts.json` and
+`contracts-duplicate-id.json`); `actions/preconditions/action.yml`, `check.sh`, `lib.sh`;
+`docs/preconditions.md`.
+Edited: `actions/env-up/lib.sh` (`testperms` only, C8); `scripts/contract_block.py` (`contracts_json`
+only); `tests/run_gen_catalog_tests.py` (N1-N5 only); `tests/run_ci_make_tests.py` (R5 only); `Makefile`
+(one line under `step-bodies`); `README.md` (the action's row, linking `docs/preconditions.md`);
+`docs/workflow-contract.md` (the `contracts.json` section, the nested-trace paragraph, the helper action's
+status row); `catalog.json` and `actions/preconditions/contracts.json` (regenerated, never hand-edited);
+`DECISIONS.md`; `TODO.md`.
+Not touched, and a need to touch one is a finding to return: anything under `.github/workflows/` (`ci.yml`
+and `release.yml` are I4's), `.workflow-preflight.json`, `tests/held.py` (`I4` stays open),
+`tests/run_env_up_tests.py` (its pins must stay green as they are), `scripts/gen_catalog.py`, and every
+other part of `scripts/contract_block.py`.
+
+### Order
+
+0. **Baseline.** `make ci`, full output to `.scratch/`, exit code read without a pipe. Red = BLOCKED.
+1. **Docs first.** `docs/preconditions.md` with its "Messages" table (C8), holding every warning and stop
+   text the helper prints, the unknown-id and repeated-id texts of C7.1 included; the `README.md` row;
+   `docs/workflow-contract.md`: C7.1's rules 2, 3 and 5 b in plain words. No consumer is named, and every
+   id is a placeholder (§10).
+2. **Red, confirmed failing, before any implementation.**
+   - a. The skeleton `actions/preconditions/action.yml`, `check.sh` and `lib.sh` (they exist and do
+     nothing), the fixtures, and `tests/run_preconditions_tests.py` with every R2 case of the Phase B table
+     and P1-P7.
+   - b. N1-N5 in `tests/run_gen_catalog_tests.py`.
+   - c. R5 in `tests/run_ci_make_tests.py`, each test marked `held("I4")`, with ONE exception that the
+     marker forces: the assertion that `tests/run_preconditions_tests.py` runs under a target of `make ci`
+     is its own test with NO marker. It is red now and turns green in this PR with the `Makefile` line
+     (C1, rule 1). Held, it would pass and so fail the run.
+   - d. Run each of the three test files alone and record, per file: how many cases are new, how many fail,
+     and that each fails on its own assertion (an import error, a syntax error, exit 127 or a missing file
+     is not red). N4 and N5 are pins and are reported apart; a red N5 is a finding. R5's held cases are
+     listed by name.
+3. **Green.**
+   - a. The filter in `contracts_json` (C7.1, rule 2): N1-N3 green, N4 and N5 still green, and every older
+     case of the file unchanged.
+   - b. I2 per §3, C7, C7.1 and C8: `lib.sh` with `probe_permissions`, `check.sh`, `action.yml` with exactly
+     the three outputs and the `contracts_path` input; then `testperms` in `actions/env-up/lib.sh` becomes
+     a call of the shared function, its output and its `TP_ERR` texts unchanged.
+   - c. The `Makefile` line. The un-held R5 test is green; the held ones are still red and listed.
+4. **Last.** Regenerate with `python3 scripts/gen_catalog.py` (C2). Expected, and the builder reports the
+   diff of each file: `catalog.json` gains the action's entry (INFERRED from the generator's action
+   catalogue; not run here); `actions/preconditions/contracts.json` is unchanged, because no workflow is
+   adopted. Flip the helper action's row in `docs/workflow-contract.md` to `on main, not yet released`
+   (C3). Tick `TODO.md:"Settle how `contracts.json` carries nested callee entries"`. Write the
+   `DECISIONS.md` entry (below). Then the gates.
+
+### Gates: all green, each with its real exit code
+
+`make ci` as a whole (it runs every target of `ALL_CHECKS`, `Makefile:19-26`, and prints how many ran).
+Inside it, the targets this PR can break, named so a failure is read and not skimmed: `catalog` (the
+generator tests and `--check`), `step-bodies` (now with the new file), `ci-gate-tests` (R5 and the held
+summary), the target that runs `tests/run_env_up_tests.py` (`Makefile:191`), `docs-coverage`, `doc-anchors`,
+`shellcheck`, `actionlint`, `compile-actions`, `zizmor`, `pinned` and `names`. The builder also confirms, by the count the
+target prints or by a deliberate lint error put in and taken out, that `shellcheck` reads
+`actions/preconditions/*.sh`; if it does not, that is a finding to return. Every `run:` step of the
+composite declares `shell: bash`.
+
+### Records
+
+- **`DECISIONS.md`:** one dated entry, added with `decisions add` in the repo: the helper lands with no
+  adopter; the shared probe and what `testperms` keeps; a link to the entry "2026-12-12 — contracts.json
+  lists each workflow's own entries only" (it restates none of it); a short RCA for the flattening
+  (symptom: a caller's list held its callees' entries, unmarked; cause: `contracts_json` wrote the traced
+  list; why it was not caught: R1b's `contracts.json` cases fed `contracts_json` a hand-built dict and
+  never a traced contract, `tests/run_gen_catalog_tests.py:766-781`; fix; prevention: N1-N3); and the
+  merge ruling below, with its source.
+- **Merge ruling, as relayed.** The dispatcher's message of 2026-12-12 states an owner ruling of the same
+  day: the dispatcher may squash-merge PR-5 once the critic returns SHIP and every PR check is green, with
+  no further owner ask. Basis: the dispatcher's say-so; the author of this revision did not see the
+  owner's message. The dispatcher confirms the source when the entry is written. The ruling changes
+  nothing the permission system asks for at merge time. **The builder never merges, commits, pushes or
+  opens a PR (C2).**
+- **`CHANGELOG.md`:** none exists, so none is written. The builder returns two or three sentences for the
+  release note: a new action, no adopter, no change for any caller; `catalog.json` gains one action entry.
+- **Docs review:** `docs/preconditions.md` gets D3's two steps, a critic pass and then `doc-review`, before
+  the PR is pushed (C3). That is the dispatcher's step, after the builder returns.
+- **This plan:** the checklist line "R1, R2, R5 red on their named assertions" is ticked by the dispatcher
+  from the builder's red evidence.
+
+### Rules for the builder
+
+Never `git checkout`, `restore`, `stash`, `reset` or `clean`. Nothing under `/tmp`; scratch goes in the
+worktree's `.scratch/`. No consumer name, service-account email, project id or number in any file (§10; the
+fixture lint and `make names` check it). Test output goes to a file and the exit code is read without a
+pipe. A file over about 250 lines is read by range.
+
+### Return contract
+
+The builder's standard shape (STATUS, SUMMARY, FILES, RULINGS, TRAPS, QUESTIONS, EVIDENCE), with these in
+SUMMARY: per test file, `N new, N failing, each on its own assertion` from step 2 d; the pins and their
+state; the held total and names; the final line of `make ci` with its exit code; the two regeneration
+diffs; whether `shellcheck` reads the new scripts; the release-note sentences. Any finding outside the
+files owned goes to `TODO.md` and is named in the return, never fixed inline.
+
+## PR-5: owner questions
+
+Neither blocks PR-5. Both come from C7.1, and both must be answered before the first workflow that calls
+another adopted workflow gets a contract block (the env-up group in Phase D).
+
+**PR5-Q1. Should a workflow that calls other workflows check ALL their permissions at the start?**
+Example: a chain workflow calls seven others, one job each. The sixth lacks a permission. Under C7.1 each
+workflow checks its own needs in its own job, so the first five run and make their changes, and only then
+does the sixth warn or stop.
+- (a) Keep it so. Each workflow checks itself. A chain workflow's own up-front checks are not touched
+  (INFERRED for the env-up chain: its `testperms` exists at `actions/env-up/lib.sh:52-63`; what it covers
+  was not read here).
+- (b) Add, later, a "whole chain" check in the chain's first job that asks about every callee's needs
+  before anything is written. It needs every callee's identity, resource and condition to be passed down
+  as plain inputs (entries that are not are dropped from the traced list today), a new section in
+  `contracts.json` and a new helper mode.
+- **Recommendation: (a) now.** Revisit (b) only if a rollout report shows a chain that stopped halfway for
+  a missing permission. Blocks: nothing in PR-5; (b) would be a new unit after group 1.
+
+**PR5-Q2. When a caller turns the check down to `warn` on a chain workflow, does that reach the workflows
+the chain calls?**
+Example: a consumer calls the chain with `precondition_check: warn` and a reason. The chain's own steps
+warn. The workflow it calls has its own `precondition_check` input; if the chain does not pass the value
+on, that workflow runs with its own default, which may be `strict`, and stops the run the consumer asked
+to let through. The plan has no rule for it (searched for `forward` and for `precondition_check` being
+passed on: no hit).
+- (a) A chain always passes both inputs on, unchanged, to every adopted workflow it calls; the generator
+  fails a chain that does not. One exception by the caller covers the whole call.
+- (b) Nothing is passed on. Each called workflow keeps its own default, and an exception covers only the
+  workflow the consumer called.
+- **Recommendation: (a).** The consumer sees one workflow and gives one reason; (b) makes an exception that
+  silently does not apply. It needs one generator rule and one R1 case, written before the first chain is
+  adopted. Blocks: nothing in PR-5.

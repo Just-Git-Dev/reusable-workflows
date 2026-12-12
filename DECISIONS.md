@@ -2,8 +2,9 @@
 
 ## Index
 
-184 entries total — 50 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+185 entries total — 51 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-12` — [contracts.json lists each workflow's own entries only (plan C7.1; built in PR-5)](#2026-12-12--contractsjson-lists-each-workflows-own-entries-only-plan-c71-built-in-pr-5)
 - `2026-12-12` — [Contract-block parser, contracts.json and catalog keys land with no adopter (I1b, PR-4)](#2026-12-12--contract-block-parser-contractsjson-and-catalog-keys-land-with-no-adopter-i1b-pr-4)
 - `2026-12-11` — [GAR permission probe: only a 200 whose JSON lists the permission is a grant (RCA, I0)](#2026-12-11--gar-permission-probe-only-a-200-whose-json-lists-the-permission-is-a-grant-rca-i0)
 - `2026-12-11` — [Workflow contract: documentation page and status table (docs only, nothing released)](#2026-12-11--workflow-contract-documentation-page-and-status-table-docs-only-nothing-released)
@@ -188,6 +189,29 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-12 — contracts.json lists each workflow's own entries only (plan C7.1; built in PR-5)
+
+**Decision (design only; the code change is PR-5's):** `actions/preconditions/contracts.json` lists each workflow's OWN `requires` entries. The entries the generator traces from a callee through a nested `uses:` stay in `catalog.json`, with `via:`, and are left out of `contracts.json`. Spec text: `plans/2026-12-11-workflow-contract.md`, build-readiness item C7.1.
+
+**What was true before.** `contracts_json` in `scripts/contract_block.py` wrote the whole traced list and dropped the `via` mark, so a caller's list held its callees' entries with nothing to tell them from its own, and a caller with two jobs calling one callee held one id twice. Reproduced on the fixtures `nested-caller.yml` and `nested-callee.yml` on 2026-12-12. The real file holds no entry yet and no tag contains the commit that added it, so no release carried such a list. PR-4's review raised it (critic Q9); no earlier decision asked for the flattening.
+
+**Why own entries only.**
+- Each workflow already checks its own needs, in its own job, after its own login. With the flattened list a callee's need is asked twice.
+- A callee's guard probed in the caller's job would stop the caller, under `warn` too, for a destructive step that lives in another job.
+- A callee's `when_state` and `report` entries would be counted in the caller as "left to a `mode: one` step" the caller does not have.
+- The generator's placement rules read the workflow's own block. The run-time file now holds exactly what the generator checked, so one step cannot have two answers.
+- The traced list is partial by design: an entry whose identity, `{x}` or `when` key is not passed down as a plain input is dropped and the caller is marked `complete: false`.
+
+**What `mode: requires` selects.** From the named workflow's own list only: the entries of the named identity that have no `when_state` and are not `report` entries. The rule is the same in a caller and in a callee. A caller with no own entry has `requires: []` and no `mode: requires` step.
+
+**Dedupe rule.** Nothing is merged anywhere. Inside one workflow's list in `contracts.json` an id is unique (the generator already fails on a repeat) and the helper stops on a repeat instead of taking the first. In `catalog.json` two traced entries may share an id and a `via`; a reader matches them by content (`identity`, `permission`, `resource`, `when`), never by id.
+
+**Rejected.** Keeping `via` in `contracts.json` and filtering in `check.sh`: the filter would be needed in every place the helper reads the list, one missed place is a silent extra probe, and nothing at run time uses a traced entry. Flattening and dropping repeats by id: two callees can use one id for two different permissions.
+
+**Left open, for the owner (plan, "PR-5: owner questions").** Whether a chain workflow should check all its callees' permissions at its start, and whether a caller's `precondition_check: warn` reaches the workflows a chain calls. Neither blocks PR-5.
+
+**Tests owed with the change:** N1-N5 (generator side) and P1-P7 (helper side), named in the plan's Phase B amendments 6 and 7.
 
 ## 2026-12-12 — Contract-block parser, contracts.json and catalog keys land with no adopter (I1b, PR-4)
 
