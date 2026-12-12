@@ -181,6 +181,59 @@
       "runs": "composite",
       "uses": "Just-Git-Dev/reusable-workflows/actions/image-identity"
     },
+    "preconditions": {
+      "action": "actions/preconditions",
+      "inputs": {
+        "check": {
+          "default": "",
+          "description": "The caller's precondition_check (warn or strict); empty means the workflow's own default.",
+          "required": false
+        },
+        "contracts_path": {
+          "default": "",
+          "description": "Only RW's own CI sets this, to run the action against a fixture. Default: the contracts.json beside the action.",
+          "required": false
+        },
+        "id": {
+          "default": "",
+          "description": "mode one: the id of the entry.",
+          "required": false
+        },
+        "identity": {
+          "default": "",
+          "description": "mode requires: the name of the input that carries the login.",
+          "required": false
+        },
+        "inputs": {
+          "default": null,
+          "description": "`${{ toJSON(inputs) }}` of the calling workflow.",
+          "required": true
+        },
+        "mode": {
+          "default": null,
+          "description": "inputs, requires or one.",
+          "required": true
+        },
+        "reason": {
+          "default": "",
+          "description": "The caller's precondition_check_reason.",
+          "required": false
+        },
+        "workflow": {
+          "default": null,
+          "description": "File stem of the workflow that runs this step.",
+          "required": true
+        }
+      },
+      "name": "Preconditions",
+      "outputs": {
+        "http": "mode one: the HTTP status; empty otherwise.",
+        "result": "mode one: granted, missing, bad-answer, no-transport or skipped; empty otherwise.",
+        "results": "One line of JSON with every entry checked (docs/preconditions.md)."
+      },
+      "runs": "composite",
+      "uses": "Just-Git-Dev/reusable-workflows/actions/preconditions"
+    },
     "refresh-api-spec": {
       "action": "actions/refresh-api-spec",
       "inputs": {

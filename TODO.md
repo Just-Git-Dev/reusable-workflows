@@ -121,6 +121,26 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
 
 ## Ready — new capability
 
+- [ ] **preconditions helper takes the token from the job's LAST login** (`actions/preconditions/check.sh`,
+      `get_token`, `gcloud auth print-access-token`): env-up logs in twice in one job
+      (`.github/workflows/env-up.yml`), so a `mode: requires` step for the first identity placed after both
+      logins probes as the second and can report `granted` for the wrong identity. Before the first
+      two-login adopter: compare the token's principal with the identity input's value and stop on a
+      mismatch, or make the generator require each `mode: requires` step to sit before the next login
+      (mechanism unverified for WIF credential-file logins). Size S.
+- [ ] **generator: reject `on_missing: report` + `check: declared`** (`scripts/contract_block.py`, ~:358):
+      such an entry's result is always empty, so the verdict step reading it can never pass. Size S.
+- [ ] **preconditions tests: three gaps from the PR-5 code review** (`tests/run_preconditions_tests.py`):
+      no missing, then flake, then granted case, so a loop that stops at the first flake would still pass;
+      no resource holding `&` or `\` for the jq URL fill; nothing asserts curl gets `--connect-timeout`/`--max-time`.
+- [ ] **credential inputs are not recognised by the preconditions helper** (`actions/preconditions/check.sh`,
+      identity-input rule; plan section 3 says "identity or credential input"): C7's shape has no
+      credential marker, so only identity inputs get the empty-input stop. Decide in the plan whether
+      C7 gains a marker. Size S.
+- [ ] **repo-wide check: every `$GITHUB_ACTION_PATH/<file>` an action execs by path is committed
+      100755** (`actions/*/action.yml`, `tests/`): `actions/preconditions/check.sh` was 100644 and
+      only a by-path run would have shown it. Size S.
+
 - [ ] **env-up test fixtures carry REAL gcloud stderr per resource kind** (`tests/run_env_up_tests.py`):
       services, jobs, secrets, service accounts, WIF pools, domain mappings, each captured from a
       live run, replacing the synthetic `NOT_FOUND` strings. The synthetic text hid that gcloud run
@@ -150,12 +170,37 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
       its app-5xx log policy; `logs.gofr_app_5xx` ships without them. Needs a new catalog key,
       renderer support (`conditionMatchedLog.labelExtractors`) and the `spec_hash` input
       (`alerting/alertgen/render_gmp.py`, `alerting/catalog/gcp-logs.yaml`). Unranked, for the owner.
-- [ ] **Settle how `contracts.json` carries nested callee entries, before I2 reads it** (PR-4 review,
+- [x] **Settle how `contracts.json` carries nested callee entries, before I2 reads it** (PR-4 review,
       critic Q9). Today a caller's `requires` list holds its callees' entries flattened in, without
       `via`, so a caller's `mode: requires` step would also probe its callees' needs, and two callees
       can put one id in the list twice. Plan C7 is silent. Decide (keep `via` and filter by it, or list
       only own entries) with a test, as part of I2. (`scripts/contract_block.py` contracts_json,
       `actions/preconditions/contracts.json`)
+      **Decided 2026-12-12, not built yet:** own entries only (plan C7.1, `DECISIONS.md` entry of that
+      date). PR-5 makes the change with red tests N1-N3 first and ticks this item.
+- [ ] **A chain workflow must pass `precondition_check` and its reason on to the workflows it calls,
+      or not: no rule exists** (found 2026-12-12 while settling C7.1). Under C7.1 a callee checks its
+      own needs under its OWN override input, so a caller's `warn` does not reach it unless the chain
+      forwards the value. Owner question PR5-Q2 in `plans/2026-12-11-workflow-contract.md`, needed
+      before group 0 adds the override inputs. Under its recommended option (c): the inputs'
+      `default:` becomes `''`, the generator's source for `default_check` moves to a contract key,
+      the plan's semver line on defaults changes, and one generator rule (a chain passes both inputs
+      on) lands with its R1 case. The helper does not change (plan C7.2). (`scripts/contract_block.py`)
+- [ ] **Generator rule: every adopted workflow declares `precondition_check` with a default of `warn`
+      or `strict`** (plan C7.2, rule 3). Today a workflow without it gets `default_check: null` in
+      `contracts.json` and the helper stops at run time; the stop belongs at generate time. Lands
+      before group 0, with the unit that implements PR5-Q2; R1b's fixtures need the input added.
+      (`scripts/contract_block.py` `_block_errors`)
+- [ ] **No unit adds `source: manual` and its reason key to the contract block's allowed keys**
+      (critic round 2 on the PR-5 plan, LOW-C). The plan's drift section relies on `source: manual`,
+      and C7.1's route for a caller's own guard needs it, but `ENTRY_KEYS` has neither key and
+      neither R3 nor I3 owns `scripts/contract_block.py`. Name the unit and the reason key's name
+      in the brief of R3 and I3. (`scripts/contract_block.py`)
+- [ ] **`docs/workflow-contract.md` status table: every row still reads `planned`** (`:20-28`, seen
+      2026-12-12 at `ead5b64`), although PR-1, PR-2 and PR-4 are on `main`. Plan C3 says the unit that
+      ships a part flips its row to `on main, not yet released`. Which rows are due was not worked out
+      here (candidates: the contract block and `contract` key, `permissions_source`, the zizmor audit,
+      the Artifact Registry probe fix). Size S, docs only.
 - [ ] **Three contract-block gaps left by PR-4 review 3** (all LOW, before the first adopter):
       (a) `scripts/gen_catalog.py` composite-action check uses `extract_block(text)[0] is not None`
       and drops parse errors, so a malformed block in an `action.yml` passes silently; use
@@ -170,7 +215,13 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
 Owner decisions that block an item, one bullet each, naming the item it blocks. `/next-up`
 reads this section (`.next-up.json`) and writes a decision deferred with "later" here.
 
-- none open
+- **PR5-Q2: does a caller's `precondition_check: warn` reach the workflows a chain calls?** Blocks
+  "A chain workflow must pass `precondition_check` and its reason on". Recommended: option (c), both
+  inputs default to empty (= the workflow's own default) and a chain passes them on as they came.
+  Needed before group 0 adds the override inputs. Text: `plans/2026-12-11-workflow-contract.md`,
+  "PR-5: owner questions".
+- **PR5-Q1: should a chain workflow check all its callees' permissions at its start?** Blocks
+  nothing today (recommended: no, each workflow checks itself). Same section of the plan.
 
 ## Waiting / blocked
 

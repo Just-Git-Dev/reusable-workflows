@@ -780,6 +780,59 @@ def contract_cases():
           and isinstance(r1, dict) and r1.get("when_state") is False and "when" not in r1
           and "why_not_runtime" not in r0 and "verdict_step" not in r0, (r0, r1))
 
+    # PR-5, C7.1 and C7.2 (Phase B amendments 6 and 8): contracts.json lists a workflow's OWN entries only,
+    # and carries each workflow's default_check.
+    own_entry = ("# requires:\n#   - id: own-read\n#     kind: gcp-iam\n#     identity: sa\n#     type: secret\n"
+                 "#     permission: secretmanager.versions.list\n#     resource: projects/{project}/secrets/OWN\n"
+                 "#     check: runtime\n#     on_missing: fail\n")
+    caller_own = caller.replace("# requires: []\n", own_entry)
+    callee_files = {".github/workflows/nested-callee.yml": callee}
+    load_callee = lambda rel: callee_files.get(rel)
+
+    def nested_out(caller_text):
+        pc = cb.parse_contract(caller_text, "nested-caller", load_callee, probe_types=TABLE)
+        pe = cb.parse_contract(callee, "nested-callee", load_callee, probe_types=TABLE)
+        out = cb.contracts_json({"workflows": {"nested-caller": pc, "nested-callee": pe}, "actions": {}}, probe_types=TABLE)
+        return pc, pe, out
+
+    def all_ids_unique(out):
+        return all(len(rids(w)) == len(set(rids(w))) for w in out["workflows"].values())
+
+    pc, _pe, out = nested_out(caller_own)
+    check("contracts.json: a caller's list holds only its own entries; the callee's entry stays in the catalog with via",
+          rids(pc) == ["own-read", "bundle-read"] and g(pc, "requires", 1, "via") == "workflow:nested-callee.yml"
+          and rids(g(out, "workflows", "nested-caller")) == ["own-read"]
+          and not any("via" in r for w in out["workflows"].values() for r in w["requires"]), (rids(pc), out))
+    pc, _pe, out = nested_out(caller)
+    check("contracts.json: a caller with no own entries has requires [] while its catalog list holds the callee's entry",
+          rids(pc) == ["bundle-read"] and g(out, "workflows", "nested-caller", "requires") == [], (rids(pc), out))
+    two_jobs = caller_own + "  call2:\n    uses: ./.github/workflows/nested-callee.yml\n    with:\n      service_account: ${{ inputs.sa }}\n      gcp_project: ${{ inputs.project }}\n"
+    pc, _pe, out = nested_out(two_jobs)
+    check("contracts.json: one callee called from two jobs adds no entry and no duplicate id to the caller",
+          rids(pc).count("bundle-read") == 2 and rids(g(out, "workflows", "nested-caller")) == ["own-read"] and all_ids_unique(out),
+          (rids(pc), out))
+    _pc, _pe, out = nested_out(caller)
+    check("contracts.json: the callee's own entry is listed under the callee, with the callee's input names (pin)",
+          g(out, "workflows", "nested-callee", "requires", 0, "identity") == "service_account"
+          and g(out, "workflows", "nested-callee", "requires", 0, "resource") == "projects/{gcp_project}/secrets/BUNDLE", out)
+    via_text = caller_own.replace("#     on_missing: fail\n", "#     on_missing: fail\n#     via: workflow:other.yml\n", 1)
+    try:
+        via_errs = wfe(via_text, "nested-caller")
+    except Exception as e:
+        via_errs = [f"{type(e).__name__}: {e}"]
+    check("contract block: a hand-written via on a requires entry is an unknown key (pin)",
+          any("via" in str(e) for e in via_errs), via_errs)
+    c_strict = parsed(wfx(block(), default="strict"))
+    c_warn = parsed(wfx(block(), default="warn"))
+    c_none = cb.parse_contract(caller, "nested-caller", load_callee, probe_types=TABLE)
+    out = cb.contracts_json({"workflows": {"s": c_strict, "w": c_warn, "n": c_none}, "actions": {}}, probe_types=TABLE)
+    check("contracts.json: each workflow carries default_check, read from the precondition_check input's default",
+          [g(c_strict, "default_check"), g(c_warn, "default_check"), g(c_none, "default_check")] == ["strict", "warn", None]
+          and "default_check" in c_none
+          and [g(out, "workflows", k, "default_check") for k in ("s", "w", "n")] == ["strict", "warn", None]
+          and all("default_check" in out["workflows"][k] for k in ("s", "w", "n")),
+          (c_strict, out))
+
 
 def contracts_file_cases():
     print("\ncontract block: contracts.json is generated and checked")

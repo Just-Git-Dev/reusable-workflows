@@ -1,0 +1,583 @@
+{
+  "actions": {},
+  "probe_types": {
+    "secret": {
+      "probe_url": "https://example.invalid/v1/{resource}:testIamPermissions",
+      "status": "measured"
+    },
+    "trial-t": {
+      "probe_url": "https://example.invalid/v1/{resource}:testIamPermissions",
+      "status": "trial"
+    }
+  },
+  "schema": 1,
+  "workflows": {
+    "callee": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "bundle-read",
+          "identity": "service_account",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{gcp_project}/secrets/BUNDLE",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "caller": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "own-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.list",
+          "resource": "projects/{project}/secrets/OWN",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "chain": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": []
+    },
+    "default-strict": {
+      "default_check": "strict",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "default-warn": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-guard-degrade": {
+      "default_check": "strict",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": true,
+          "id": "x-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "degrade",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-guard-fail": {
+      "default_check": "strict",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": true,
+          "id": "x-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-inputs": {
+      "default_check": "warn",
+      "inputs": {
+        "policy": {
+          "one_of": [
+            "enforce",
+            "preserve",
+            "unlock"
+          ]
+        },
+        "service_account": {
+          "non_empty": true
+        }
+      },
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x-read",
+          "identity": "service_account",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-inputs-other": {
+      "default_check": "warn",
+      "inputs": {
+        "label": {
+          "non_empty": true
+        },
+        "service_account": {
+          "non_empty": true
+        },
+        "tag": {
+          "pattern": "v[0-9]+"
+        }
+      },
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x-read",
+          "identity": "service_account",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-no-rules": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-plain-degrade": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "degrade",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-plain-fail": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-recovery": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": true,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-report": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "report",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        },
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "y-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-report-guard": {
+      "default_check": "strict",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": true,
+          "id": "x-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "report",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        },
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "y-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-trial": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/things/T",
+          "type": "trial-t",
+          "when_state": false
+        }
+      ]
+    },
+    "m-two-ids": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "a1",
+          "identity": "a",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.a1",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        },
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "a2",
+          "identity": "a",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.a2",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        },
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "b1",
+          "identity": "b",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.b1",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-when": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "w-skip",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.skip",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when": {
+            "dry_run": false
+          },
+          "when_state": false
+        },
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "w-plain",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.plain",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "m-when-list": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "w-list",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.list",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when": {
+            "mode": [
+              "a",
+              "b"
+            ]
+          },
+          "when_state": false
+        },
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "w-plain",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.plain",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "mixed-declared": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "declared",
+          "guards_destructive": false,
+          "id": "a-decl",
+          "identity": "a",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.a.decl",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": null,
+          "when_state": false
+        },
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "b-run",
+          "identity": "b",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.b.run",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        },
+        {
+          "check": "declared",
+          "guards_destructive": false,
+          "id": "b-decl",
+          "identity": "b",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.b.decl",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": null,
+          "when_state": false
+        }
+      ]
+    },
+    "mixed-w": {
+      "default_check": "warn",
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "a-plain",
+          "identity": "a",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.a.plain",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        },
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "a-state",
+          "identity": "a",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.a.state",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": true
+        },
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "b-plain",
+          "identity": "b",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "perm.b.plain",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        },
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "b-report",
+          "identity": "b",
+          "kind": "gcp-iam",
+          "on_missing": "report",
+          "permission": "perm.b.report",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    },
+    "no-default": {
+      "default_check": null,
+      "inputs": {},
+      "recovery_path": false,
+      "requires": [
+        {
+          "check": "runtime",
+          "guards_destructive": false,
+          "id": "x-read",
+          "identity": "sa",
+          "kind": "gcp-iam",
+          "on_missing": "fail",
+          "permission": "secretmanager.versions.access",
+          "resource": "projects/{project}/secrets/NAME",
+          "type": "secret",
+          "when_state": false
+        }
+      ]
+    }
+  }
+}
