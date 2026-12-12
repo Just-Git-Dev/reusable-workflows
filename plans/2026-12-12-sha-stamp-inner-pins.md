@@ -434,7 +434,13 @@ say so. Recommendation: yes.
 "hash", superseding fleet ruling 2 for this repo's own files only; the comment that cites the
 ruling is rewritten to say so.
 
-**Q9 (rev 5, open). Is the first stamped release v7.2.0?** This is the owner's by an earlier
+**Answer (owner, 2026-12-12): release it as a minor, v7.2.0.** This was asked knowing that the GAR
+probe fix ccc9171 changes a destructive path: for a locked image repo, v7.1.0's cleanup failed and
+deleted nothing, while v7.2.0 deletes untagged manifests in the documented degraded mode and passes
+with warnings (critic-rev5 finding 1). The owner accepts this as a minor; the release notes must
+state it plainly.
+
+**Q9 (rev 5, answered above). Is the first stamped release v7.2.0?** This is the owner's by an earlier
 ruling, not a new doubt: the workflow-contract plan left the release type of the GAR probe fix
 (`ccc9171`) to the owner "at release time", with patch recommended
 (`plans/2026-12-11-workflow-contract.md:1166`, `:1716`, `:2131`; `DECISIONS.md` 2026-12-11 "GAR
