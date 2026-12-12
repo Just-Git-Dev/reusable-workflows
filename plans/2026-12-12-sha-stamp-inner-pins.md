@@ -309,6 +309,10 @@ Stated default, not a question: the `release/v3` line stays on tag-form inner ca
 the tag ruleset and Q5. The mechanism is ported there only if a v3.8.3 is actually needed. Say so
 if you want it ported now.
 
+**Answer (owner, 2026-12-12): yes.** `release.yml` gains a `branch` input, default `main`, that
+accepts only `main` or `release/v<N>`, so a backport goes through the release gate. The stated
+default stands: `release/v3` keeps tag-form inner calls until a v3.8.3 is actually needed.
+
 **Q8. Tighten this repo's zizmor policy for own refs from "any ref" to "hash"** (`zizmor.yml:13-16`,
 fleet ruling 2). Example: someone hand-types `check-release-gate@v7.1.1` into a workflow; today
 zizmor accepts it and only the pin checker objects, afterwards both do. Supersedes that ruling for
