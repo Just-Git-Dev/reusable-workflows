@@ -1154,7 +1154,8 @@ builders").**
      On `default-warn`: one warning, exit 0, `M` = 1 and `mode=warn`.
    - **P11** `a check value other than empty, warn or strict is the helper's error`. `PC_CHECK=loud`.
      Asserts a non-zero exit, the text naming the value, and 0 stub calls; positive control: P9's call.
-   - **P12** `a workflow with no default_check is the helper's error`. `PC_WORKFLOW=no-default`, in
+   - **P12** `a workflow with no default_check is the helper's error`. `PC_WORKFLOW=no-default`,
+     `PC_CHECK=warn` (so a helper that fails only on an empty effective setting does not pass), in
      `mode: requires`. Asserts a non-zero exit, the text naming the workflow, and 0 stub calls; positive
      control: the same call on `default-warn` exits 0 with `C` = 1.
 
@@ -1317,6 +1318,7 @@ billing), the access-repo config entry, a role generated from `catalog.json`, th
 - [ ] Secret-read build merged; D2; R3a red; I3a green; V1 vendored; R7 pinned; I3c green.
 - [ ] R3 red; I1, I2, I3 green; I4 wired incl. the release gate; `make ci` green with drift summary.
 - [ ] `preconditions-selftest` green in CI; RW's `secret-reads` line identical before and after I3a.
+- [ ] Before group 0: the generate-time `default_check` rule (`TODO.md:"every adopted workflow declares"`) landed and PR5-Q2 answered.
 - [ ] Group 0 converted; R0 pins still green; released (minor) on the owner's word.
 - [ ] Group 1 converted and released; hand-offs sent.
 - [ ] R6 red; I6 green, mutation-checked, vendored; first project report shows the hand-off count.
@@ -2220,9 +2222,9 @@ The owner answered the secret-read plan's BR-Q1 with (a): Google's `deploy-cloud
 ## PR-5 build brief
 
 One builder, one chain of units (C2), in the worktree the dispatcher names, on a branch cut from `main` at
-or after `ead5b64`. Units: R2 (red), the C7.1 generator cases (red), R5 (written, held), then the C7.1
-filter and I2 (green). Controlling text, in this order when two disagree: this brief, then C7.1, C7, C8, C9, C1, Phase B
-amendments 4, 6 and 7, then §3 and §2. A point none of them settles is returned as BLOCKED, not chosen.
+or after `ead5b64`. Units: R2 (red), the C7.1 generator cases and N6 (red), R5 (written, held), then the C7.1
+filter, the C7.2 `default_check` key and I2 (green). Controlling text, in this order when two disagree: this brief, then C7.2, C7.1, C7, C8, C9, C1, Phase B
+amendments 4, 6, 7 and 8, then §3 and §2. A point none of them settles is returned as BLOCKED, not chosen.
 
 ### Preconditions of PR-5
 
@@ -2295,7 +2297,7 @@ other part of `scripts/contract_block.py`.
    - a. The filter in `contracts_json` (C7.1, rule 2) and the `default_check` key (C7.2, rule 1): N1-N3
      and N6 green, N4 and N5 still green, and every older
      case of the file unchanged.
-   - b. I2 per §3, C7, C7.1 and C8: `lib.sh` with `probe_permissions`, `check.sh`, `action.yml` with exactly
+   - b. I2 per §3, C7, C7.1, C7.2 (rule 2 holds the effective-setting rule) and C8: `lib.sh` with `probe_permissions`, `check.sh`, `action.yml` with exactly
      the three outputs and the `contracts_path` input; then `testperms` in `actions/env-up/lib.sh` becomes
      a call of the shared function, its output and its `TP_ERR` texts unchanged.
    - c. The `Makefile` line. The un-held R5 test is green; the held ones are still red and listed.
@@ -2348,11 +2350,9 @@ pipe. A file over about 250 lines is read by range.
 
 ### Return contract
 
-The builder's standard shape (STATUS, SUMMARY, FILES, RULINGS, TRAPS, QUESTIONS, EVIDENCE), with these in
-SUMMARY: per test file, `N new, N failing, each on its own assertion` from step 2 d; the pins and their
-state; the held total and names; the final line of `make ci` with its exit code; the two regeneration
-diffs; whether `shellcheck` reads the new scripts; the release-note sentences. Any finding outside the
-files owned goes to `TODO.md` and is named in the return, never fixed inline.
+The builder's standard shape (STATUS, SUMMARY, FILES, RULINGS, TRAPS, QUESTIONS, EVIDENCE), split as
+below. Any finding outside the files owned goes to `TODO.md` and is named in the return, never fixed
+inline.
 
 **Where the detail goes** (critic round 2, LOW-E). SUMMARY stays within 15 lines: one line per test file
 with its counts, the final `make ci` line with its exit code, the blockers if any. Everything else goes
