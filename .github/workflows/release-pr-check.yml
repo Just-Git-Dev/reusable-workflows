@@ -40,7 +40,7 @@ env:
   # the tag. A called workflow cannot discover its own ref at runtime.
   WORKFLOW_VERSION: v7.1.0
   # Git tree hash of actions/release-flow at that release; the job refuses any other CLI.
-  RELEASE_FLOW_TREE: "5862a383f4cfecef9f7f8abcd3992078ae135af6"
+  RELEASE_FLOW_TREE: "dffcac67eddffd3d4907ab00ea8b0ad96c35c58a"
 
 defaults:
   run:
