@@ -598,7 +598,8 @@ def env_source_cases():
 
 READ_PAYLOAD_STEP = "Read payload_json from secrets_json"  # env: SECRETS_JSON
 WARN_STEP = "Warn about the caller's concurrency group"    # env: GCP_PROJECT BUNDLE_SECRET
-WRAPPER_USES = re.compile(r"^Just-Git-Dev/reusable-workflows/actions/sync-bundle-key@v\d+\.\d+\.\d+$")
+WRAPPER_USES = re.compile(r"^Just-Git-Dev/reusable-workflows/actions/sync-bundle-key@\S+$")  # any REMOTE ref
+WRAPPER_RAW = re.compile(r"^\s+uses: \S+/reusable-workflows/actions/sync-bundle-key@([0-9a-f]{40})(\s+#\s+(v\d+\.\d+\.\d+)\s*)$", re.M)
 
 
 def action_doc():
@@ -746,6 +747,10 @@ def wrapper_cases():
     check("the wrapper job calls the action by its REMOTE vX.Y.Z ref (a ./ ref resolves to the caller)",
           len(calls) == 1, [s.get("uses") for s in steps])
     check("the wrapper job has no inline run: steps", not any("run" in s for s in steps))
+    raw = SYNC.read_text()
+    m, ver = WRAPPER_RAW.search(raw), re.search(r"^  WORKFLOW_VERSION: (v\d+\.\d+\.\d+)$", raw, re.M)
+    check("the action ref is `@<40 hex>  # <WORKFLOW_VERSION>` on the raw line (a tag name fails)",
+          bool(m and ver) and m.group(3) == ver.group(1), [l for l in raw.splitlines() if "actions/sync-bundle-key@" in l])
     if len(calls) != 1:
         return
     call = calls[0]

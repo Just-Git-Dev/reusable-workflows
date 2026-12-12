@@ -298,6 +298,11 @@ def main():
     check("dry mint: exactly environments read, actions read, secrets read, actions-variables read",
           perms.get("dry") == {"permission-environments": "read", "permission-actions": "read",
                                "permission-secrets": "read", "permission-actions-variables": "read"}, perms)
+    raw = WORKFLOW.read_text()
+    m = re.search(r"^\s+uses: \S+/reusable-workflows/actions/ensure-turnstile@([0-9a-f]{40})(\s+#\s+(v\d+\.\d+\.\d+)\s*)$", raw, re.M)
+    ver = re.search(r"^  WORKFLOW_VERSION: (v\d+\.\d+\.\d+)$", raw, re.M)
+    check("the action ref is `@<40 hex>  # <WORKFLOW_VERSION>` on the raw line (a tag name fails)",
+          bool(m and ver) and m.group(3) == ver.group(1), [l for l in raw.splitlines() if "actions/ensure-turnstile@" in l])
     check("every workflow run: declares shell: bash",
           wf is not None and all(s.get("shell") == "bash" for s in wf["jobs"]["ensure"]["steps"] if "run" in s), "")
     check("no create-environment call in any step body", not re.search(r"-X\s+PUT|--method\s+PUT", allsrc), "")

@@ -146,6 +146,17 @@ def test_version_sweep_expands_expect_in_the_shell_not_in_make():
         "EXPECT is make-expanded into a shell string (injection); use `export EXPECT` and \"$$EXPECT\""
 
 
+def test_version_sweep_job_checks_out_full_history():
+    """R3 compares each pinned SHA with the tag or HEAD: a shallow clone cannot answer (CANNOT-VERIFY)."""
+    with open(CI_YML, encoding="utf-8") as fh:
+        wf = yaml.safe_load(fh)
+    steps = wf["jobs"]["version-sweep"]["steps"]
+    co = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
+    assert len(co) == 1, [s.get("uses") for s in steps]
+    assert str(co[0].get("with", {}).get("fetch-depth")) == "0", \
+        f"version-sweep checkout is shallow: {co[0].get('with')}"
+
+
 def test_pinned_check_fails_on_a_missing_path():
     script = os.path.join(ROOT, "scripts", "check_pinned_actions.py")
     with tempfile.TemporaryDirectory() as d:

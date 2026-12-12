@@ -331,7 +331,695 @@ def test_scan_collects_trees():
     check("scan: the four release-flow workflows carry it", len(report.trees), 4)
 
 
+# --------------------------------------------------------------------------
+# SHA-stamping of this repo's own inner calls and checkouts
+# (plans/2026-12-12-sha-stamp-inner-pins.md, section 6).
+#
+# Every case below builds a throwaway git repo (a copy of the script under test lives in it, so
+# its ROOT is the fixture) and drives the script as a subprocess, the way `make release-stamp`
+# and CI do. Fixture: composite action `a`, `leaf.yml` (calls actions/a, checks this repo out),
+# `top.yml` (calls leaf.yml). Round 1 may only point at code already final; round 2 at round 1.
+
+import os  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+
+TMP_BASE = ROOT / ".scratch" / "stamp-tests"
+SCRIPT_SRC = ROOT / "scripts" / "stamp_version.py"
+VN = "v1.0.0"
+OLD = "v0.9.0"
+ZERO = "0" * 40
+SRC_REF = "${{ env.WORKFLOW_SOURCE_SHA }}"
+TAG_REF = "${{ env.WORKFLOW_VERSION }}"
+CHECKOUT_PIN = "actions/checkout@" + "c" * 40 + "  # v4.0.0"
+OWN = "Just-Git-Dev/reusable-workflows"
+LEAF_PATH = ".github/workflows/leaf.yml"
+TOP_PATH = ".github/workflows/top.yml"
+WRAP_PATH = ".github/workflows/wrap.yml"
+
+
+def leaf_text(ver=OLD, a_ref=OLD, src=ZERO, ckref=SRC_REF, extra=""):
+    def cm(r):  # a stamped ref carries the version comment
+        return f"{r}  # {ver}" if re.fullmatch(r"[0-9a-f]{40}", r) else r
+    return f"""\
+name: Leaf
+on:
+  workflow_call:
+
+env:
+  WORKFLOW_VERSION: {ver}
+  WORKFLOW_SOURCE_SHA: {cm(src)}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: {OWN}/actions/a@{cm(a_ref)}
+      - uses: {CHECKOUT_PIN}
+        with:
+          repository: {OWN}
+          ref: {ckref}
+          path: .src
+{extra}"""
+
+
+def top_text(ver=OLD, ref=OLD, leaf="leaf.yml"):
+    sha = re.fullmatch(r"[0-9a-f]{40}", ref)
+    return f"""\
+name: Top
+on:
+  workflow_call:
+
+env:
+  WORKFLOW_VERSION: {ver}
+
+jobs:
+  call:
+    uses: {OWN}/.github/workflows/{leaf}@{ref}{f"  # {ver}" if sha else ""}
+"""
+
+
+def wrap_text(a_ref, ver=VN):
+    return f"""\
+name: Wrap
+on:
+  workflow_call:
+
+env:
+  WORKFLOW_VERSION: {ver}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: {OWN}/actions/b@{a_ref}  # {ver}
+"""
+
+
+class Repo:
+    """A throwaway git repo that carries its own copy of the script under test."""
+
+    def __init__(self, base: Path):
+        self.dir = Path(tempfile.mkdtemp(dir=base))
+        self.git("init", "-q", "-b", "main")
+
+    def env(self):
+        e = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        e["GIT_CONFIG_GLOBAL"] = os.devnull
+        e["GIT_CONFIG_SYSTEM"] = os.devnull
+        return e
+
+    def git(self, *args, cwd=None):
+        cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+               "-c", "tag.annotate=false", "-c", "commit.gpgsign=false",
+               "-c", "core.hooksPath=" + os.devnull, *args]
+        r = subprocess.run(cmd, cwd=cwd or self.dir, capture_output=True, text=True, env=self.env())
+        if r.returncode != 0:
+            raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()}")
+        return r.stdout.strip()
+
+    def write(self, rel, text):
+        p = self.dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+    def read(self, rel):
+        return (self.dir / rel).read_text()
+
+    def commit(self, msg="c"):
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", msg)
+        return self.head()
+
+    def head(self):
+        return self.git("rev-parse", "HEAD")
+
+    def tag(self, name, rev="HEAD"):
+        self.git("tag", name, rev)
+
+    def at(self, rev, rel):
+        return self.git("show", f"{rev}:{rel}")
+
+    def dirty(self):
+        return self.git("status", "--porcelain")
+
+    def run(self, *args, cwd=None):
+        r = subprocess.run([sys.executable, str(self.dir / "scripts" / "stamp_version.py"), *args],
+                           cwd=cwd or self.dir, capture_output=True, text=True, env=self.env())
+        return r.returncode, r.stdout + r.stderr
+
+
+def pending_of(out):
+    m = re.search(r"pending\D{0,3}(\d+)|(\d+)\s+pending", out, re.I)
+    return int(m.group(1) or m.group(2)) if m else None
+
+
+def new_repo():
+    TMP_BASE.mkdir(parents=True, exist_ok=True)
+    return Repo(TMP_BASE)
+
+
+def base_repo():
+    """C0: nothing stamped yet, everything at the previous version, tag-form refs."""
+    r = new_repo()
+    (r.dir / "scripts").mkdir()
+    shutil.copy(SCRIPT_SRC, r.dir / "scripts" / "stamp_version.py")
+    r.write("scripts/helper.py", "print('runtime helper')\n")
+    r.write("actions/a/action.yml", "name: a\nruns:\n  using: composite\n  steps: []\n")
+    r.write(LEAF_PATH, leaf_text())
+    r.write(TOP_PATH, top_text())
+    r.write("docs/guide.md", f"uses: {OWN}/.github/workflows/leaf.yml@{OLD}\n")
+    r.write("DECISIONS.md", "# decisions\n")
+    r.write("TODO.md", "# todo\n")
+    r.write("plans/p.md", "plan\n")
+    r.write("tests/t.py", "x = 1\n")
+    r.commit("base")
+    return r
+
+
+def stamped_repo(r=None, c0=None, ckref=SRC_REF):
+    """The state the rounds converge to, written by hand so the check cases do not depend on
+    the stamp: leaf names C0 (code unchanged since), top names C1 (leaf final since)."""
+    r = r or base_repo()
+    c0 = c0 or r.head()
+    r.write(LEAF_PATH, leaf_text(VN, c0, c0, ckref=ckref))
+    r.write(TOP_PATH, top_text(VN, VN))
+    r.write("docs/guide.md", f"uses: {OWN}/.github/workflows/leaf.yml@{VN}\n")
+    c1 = r.commit("round 1")
+    r.write(TOP_PATH, top_text(VN, c1))
+    c2 = r.commit("round 2")
+    return r, c0, c1, c2
+
+
+def rounds(r, ver=VN, limit=5):
+    """What `make release-stamp` does: stamp, commit, repeat until nothing changes."""
+    outs = []
+    for _ in range(limit):
+        rc, out = r.run(ver)
+        outs.append((rc, out))
+        if rc != 0 or not r.dirty():
+            break
+        r.commit("stamp round")
+    return outs
+
+
+def cleanup(r):
+    shutil.rmtree(r.dir, ignore_errors=True)
+
+
+def test_inner_ref_parses_both_forms():
+    # red today with AttributeError: stamp_version has no parse_inner_ref (missing function)
+    sha = "a" * 40
+    p = f"{OWN}/actions/check-release-gate"
+    w = f"{OWN}/.github/workflows/env-up.yml"
+    try:
+        parse = S.parse_inner_ref
+    except AttributeError:
+        FAILURES.append("parse_inner_ref: missing function (AttributeError)")
+        print("  FAIL parse_inner_ref: missing function (AttributeError)")
+        return
+    check("inner ref: tag form",
+          parse(f"      - uses: {p}@v7.1.0"),
+          {"target": "actions/check-release-gate", "kind": "tag", "ref": "v7.1.0", "comment": None})
+    check("inner ref: SHA with version comment",
+          parse(f"    uses: {w}@{sha}  # v7.1.0"),
+          {"target": ".github/workflows/env-up.yml", "kind": "sha", "ref": sha, "comment": "v7.1.0"})
+    check("inner ref: SHA without comment",
+          parse(f"    uses: {w}@{sha}"),
+          {"target": ".github/workflows/env-up.yml", "kind": "sha", "ref": sha, "comment": None})
+    check("inner ref: third-party line is None", parse(f"      - uses: actions/checkout@{sha}  # v4.0.0"), None)
+    check("inner ref: commented-out line is None", parse(f"      # uses: {p}@v7.1.0"), None)
+
+
+def test_round1_stamps_action_refs_to_head():
+    r = base_repo()
+    try:
+        c0 = r.head()
+        top_ref_line = [l for l in r.read(TOP_PATH).splitlines() if "uses:" in l][0]
+        rc, out = r.run(VN)
+        leaf = r.read(LEAF_PATH)
+        check("round 1: exits 0", rc, 0)
+        check("round 1: leaf's action call names the starting commit with the version",
+              re.search(rf"actions/a@{c0}\s+# {VN}\b", leaf) is not None, True)
+        check("round 1: top.yml's call is untouched",
+              [l for l in r.read(TOP_PATH).splitlines() if "uses:" in l][0], top_ref_line)
+        check("round 1: reports one pending ref", pending_of(out), 1)
+    finally:
+        cleanup(r)
+
+
+def test_round2_points_workflow_refs_at_round1_commit():
+    r = base_repo()
+    try:
+        rc1, _ = r.run(VN)
+        c1 = r.commit("round 1")
+        leaf_c1 = r.at(c1, LEAF_PATH)
+        rc2, out2 = r.run(VN)
+        check("round 2: both rounds exit 0", (rc1, rc2), (0, 0))
+        check("round 2: top names C1 with the version",
+              re.search(rf"leaf\.yml@{c1}\s+# {VN}\b", r.read(TOP_PATH)) is not None, True)
+        check("round 2: leaf is byte-identical to its C1 content", r.read(LEAF_PATH), leaf_c1)
+        check("round 2: nothing pending", pending_of(out2), 0)
+    finally:
+        cleanup(r)
+
+
+def test_third_run_changes_nothing():
+    r = base_repo()
+    try:
+        rounds(r)
+        head = r.head()
+        rc, out = r.run(VN)
+        check("third run: exits 0", rc, 0)
+        check("third run: working tree untouched", r.dirty(), "")
+        check("third run: no commit needed, head unchanged", r.head(), head)
+        check("third run: nothing pending", pending_of(out), 0)
+        check("third run: the converged repo passes --check", r.run("--check")[0], 0)
+    finally:
+        cleanup(r)
+
+
+def test_check_fails_when_runtime_code_drifted():
+    for rel, label in (("actions/a/action.yml", "action"), ("scripts/helper.py", "script")):
+        r, *_ = stamped_repo()
+        try:
+            check(f"drift ({label}): stamped repo passes before the change", r.run("--check")[0], 0)
+            r.write(rel, r.read(rel) + "# changed after stamping\n")
+            r.commit("drift")
+            rc, out = r.run("--check")
+            check(f"drift ({label}): --check fails", rc != 0, True)
+            check(f"drift ({label}): names the path", rel in out, True)
+        finally:
+            cleanup(r)
+
+
+def test_check_ignores_drift_in_the_non_runtime_list():
+    r, *_ = stamped_repo()
+    try:
+        for rel in ("DECISIONS.md", "TODO.md", "plans/p.md", "tests/t.py"):
+            r.write(rel, r.read(rel) + "more\n")
+        r.commit("non-runtime change")
+        rc, out = r.run("--check")
+        check("non-runtime drift: --check passes", rc, 0)
+    finally:
+        cleanup(r)
+
+
+def test_check_compares_against_the_tag_when_it_exists():
+    r, *_ = stamped_repo()
+    try:
+        r.tag(VN)
+        r.write("actions/a/action.yml", r.read("actions/a/action.yml") + "# after the tag\n")
+        r.commit("after the tag")
+        check("tag: a change after the tag does not fail --check", r.run("--check")[0], 0)
+    finally:
+        cleanup(r)
+    # An S whose content differs from the tagged tree fails, tag or not.
+    r = base_repo()
+    try:
+        c0 = r.head()
+        r.write("actions/a/action.yml", r.read("actions/a/action.yml") + "# newer\n")
+        r.commit("action changed")
+        stamped_repo(r, c0=c0)
+        r.tag(VN)
+        rc, out = r.run("--check")
+        check("tag: an S with other action content fails", rc != 0, True)
+        check("tag: names the path", "actions/a/action.yml" in out, True)
+    finally:
+        cleanup(r)
+
+
+def test_check_fails_when_sha_is_not_an_ancestor():
+    r = base_repo()
+    try:
+        c0 = r.head()
+        # same tree as C0 but not in its history: only the ancestry rule (R2) can reject it
+        side = r.git("commit-tree", f"{c0}^{{tree}}", "-m", "side")
+        stamped_repo(r, c0=side)
+        rc, out = r.run("--check")
+        check("ancestry: --check fails", rc != 0, True)
+        check("ancestry: names the SHA", side in out, True)
+    finally:
+        cleanup(r)
+
+
+def test_check_fails_on_unknown_sha():
+    r = base_repo()
+    try:
+        ghost = "d" * 40
+        stamped_repo(r, c0=ghost)
+        rc, out = r.run("--check")
+        check("unknown sha: --check fails", rc != 0, True)
+        check("unknown sha: names the SHA", ghost in out, True)
+    finally:
+        cleanup(r)
+
+
+def test_shallow_clone_is_cannot_verify():
+    r, *_ = stamped_repo()
+    dst = None
+    try:
+        dst = Path(tempfile.mkdtemp(dir=TMP_BASE)) / "clone"
+        subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{r.dir}", str(dst)],
+                       check=True, capture_output=True, env=r.env())
+        check("shallow: the clone is shallow", (dst / ".git" / "shallow").exists(), True)
+        rc, out = (lambda p: (p.returncode, p.stdout + p.stderr))(subprocess.run(
+            [sys.executable, str(dst / "scripts" / "stamp_version.py"), "--check"],
+            cwd=dst, capture_output=True, text=True, env=r.env()))
+        check("shallow: --check fails, never passes", rc, 1)
+        check("shallow: says how to fix it", "git fetch --unshallow --tags" in out, True)
+    finally:
+        cleanup(r)
+        if dst is not None:
+            shutil.rmtree(dst.parent, ignore_errors=True)
+
+
+def test_expect_fails_on_pending_or_tag_form():
+    r, *_ = stamped_repo()
+    try:
+        check("expect: a fully stamped repo passes", r.run("--check", "--expect", VN)[0], 0)
+    finally:
+        cleanup(r)
+    # a call still in tag form
+    r, c0, c1, c2 = stamped_repo()
+    try:
+        r.write(TOP_PATH, top_text(VN, VN))
+        r.commit("tag form again")
+        rc, out = r.run("--check", "--expect", VN)
+        check("expect: a tag-form own call fails", rc != 0, True)
+        check("expect: names the file", "top.yml" in out, True)
+    finally:
+        cleanup(r)
+    # a SHA-form call whose target changed afterwards: pending
+    r, c0, c1, c2 = stamped_repo()
+    try:
+        r.write(LEAF_PATH, r.read(LEAF_PATH) + "      - run: echo changed\n")
+        r.commit("leaf changed after top named it")
+        rc, out = r.run("--check", "--expect", VN)
+        check("expect: a call whose target changed (pending) fails", rc != 0, True)
+        check("expect: names the file", "top.yml" in out, True)
+    finally:
+        cleanup(r)
+
+
+def test_restamp_of_released_version_uses_the_tag_commit():
+    r = base_repo()
+    try:
+        t = r.head()
+        r.tag(VN)
+        r.write("DECISIONS.md", "# decisions\nlater\n")
+        later = r.commit("later, non-runtime")
+        check("restamp: head moved past the tag", later != t, True)
+        rc, out = r.run(VN)
+        leaf = r.read(LEAF_PATH)
+        check("restamp: exits 0", rc, 0)
+        check("restamp: leaf names the tag's commit",
+              re.search(rf"actions/a@{t}\s+# {VN}\b", leaf) is not None, True)
+        check("restamp: not the later head", later in leaf, False)
+    finally:
+        cleanup(r)
+
+
+def test_cycle_is_an_error():
+    r = base_repo()
+    try:
+        back = f"  back:\n    uses: {OWN}/.github/workflows/top.yml@{OLD}\n"
+        r.write(LEAF_PATH, leaf_text(extra=back))
+        r.commit("leaf calls top, top calls leaf")
+        rc, out = r.run(VN)
+        check("cycle: the stamp fails", rc != 0, True)
+        check("cycle: says so", "cycle" in out.lower(), True)
+    finally:
+        cleanup(r)
+
+
+def _feature_commit(r):
+    """A PR adds action b and a wrapper that calls it, on top of a stamped, untagged repo."""
+    parent = r.head()
+    r.write("actions/b/action.yml", "name: b\nruns:\n  using: composite\n  steps: []\n")
+    r.write(WRAP_PATH, wrap_text(parent))  # it can only name a commit that exists: the parent
+    return parent, r.commit("feature: action b and its wrapper")
+
+
+def test_new_inner_call_is_pinned_to_the_feature_commit():
+    r, *_ = stamped_repo()
+    try:
+        _, feature = _feature_commit(r)
+        outs = rounds(r)
+        check("new call: every round exits 0", [rc for rc, _ in outs], [0] * len(outs))
+        check("new call: the wrapper names the feature commit",
+              re.search(rf"actions/b@{feature}\s+# {VN}\b", r.read(WRAP_PATH)) is not None, True)
+        rc, out = r.run("--check")
+        check("new call: --check passes after the rounds", rc, 0)
+    finally:
+        cleanup(r)
+
+
+def test_new_inner_call_without_a_stamp_fails_with_the_reason():
+    r, *_ = stamped_repo()
+    try:
+        _feature_commit(r)
+        rc, out = r.run("--check")
+        check("unstamped new call: --check fails", rc != 0, True)
+        check("unstamped new call: names make release-stamp", "make release-stamp" in out, True)
+    finally:
+        cleanup(r)
+
+
+def test_window_message_names_the_changed_path():
+    r, *_ = stamped_repo()
+    try:
+        r.write("actions/a/action.yml", r.read("actions/a/action.yml") + "# pr change\n")
+        r.commit("a PR changes released code")
+        rc, out = r.run("--check")
+        check("window: --check fails", rc != 0, True)
+        check("window: says the version is stamped but not tagged", "not tagged" in out, True)
+        check("window: names the changed path", "actions/a/action.yml" in out, True)
+    finally:
+        cleanup(r)
+
+
+def test_source_sha_is_stamped_in_round1():
+    r = base_repo()
+    try:
+        c0 = r.head()
+        r.run(VN)
+        check("source sha: leaf's WORKFLOW_SOURCE_SHA names the starting commit",
+              re.search(rf"WORKFLOW_SOURCE_SHA:\s*{c0}\s+# {VN}\b", r.read(LEAF_PATH)) is not None, True)
+    finally:
+        cleanup(r)
+
+
+def test_tag_checkout_of_own_repo_fails_check():
+    r, *_ = stamped_repo(ckref=TAG_REF)
+    try:
+        rc, out = r.run("--check")
+        check("tag checkout: --check fails", rc != 0, True)
+        check("tag checkout: names the workflow", "leaf.yml" in out, True)
+        check("tag checkout: says WORKFLOW_SOURCE_SHA", "WORKFLOW_SOURCE_SHA" in out, True)
+    finally:
+        cleanup(r)
+
+
+def test_doc_pins_stay_tag_form():
+    r = base_repo()
+    try:
+        rounds(r)
+        doc = r.read("docs/guide.md")
+        check("doc pins: still the tag form at the new version",
+              f"leaf.yml@{VN}\n" in doc, True)
+        check("doc pins: no SHA written into a doc", re.search(r"@[0-9a-f]{40}", doc), None)
+    finally:
+        cleanup(r)
+
+
+def test_repo_check_examines_inner_refs_and_checkouts():
+    # wave 4 (not wave 3): 11 inner refs and 30 checkouts in the real tree
+    p = subprocess.run([sys.executable, str(SCRIPT_SRC), "--check"], cwd=ROOT,
+                       capture_output=True, text=True)
+    out = p.stdout + p.stderr
+    # (the exit code is not asserted here: concurrent test files that carry fixture pins need
+    # COVERAGE_EXEMPT entries, a separate reason for red that wave 4 settles)
+    check("real repo: examined 11 inner refs, 30 checkouts",
+          re.search(r"examined 11 inner refs, 30 checkouts", out) is not None, True)
+
+
+# The files a workflow runs from a checkout of this repo must not read the files the stamp
+# rewrites: the checkout is at S0, which differs from the release only in those files.
+
+# (file, pattern) -> reason. A hit on an entry is allowed; an entry that no longer hits is a failure.
+_CALLER = "names the CALLER's workflow files (read through the API / the caller's checkout), not this repo's"
+_FIXTURE = "test or fake-API fixture text: a string handed to code under test, never opened as a file"
+_RF = "actions/release-flow/releaseflow/"
+CHECKOUT_READ_ALLOWED = {
+    (_RF + "guard.py", ".github/workflows"): _CALLER,
+    (_RF + "ci.py", ".github/workflows"): _CALLER,
+    (_RF + "report.py", "docs/"): "operator-facing message text naming a doc; never opened",
+    (_RF + "fake_github.py", ".github/workflows"): _FIXTURE,
+    (_RF + "fake_github.py", "docs/"): _FIXTURE,
+    (_RF + "test_breaking_cli.py", ".github/workflows"): _FIXTURE,
+    (_RF + "test_ci.py", ".github/workflows"): _FIXTURE,
+    (_RF + "test_ci.py", "README.md"): _FIXTURE,
+    (_RF + "test_ci.py", "docs/"): _FIXTURE,
+    (_RF + "test_ci_verdict.py", "docs/"): _FIXTURE,
+    (_RF + "test_config_options.py", ".github/workflows"): _FIXTURE,
+    (_RF + "test_config_options.py", "docs/"): _FIXTURE,
+    (_RF + "test_flow_commands.py", ".github/workflows"): _FIXTURE,
+    (_RF + "test_guard.py", ".github/workflows"): _FIXTURE,
+    (_RF + "test_manifest.py", ".github/workflows"): _FIXTURE,
+    (_RF + "test_manifest.py", "README.md"): _FIXTURE,
+    (_RF + "test_publish.py", ".github/workflows"): _FIXTURE,
+    (_RF + "test_spec_compat_rules.py", "docs/"): _FIXTURE,
+    ("scripts/repos_sa_plan.py", "docs/"): "operator-facing message text naming a doc; never opened",
+    ("scripts/repos_wif_plan.py", "docs/"): "operator-facing message text naming a doc; never opened",
+}
+
+
+def _rewrite_patterns():
+    names = [str(p.relative_to(ROOT)) for p in S.doc_files(ROOT) + S.reusables()]
+    pats = {".github/workflows", "docs/"}
+    pats |= {Path(n).name for n in names if not n.startswith("docs/")}
+    return sorted(pats)
+
+
+def _checkout_steps(text):
+    """[(line_no, path)] for each checkout of this repo in a workflow text."""
+    lines = text.splitlines()
+    out = []
+    for i, line in enumerate(lines):
+        if f"repository: {OWN}" not in line:
+            continue
+        j = i
+        while j > 0 and not re.match(r"\s*- (name|uses):", lines[j]):
+            j -= 1
+        indent = len(lines[j]) - len(lines[j].lstrip())
+        k = i + 1
+        while k < len(lines) and not (lines[k].strip() and len(lines[k]) - len(lines[k].lstrip()) <= indent):
+            k += 1
+        m = re.search(r"^\s*path:\s*(\S+)", "\n".join(lines[j:k]), re.M)
+        out.append((i + 1, m.group(1) if m else None))
+    return out
+
+
+def _sibling_imports(path, seen):
+    """path plus the same-directory modules it imports, transitively."""
+    if path in seen or not path.is_file():
+        return
+    seen.add(path)
+    if path.suffix == ".py":
+        for m in re.finditer(r"^\s*(?:from|import)\s+([A-Za-z_][\w]*)", path.read_text(errors="replace"), re.M):
+            _sibling_imports(path.parent / f"{m.group(1)}.py", seen)
+
+
+def _files_run_from(workflow_text, co_path, root):
+    """Files under <co_path>/ that the workflow text names, expanded as the runner would use them."""
+    found = set()
+    for m in re.finditer(re.escape(co_path) + r"/([\w./-]*[\w-])", workflow_text):
+        target = root / m.group(1)
+        if target.is_file():
+            _sibling_imports(target, found)
+        elif target.is_dir():
+            flat = not [d for d in target.iterdir() if d.is_dir() and d.name != "__pycache__"]
+            for f in sorted(target.rglob("*")):
+                if not f.is_file() or "__pycache__" in f.parts:
+                    continue
+                # a flat directory on sys.path (scripts/) runs only the modules the step names
+                if flat and not re.search(rf"(?:from|import)\s+[\w, ]*\b{re.escape(f.stem)}\b", workflow_text):
+                    continue
+                _sibling_imports(f, found)
+    return found
+
+
+# RULING (owner's dispatcher, 2026-12-12): "refers to" means a QUOTED path or file name on a
+# non-comment line (the shape of a read: open(), a path join, a glob). Prose mentions in
+# docstrings, comments and messages are not reads and would otherwise give dozens of false hits.
+def guard_problems(files, patterns, root, allowed):
+    """['file: refers to X'] for each collected file naming a stamp-rewritten file or directory."""
+    problems = []
+    hit_allowed = set()
+    for f in sorted(files):
+        rel = str(f.relative_to(root))
+        for line in f.read_text(errors="replace").splitlines():
+            if line.lstrip().startswith(("#", "//")):
+                continue  # a comment that names a doc reads nothing
+            for pat in patterns:
+                # a QUOTED path or file name: the shape of a read (open(), a path join, a glob);
+                # a prose mention in a docstring or message is not one
+                if re.search(r"""["'][^"']*""" + re.escape(pat) + r"""[^"']*["']""", line):
+                    if (rel, pat) in allowed:
+                        hit_allowed.add((rel, pat))
+                    else:
+                        problems.append(f"{rel}: refers to {pat!r}: {line.strip()[:80]}")
+    for key in sorted(set(allowed) - hit_allowed):
+        if (root / key[0]).exists():
+            problems.append(f"{key[0]}: allowlist entry for {key[1]!r} no longer hits; remove it")
+    return problems
+
+
+def test_checkout_scripts_do_not_read_stamped_files():
+    # the guard can fail: a fixture script that reads a rewritten file is caught
+    fx = Path(tempfile.mkdtemp(dir=(TMP_BASE.mkdir(parents=True, exist_ok=True) or TMP_BASE)))
+    try:
+        (fx / "bad.py").write_text("open('README.md').read()\n")
+        found = guard_problems({fx / "bad.py"}, _rewrite_patterns(), fx, {})
+        check("checkout guard: a script reading README.md is caught", len(found), 1)
+        (fx / "ok.py").write_text("print('x')\n")
+        check("checkout guard: a clean script passes",
+              guard_problems({fx / "ok.py"}, _rewrite_patterns(), fx, {}), [])
+    finally:
+        shutil.rmtree(fx, ignore_errors=True)
+    total, files, empty, problems = 0, set(), [], []
+    patterns = _rewrite_patterns()
+    for wf in sorted(WORKFLOWS_DIR.glob("*.yml")):
+        text = wf.read_text()
+        for line_no, path in _checkout_steps(text):
+            total += 1
+            got = _files_run_from(text, path, ROOT) if path else set()
+            if not got:
+                empty.append(f"{wf.name}:{line_no} (path {path})")
+            files |= got
+    problems = guard_problems(files, patterns, ROOT, CHECKOUT_READ_ALLOWED)
+    print(f"  examined {total} checkouts, {len(files)} files")
+    check("checkout guard: examined 30 checkouts", total, 30)
+    check("checkout guard: every checkout resolves to at least one file", empty, [])
+    check("checkout guard: no collected file reads a stamp-rewritten file", problems, [])
+
+
+WORKFLOWS_DIR = ROOT / ".github" / "workflows"
+
+
 def main():
+    for fn in [
+        test_inner_ref_parses_both_forms,
+        test_round1_stamps_action_refs_to_head,
+        test_round2_points_workflow_refs_at_round1_commit,
+        test_third_run_changes_nothing,
+        test_check_fails_when_runtime_code_drifted,
+        test_check_ignores_drift_in_the_non_runtime_list,
+        test_check_compares_against_the_tag_when_it_exists,
+        test_check_fails_when_sha_is_not_an_ancestor,
+        test_check_fails_on_unknown_sha,
+        test_shallow_clone_is_cannot_verify,
+        test_expect_fails_on_pending_or_tag_form,
+        test_restamp_of_released_version_uses_the_tag_commit,
+        test_cycle_is_an_error,
+        test_new_inner_call_is_pinned_to_the_feature_commit,
+        test_new_inner_call_without_a_stamp_fails_with_the_reason,
+        test_window_message_names_the_changed_path,
+        test_source_sha_is_stamped_in_round1,
+        test_tag_checkout_of_own_repo_fails_check,
+        test_doc_pins_stay_tag_form,
+        test_repo_check_examines_inner_refs_and_checkouts,
+        test_checkout_scripts_do_not_read_stamped_files,
+    ]:
+        print(f"{fn.__name__}:")
+        try:
+            fn()
+        except Exception as e:  # a crashing case is a red case, not a dead suite
+            FAILURES.append(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
+            print(f"  FAIL {fn.__name__} crashed: {type(e).__name__}: {e}")
     for fn in [
         test_stamp_inserts_env_block,
         test_stamp_is_idempotent,

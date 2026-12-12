@@ -37,5 +37,40 @@ class PushCredentialTests(unittest.TestCase):
         self.assertGreaterEqual(examined, 1, "no push-after-bare-checkout step examined")
 
 
+class ReleaseWorkflowInputsTests(unittest.TestCase):
+    """release.yml cuts backports (Q7) and takes both inputs through `env`, never into a script."""
+
+    def setUp(self):
+        self.doc = wf.load("release.yml")
+        self.steps = self.doc["jobs"]["release"]["steps"]
+
+    def test_branch_input_defaults_to_main_and_is_validated(self):
+        inputs = wf.on_block(self.doc)["workflow_dispatch"]["inputs"]
+        self.assertIn("branch", inputs, "release.yml has no `branch` input")
+        self.assertEqual(inputs["branch"].get("default"), "main")
+        self.assertIsNot(inputs["branch"].get("required"), True)
+        runs = "\n".join(s.get("run", "") for s in self.steps)
+        # the accepted shapes are `main` and `release/v<N>`, and nothing else
+        self.assertRegex(runs, r"main\|release/v", "no check that branch is main or release/v<N>")
+
+    def test_version_and_branch_reach_run_bodies_only_through_env(self):
+        examined = 0
+        for s in self.steps:
+            if "run" not in s:
+                continue
+            examined += 1
+            self.assertNotIn("inputs.version", s["run"], f"{s.get('name')}: version spliced into run:")
+            self.assertNotIn("inputs.branch", s["run"], f"{s.get('name')}: branch spliced into run:")
+            self.assertNotIn("${{", s["run"], f"{s.get('name')}: expression inside run:")
+        self.assertGreaterEqual(examined, 4, "examined suspiciously few run steps")
+        env_values = {str(v) for s in self.steps for v in (s.get("env") or {}).values()}
+        self.assertIn("${{ inputs.version }}", env_values)
+        self.assertIn("${{ inputs.branch }}", env_values)
+
+    def test_checkout_uses_the_branch_input(self):
+        co = [s for s in self.steps if "actions/checkout@" in s.get("uses", "")][0]
+        self.assertEqual(co["with"]["ref"], "${{ inputs.branch }}")
+
+
 if __name__ == "__main__":
     unittest.main()
