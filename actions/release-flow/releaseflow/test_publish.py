@@ -148,8 +148,28 @@ class PublishRepoTests(unittest.TestCase):
         res, clock = run(f, e["core"])
         self.assertEqual(res.status, publish.DEPLOY_FAILED)
         self.assertIn("timed out", res.detail)
-        self.assertGreaterEqual(clock.now, 15 * 60)
-        self.assertLess(clock.now, 16 * 60 + 60)
+        self.assertGreaterEqual(clock.now, publish.DEPLOY_TIMEOUT_S)
+        self.assertLess(clock.now, publish.DEPLOY_TIMEOUT_S + publish.POLL_S + 60)
+        # the deadline leaves room for the proof and a safety margin inside the 55 min job
+        self.assertLess(clock.now, 55 * 60 - publish.SAFETY_MARGIN_S)
+
+    def test_slow_deploy_past_15_minutes_is_success(self):
+        # F-058: a Deploy that runs its own Tests job first takes > 15 min and still succeeds
+        f, e = world(deploys=[("in_progress", None)] * 90 + [("completed", "success")])
+        res, clock = run(f, e["core"])
+        self.assertEqual(res.status, publish.LIVE, res.detail)
+        self.assertGreater(clock.now, 20 * 60)
+
+    def test_deadline_is_shared_across_rerun_attempts(self):
+        # a failure after a long wait, then a hanging rerun: the rerun gets only the time left
+        f, e = world()
+        f.repo("core").deploy_script = (
+            [("in_progress", None)] * 100 + [("completed", "failure")]
+            + [("in_progress", None)] * 10**4)
+        res, clock = run(f, e["core"])
+        self.assertEqual(res.status, publish.DEPLOY_FAILED)
+        self.assertIn("timed out", res.detail)
+        self.assertLess(clock.now, publish.DEPLOY_TIMEOUT_S + publish.POLL_S + 60)
 
     def test_deploy_run_never_appears_times_out(self):
         f, e = world(deploys=None)

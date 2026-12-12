@@ -2,8 +2,9 @@
 
 ## Index
 
-184 entries total — 50 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+185 entries total — 51 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-12` — [release-publish: Deploy wait is one shared deadline bounded by the job timeout (F-058)](#2026-12-12--release-publish-deploy-wait-is-one-shared-deadline-bounded-by-the-job-timeout-f-058)
 - `2026-12-12` — [Contract-block parser, contracts.json and catalog keys land with no adopter (I1b, PR-4)](#2026-12-12--contract-block-parser-contractsjson-and-catalog-keys-land-with-no-adopter-i1b-pr-4)
 - `2026-12-11` — [GAR permission probe: only a 200 whose JSON lists the permission is a grant (RCA, I0)](#2026-12-11--gar-permission-probe-only-a-200-whose-json-lists-the-permission-is-a-grant-rca-i0)
 - `2026-12-11` — [Workflow contract: documentation page and status table (docs only, nothing released)](#2026-12-11--workflow-contract-documentation-page-and-status-table-docs-only-nothing-released)
@@ -188,6 +189,18 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-12 — release-publish: Deploy wait is one shared deadline bounded by the job timeout (F-058)
+
+**Symptom.** release-publish reported `published-deploy-failed` ("timed out after 15 min") for a service whose Deploy run later succeeded (fleet finding F-058). The Deploy had to run its own Tests job first and took longer than 15 min.
+
+**Root cause.** `publish.py` gave each Deploy wait a fixed `DEPLOY_TIMEOUT_S = 15 * 60`, sized from the 10 min measured for a Deploy that does not run Tests (n=59). Each rerun got a fresh 15 min, so the worst case was retries x wait.
+
+**Why it wasn't caught.** The tests pinned the 15 min figure itself (`test_deploy_timeout` asserted 15-16 min) and only a never-completing run, never a slow run that does complete. The measurement predated Deploys that run Tests.
+
+**Fix.** The wait is one SHARED deadline across the first wait and every rerun: `DEPLOY_TIMEOUT_S = JOB_TIMEOUT_S (55 min) - SAFETY_MARGIN_S (5 min) - proof worst case (health/assets, ~3.8 min) - one poll overshoot`, about 45 min. A shared deadline (not per attempt) because three per-attempt waits at that size would outlive the job and the 60 min App token. `WORST_CASE_S` is now ~50 min (< 55, still test-pinned). On expiry the status is `published-deploy-failed` with "timed out ... all attempts together". Tests added: a Deploy completing after 22+ min is LIVE; a rerun after a long wait gets only the remaining time.
+
+**Prevention.** Tests now cover a slow-but-successful Deploy and the shared deadline; `JOB_TIMEOUT_S` is documented as equal to the workflow's `timeout-minutes`, and `WORST_CASE_S < 55 min` is asserted in two test files.
 
 ## 2026-12-12 — Contract-block parser, contracts.json and catalog keys land with no adopter (I1b, PR-4)
 

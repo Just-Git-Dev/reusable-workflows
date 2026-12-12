@@ -225,8 +225,8 @@ class DownloadTests(unittest.TestCase):
         self.assertNotIn("Setup.msi", res.detail)
 
     def test_worst_case_covers_the_asset_wait_and_stays_under_the_token_lifetime(self):
-        deploy = (publish.MAX_DEPLOY_RETRIES + 1) * (publish.DEPLOY_TIMEOUT_S + publish.POLL_S
-                                                     + publish.API_TIMEOUT_S)
+        # one deadline shared by every attempt, not one per attempt
+        deploy = publish.DEPLOY_TIMEOUT_S + publish.POLL_S + publish.API_TIMEOUT_S
         assets_wait = (publish.HEALTH_TRIES * publish.API_TIMEOUT_S
                        + (publish.HEALTH_TRIES - 1) * publish.HEALTH_WAIT_S)
         health_wait = (publish.HEALTH_TRIES * publish.HEALTH_TIMEOUT_S
