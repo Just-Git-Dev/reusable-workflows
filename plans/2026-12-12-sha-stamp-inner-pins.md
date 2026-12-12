@@ -1,13 +1,18 @@
 # SHA-stamp this repo's own inner calls and checkouts at release
 
-Date: 2026-12-12. Rev 8 (rev 4 after critic reviews R1 to R3; rev 5 added the section 0 amendment;
+Date: 2026-12-12. Rev 9 (rev 4 after critic reviews R1 to R3; rev 5 added the section 0 amendment;
 rev 6 applied the five text findings of the critic's review of rev 5: Q9's traced fact, rule 4a's
 abort before any write, the invariant that makes 4a safe and its guard case 24, update-by-merge
 only, and PR #242; rev 7 applied the six text findings of its review of rev 6: the release note
 states both GAR cases, package retirement is traced, the count of own refs, stale Q9 wording, and
 cases 22 and 24 made concrete; rev 8 applies its review of rev 7: **one design addition**, R3(a)
 gains "the target exists at S" (1.1, 5.1a, case 25, unit B1b), and two text fixes, the GAR
-locked-repo case stays red with default inputs and rule 4a also holds back the `source` line).
+locked-repo case stays red with default inputs and rule 4a also holds back the `source` line;
+rev 9 applies the six text findings of its review of rev 8, no design round: unit B1b gets its
+doc step (README "What the gate checks", section 4 item 9) and names its dependence on B1, the
+clause sits after the R2 checks (case 25(iii)), its tag-anchor message names the next release
+(5.1a, cases 25(i) and 25(iv)), the GAR `:latest` step fails on the degraded run itself, and
+5.1a's `--check` result is measured).
 Branch: `plan/sha-stamp-inner-pins` (from
 `origin/main` `ead5b64`, merged up to `7d522cc`; never pushed, VERIFIED by `git ls-remote`). Status:
 Q1 to Q8 answered 2026-12-12 (Q1-A, Q2 yes, Q3-X, Q4 include, Q5 applied, Q6 yes, Q7 yes, Q8 yes);
@@ -205,7 +210,9 @@ A shallow clone fails as CANNOT-VERIFY, never passes.
 
 - Docs keep the tag form `@vX.Y.Z` (80 pins in 39 files, VERIFIED): a doc cannot know the SHA of
   the release it is part of. One README paragraph shows a caller how to SHA-pin.
-- The comment means "byte-identical to vN", not "this SHA is tag vN".
+- The comment means "byte-identical to vN", not "this SHA is tag vN". Refined by R3(a)'s
+  existence clause: byte-identical **and present** at that SHA (rev 9; unit B1b's entry says
+  so against `DECISIONS.md:206`).
 - Migration needs no release: for a version whose tag exists, S = the tag's commit
   (`v7.1.0` = `ec8b54f745389d65bcd412a1269232f197c2a7a3`, VERIFIED), same code as today.
 - Dependabot ignores own refs (`dependency-name: "Just-Git-Dev/reusable-workflows/*"`; it names
@@ -493,8 +500,11 @@ without the `:latest` cleanup or under policy `unlock`.*
   warnings otherwise.** The run takes the degraded branch (`:817-827` at HEAD): it deletes
   UNTAGGED manifests and skips every tagged image. Then "Clean up stranded :latest tag" runs
   (`:988-990` at HEAD; its input `cleanup_latest_tag` defaults to true, `:121-141`). Under policy
-  `enforce` (the default, `:147-158`), or `preserve` on a locked repo (`:1004`), a degraded run
-  exits 1 there, because a locked `:latest` cannot be removed (`:1016-1025`). The run passes
+  `enforce` (the default, `:147-158`), or `preserve` on a locked repo (`:1004`), the step
+  refuses to run in degraded mode: it exits 1 at `:1016-1025` at HEAD, before it lists any
+  package (`:1030`), so the run is red whether or not a `:latest` exists (rev 9, critic-rev8
+  F5; "`:latest` cannot be removed" is the step's own error text, `:1018-1022`, not a test it
+  makes). The run passes
   with warnings only when `cleanup_latest_tag` is false or `immutable_tags_policy` is `unlock`.
   At v7.1.0 the same step (`:979-981` at v7.1.0) was skipped by its bare `if:` after the failed
   unlock (critic-rev7 F2, re-read for rev 8).
@@ -578,7 +588,14 @@ Limits, stated plainly:
 8. `DECISIONS.md` via `decisions add`: one entry naming what is superseded (1.7), the answers to
    Q1 to Q8 as full sentences, the rejected alternatives (5.8). The 2026-12-12 ruling entry is on
    `todo/release-wait`: merge that first or cite it by title. `TODO.md`: Q7 default; Unit B if deferred.
-9. A fresh agent reviews the docs against the sources (`doc-review`) before the owner sees them.
+9. (rev 9, critic-rev8 F1; done by unit B1b, ahead of case 25.) `README.md` "What the gate
+   checks" (`:268-272`), item (3) (`:270-272`): beside "the tree at the SHA is the release's
+   tree", add "and the called workflow or action exists at that SHA". As it stands the
+   sentence is satisfied by a target that is absent at both ends. The same refinement goes
+   into the decision log: B1b's entry names the sentence at `DECISIONS.md:206` ("the comment
+   now means byte-identical to vN") and says what it adds, byte-identical and present.
+10. A fresh agent reviews the docs against the sources (`doc-review`) before the owner sees
+    them.
 
 ---
 
@@ -603,8 +620,12 @@ Limits, stated plainly:
      pin, not even the refs it could have written) and before printing any per-item line
      that reports a change (today's `source`, `pinned`, `wrote` and `bumped` lines,
      `stamp_version.py:558,584,590,600`; step 2 prints its `source` line ahead of step 3 today,
-     so the refusal check has to come before that too), and exits 1. The message names **every** new target, not only the first, and names Q3-X: "new since
-     vN; it ships with the next release: `make release-stamp VERSION=<next>`". This is the cycle check's pattern
+     so the refusal check has to come before that too), and exits 1. The message names
+     **every** new target, not only the first, and names Q3-X: "new since vN; it ships with
+     the next release: `make release-stamp VERSION=<next>`". That sentence comes from one
+     module-level helper, so that 5.1a's `--check` message reuses the same words (rev 9);
+     `<next>` is printed as written, like `<vN>` in the report's header line (`:673`), because
+     the script cannot know the next release's number. This is the cycle check's pattern
      (`stamp_version.py:527`, which stops the run ahead of the first write at `:589`), and it is
      what keeps `make release-stamp` clean: the target leaves on a non-zero exit before its
      `git add -A` (`Makefile:147-148`), so a partial write would stay behind as a dirty tree for
@@ -624,21 +645,57 @@ Limits, stated plainly:
 `make release-stamp VERSION=vN` runs rounds with a commit between (`release: stamp vN (round k)`),
 stops at zero pending, gives up after 5, then runs `--check --expect vN`.
 
-**5.1a The existence clause of R3(a) (rev 8).** It lives in `Gate._problem`
-(`stamp_version.py:469-491`), ahead of the diff: when `target` is set and
-`exists_at(root, sha, target)` (`:409-410`) is false, it returns "`<target>` does not exist at
-`<sha>` (R3a)" followed by the same `hint()` the other R3 messages carry. `check()` and the
-sweep's keep test both go through `Gate.problem`, so `--check`, `--check --expect` and the stamp
-enforce it together; until now only the writer asked (`:575`), and only before writing. A
-path-less pin (`WORKFLOW_SOURCE_SHA`, `target` is None) is not affected. The hint matters: the
-existing case at `tests/run_stamp_tests.py:781-789` asserts `make release-stamp` in that output
-and must stay green. Two things this does **not** change:
+**5.1a The existence clause of R3(a) (rev 8; placement and message made exact in rev 9).** It
+lives in `Gate._problem` (`stamp_version.py:469-491`), **after the R2 checks and before the
+diff**: after the anchor resolves (`:470-471`), the SHA is a commit (`:472-473`) and the
+ancestry test (`:474-478`), and ahead of the `git diff` at `:479`. When `target` is set and
+`exists_at(root, sha, target)` (`:409-410`) is false, it returns one of two messages, chosen
+by whether the target exists at the anchor:
+
+- *`HEAD` anchor, or a tag anchor whose commit T has the target* (S is older than the commit
+  that added it): `<target> does not exist at <sha> (R3a)` followed by `hint()` (`:456-460`),
+  as the other R3 messages are. Under a tag that hint is the remedy: a re-stamp of vN writes
+  `@<T>  # vN` (rule 4a).
+- *Tag anchor, and the target is absent at T too* (the line of Q3's premise note, a call to
+  something added after the tag): exactly
+  ``<target> does not exist at <sha> (R3a); new since <vN>; it ships with the next release: `make release-stamp VERSION=<next>` ``
+  with `<vN>` the version and `<next>` printed as written. The part after "(R3a); " is rule
+  4a's sentence, from the helper unit B1 adds (5.1, 4a), and `hint()` is not appended. Under a
+  tag `hint()` says "the pin must match that tree" (`:458`), which is no remedy here: no pin
+  at T can name a target added after T, and the contributor would reach the next-release
+  advice only by running the stamp into 4a's refusal (critic-rev8 F4; the wording before this
+  change is measured in `.scratch/sha-stamp/r8probe/runs/probe-patched.out`, run A1).
+
+The split on "exists at T" is rev 9's own; the critic's F4 said "under a tag anchor". A target
+that is in vN but missing at an older S is not new since vN, so 4a's sentence would be false
+for it (case 25(iv) holds this half, 25(i) the other).
+
+*Why the order is stated.* With the clause ahead of the R2 checks every existing test still
+passes (critic, `r8probe` variant `early`), but an unknown SHA on a ref with a target is then
+reported as "does not exist at `<sha>` (R3a)" instead of "not a commit in this repository's
+history (R2)". Case 25(iii) holds the order for the "is a commit" check.
+
+`check()` and the sweep's keep test both go through `Gate.problem`, so `--check`,
+`--check --expect` and the stamp enforce the clause together; until now only the writer asked
+(`:575`), and only before writing. A path-less pin (`WORKFLOW_SOURCE_SHA`, `target` is None) is
+not affected. The existing case at `tests/run_stamp_tests.py:781-789` asserts
+`make release-stamp` in the `--check` output (`:787`) and must stay green. Its fixture is
+untagged (`:759-764`, `:503-514`), so it reaches the unchanged `HEAD`-anchor `hint()`
+(`stamp_version.py:459-460`), which names the command; so do the report's header line
+(`:673`) and the tag-anchor sentence above. Two things this does **not** change:
 
 - *The 4a invariant.* A ref it now refuses carried `# vN` in any case, and the vN+1 sweep,
   anchored on `HEAD` where the target exists, rewrites it.
 - *v7.2.0 and the migration.* All 11 live targets exist at v7.1.0 (11 of 11 by
   `git cat-file -e v7.1.0:<target>`, rev 8), so unit B2's expected report and the release rounds
-  are as measured in section 0.4 (INFERRED from that count; not re-run with the clause).
+  are as measured in section 0.4. For `--check` this is now **measured** (rev 9; the critic's
+  run in a clone of this branch at `bfd21a6` with the clause after the R2 checks,
+  `.scratch/sha-stamp/r8probe/runs/clone-check-patched.out`): exit 0, "examined 11 inner refs,
+  30 checkouts"; and `--check --expect v7.1.0` is byte-identical to the unpatched run (`cmp`
+  of `clone-checkexp-*.out`, repeated for rev 9), the 7 tag-form `env-up.yml` refs that B2
+  writes. The exit code is the critic's report; the saved output, read for rev 9, ends on the
+  success line. The stamp rounds stay INFERRED from the count of 11: not re-run with the
+  clause.
 
 **5.2 Check.** `--check`: R1; S resolves; R2; R3 against tag `vN` if present, else `HEAD`,
 including that P exists at S; every
@@ -790,23 +847,55 @@ later commit, which is the state the build hit):
     stamp in the clone (section 0.4: "stamped 22, kept 0" in round 1) but held by no test until
     now.
 25. `test_sha_ref_to_a_target_absent_at_its_sha_is_not_a_pin` (rev 8, unit B1b; R3(a)'s
-    existence clause, 5.1a). Two fixtures.
+    existence clause, 5.1a). Four fixtures: (i) and (ii) from rev 8, (iii) and (iv) added in
+    rev 9.
     - (i) Tag anchor. `r, c0, c1, c2 = stamped_repo()` (`tests/run_stamp_tests.py:503-514`), tag
       `VN` at c2 = T. One commit adds `actions/b/action.yml` and `WRAP_PATH` = `wrap_text(T)`,
       that is `actions/b@<T>  # vN`, a target absent at T. Asserted: `--check` exits 1 and its
-      output names `actions/b` and "does not exist"; `--check --expect VN` exits 1; the stamp
+      output names `actions/b` and "does not exist"; that output also contains "ships with the
+      next release" and `make release-stamp VERSION=`, and does not contain "must match that
+      tree" (rev 9, 5.1a's tag-anchor message); `--check --expect VN` exits 1; the stamp
       for `VN` exits 1 with case 22's refusal (it names `actions/b` and
       `make release-stamp VERSION=`, and prints no `pinned` or `wrote` line); afterwards
-      `r.dirty()` is empty and `r.read(WRAP_PATH)` still equals `wrap_text(T)`.
+      `r.dirty()` is empty and `r.read(WRAP_PATH)` still equals `wrap_text(T)`. The stamp
+      assertion needs units B1 **and** B1b: with the clause alone the stamp exits 0 with
+      "stamped 0, kept 3, pending 1" (rev 9, measured by the critic,
+      `.scratch/sha-stamp/r8probe/runs/probe-patched.out`, run A3).
     - (ii) `HEAD` anchor, no tag. `stamped_repo()`, then one commit writes `WRAP_PATH` =
       `wrap_text(c1).replace("actions/b@", "actions/zz@")`; `zz` exists in no commit. Asserted:
       `--check` exits 1 and its output names `actions/zz` and "does not exist". The stamp is not
       asserted here: under a `HEAD` anchor such a ref is reported pending and
       `make release-stamp` gives up after 5 rounds, which this plan leaves as it is.
     - Red today, measured (workspace scratch, `.scratch/sha-stamp/r7probe/runs/probe.out`): in
-      both fixtures `--check` exits 0, the stamp exits 0 with "stamped 0, kept 4, pending 0",
+      fixtures (i) and (ii) `--check` exits 0, the stamp exits 0 with "stamped 0, kept 4, pending 0",
       and the tree stays clean. It stays red after unit B1 alone (INFERRED: 4a's "valid" still
       goes through the unchanged `Gate.problem`).
+    - (iii) Placement guard (rev 9, critic-rev8 F2): an unknown SHA keeps its R2 label. The
+      fixture of `test_check_fails_on_unknown_sha` (`tests/run_stamp_tests.py:669-678`):
+      `stamped_repo(base_repo(), c0="d" * 40)`, so `leaf.yml` carries
+      `actions/a@ddd…  # vN`, a ref **with** a target (`:379`), and a path-less
+      `WORKFLOW_SOURCE_SHA` (`:373`). Asserted: `--check` exits non-zero; the output contains
+      "not a commit in this repository's history (R2)"; and it does **not** contain "does not
+      exist". The negative is the assertion that pins the order: the path-less line reports R2
+      wherever the clause sits, so the positive alone also passes with the clause ahead of the
+      R2 checks. A guard, not a red case: green today and green with the clause after the R2
+      checks, red only with it ahead of them. Measured for rev 9 on the critic's three copies
+      of the script (`.scratch/sha-stamp/r9probe/probe.out`): unpatched and after-R2 print two
+      R2 lines and no "does not exist"; before-R2 prints "actions/a does not exist at ddd…
+      (R3a)" for the `uses:` line. It holds the "is a commit" check only; that the clause also
+      follows the ancestry test (`stamp_version.py:474-478`) is specified in 5.1a and held by
+      no test.
+    - (iv) Tag anchor, target present at T but absent at the pinned S (rev 9; the other half
+      of 5.1a's message rule). `stamped_repo()`, then one commit adds `actions/b/action.yml`
+      and `WRAP_PATH` = `wrap_text(c2)`, and `VN` is tagged on that commit, T. Asserted:
+      `--check` exits 1; its output contains "actions/b does not exist"; and it does **not**
+      contain "ships with the next release" (the target is in vN, so the remedy is a re-stamp
+      of vN, which `hint()` and the report's header line name). Red today on the second
+      assertion only: the diff already fails this ref, with "actions/b at <c2> differs from
+      tag vN" (measured for rev 9, `.scratch/sha-stamp/r9probe/probe4.out`; the same run with
+      the critic's clause prints "actions/b does not exist at <c2> (R3a); tag vN is at <T> and
+      the pin must match that tree", and today's stamp for vN writes `actions/b@<T>`). The
+      stamp is not asserted here.
 
 `tests/run_pinned_actions_tests.py` (fixture gains a `WORKFLOW_VERSION` line). Red: own SHA with
 matching comment passes; own exact tag fails; own ref in a file with no stamp fails; a comment
@@ -901,14 +990,14 @@ Then one agent runs `python3 scripts/stamp_version.py v7.1.0` (it writes the 11 
 *State, rev 5:* done as `3ca5f58` and `e06c6ee`, except that the stamp wrote 22 of the 29 values
 and left 7 pending (section 0). Wave 4b finishes it.
 
-**Wave 4b (rev 5; B1b added in rev 8), close the gap. Five units in order, one agent each, a
-commit after each.**
+**Wave 4b (rev 5; B1b added in rev 8, its doc step and its dependence on B1 stated in rev 9),
+close the gap. Five units in order, one agent each, a commit after each.**
 
 | Unit | Type | Owns | Does |
 |---|---|---|---|
 | B0 | builder (docs) | `DECISIONS.md` (via `decisions add`), and any doc line that states the pending rule | Before the tests: the RCA entry for section 0.2 (symptom, root cause, why not caught: no fixture edited a callee after the tag, and section 6 never ran the stamp on the real tree before wave 4; fix; prevention: cases 20 to 22 and 24). Whether `docs/` or `AGENTS.md` restate step 4 is [unverified]: grep first, change only a line that is now wrong. |
-| B1 | builder | `tests/run_stamp_tests.py` (cases 20 to 22 and 24), then `scripts/stamp_version.py` (`sweep` only, the two conditions at `:571-576`) | Red first: the four cases fail for the stated reason (case 24 on its first half), output kept in scratch. Then rule 4a of 5.1, the abort before any write included. `check()` and `Gate` are not touched by this unit. |
-| B1b | builder | `tests/run_stamp_tests.py` (case 25), then `scripts/stamp_version.py` (`Gate._problem` only, `:469-491`); one `DECISIONS.md` entry via `decisions add` | Red first: both fixtures of case 25 pass every gate (the probe's numbers), output kept in scratch. Then the existence clause of 5.1a: one early return ahead of the diff, with `hint()`. `check()` and `sweep` are not edited, both already call `Gate.problem`. The existing new-call case (`:781-789`) stays green. The entry carries the RCA: symptom, a ref to a target missing at its SHA passes `--check`, `--expect` and the stamp; root cause, R3(a) was specified and built as a diff, and absent equals absent; why not caught, no fixture pinned a target at a commit where it is absent while the diff was empty; fix; prevention, case 25. Before B2, so the migration stamp runs on the final checker. |
+| B1 | builder | `tests/run_stamp_tests.py` (cases 20 to 22 and 24), then `scripts/stamp_version.py` (`sweep` only, the two conditions at `:571-576`, plus one module-level helper that returns the refusal's "new since vN; it ships with the next release" sentence, rev 9) | Red first: the four cases fail for the stated reason (case 24 on its first half), output kept in scratch. Then rule 4a of 5.1, the abort before any write included. `check()` and `Gate` are not touched by this unit. |
+| B1b | builder | In this order: `README.md` "What the gate checks" (`:268-272`, item (3) at `:270-272`); `tests/run_stamp_tests.py` (case 25); `scripts/stamp_version.py` (`Gate._problem` only, `:469-491`); one `DECISIONS.md` entry via `decisions add` | **Runs after B1 and depends on it (rev 9).** Case 25(i)'s stamp assertion is rule 4a's refusal, which is B1's: with the clause alone that stamp exits 0 with "pending 1" (measured, `.scratch/sha-stamp/r8probe/runs/probe-patched.out`, run A3), so if that one assertion is still red after the clause, the missing piece is B1, not this unit. **Doc first (rev 9, section 4 item 9):** README item (3) gains "the called workflow or action exists at that SHA". **Red next:** fixtures (i), (ii) and (iv) of case 25 fail for the stated reasons, output kept in scratch; (iii) is a guard and is green before and after. **Then the clause of 5.1a:** one early return after the R2 checks (`:470-478`) and before the diff (`:479`), with 5.1a's two messages (B1's helper for the tag-anchor sentence, `hint()` otherwise). `check()` and `sweep` are not edited, both already call `Gate.problem`. The existing new-call case (`:781-789`) stays green. The entry carries the RCA: symptom, a ref to a target missing at its SHA passes `--check`, `--expect` and the stamp; root cause, R3(a) was specified and built as a diff, and absent equals absent; why not caught, no fixture pinned a target at a commit where it is absent while the diff was empty; fix; prevention, case 25. The entry also says that it **refines** the sentence at `DECISIONS.md:206` (entry of 2026-12-12, "Own inner calls and checkouts are SHA-stamped at release"), "the comment now means byte-identical to vN": byte-identical and present at that SHA. Before B2, so the migration stamp runs on the final checker. |
 | B2 | builder (no hand edit) | `.github/workflows/env-up.yml`, through the stamp only | `python3 scripts/stamp_version.py v7.1.0`. Expected report: "stamped 7, kept 22, pending 0"; the diff is 7 lines in one file. Any other number is a stop, not a retry. |
 | B3 | builder (tests) | `tests/run_stamp_tests.py` (case 23) | Rewrites the stale guard (section 0.5). |
 
@@ -917,9 +1006,12 @@ code. B1, B1b and B3 share the test file, and B1 and B1b the script, so no two o
 the same time. The squash makes the order of
 these commits irrelevant to `main`; CI sees only the PR head.
 
-**Wave 5.** One read-only `critic` on this plan (rev 8) and the result: R1 to R3 for all 11 lines and 30
+**Wave 5.** One read-only `critic` on this plan (rev 9) and the result: R1 to R3 for all 11
+lines and 30
 checkouts by its own `git rev-parse` (every S must be `ec8b54f745389d65bcd412a1269232f197c2a7a3`);
-rule 4a against cases 20 to 22 and 24; R3(a)'s existence clause against case 25; red evidence
+rule 4a against cases 20 to 22 and 24; R3(a)'s existence clause against case 25, its placement
+against 25(iii) and its two messages against 25(i) and 25(iv); `README.md` "What the gate
+checks" states the clause; red evidence
 exists; no caller name in the diff or PR text. Then
 a normal squash PR: this change is not a release. The owner pre-approved the squash on critic SHIP
 and all checks green (Q6 answer).
@@ -1011,7 +1103,8 @@ and all checks green (Q6 answer).
      - *Locked repo (immutable tags on).* v7.1.0 failed at "Unlock immutable tags" and deleted
        nothing. v7.2.0 deletes **untagged manifests** in the documented degraded mode and keeps
        every tagged image. With the default `cleanup_latest_tag: true` the run then still
-       fails, at "Clean up stranded :latest tag", because a locked `:latest` cannot be removed.
+       fails, at "Clean up stranded :latest tag", which refuses to run in degraded mode,
+       whether or not a `:latest` exists.
        It passes with warnings only when `cleanup_latest_tag` is false or
        `immutable_tags_policy` is `unlock`. Either way this is the one case where more is
        deleted than before.
@@ -1063,5 +1156,5 @@ and all checks green (Q6 answer).
     step fails, no tag exists and the fix is a PR; if a later step fails, the tag exists and is
     immutable, so the repair is a new patch release, never a moved tag.
 12. **A writer rule nobody exercises between releases (rev 5).** Rule 4a only runs when someone
-    re-stamps a released version. Cases 20 to 22 and 24 hold it; the migration (unit B2) is its one live
-    use so far.
+    re-stamps a released version. Cases 20 to 22 and 24 hold it, and case 25(i) holds its
+    refusal for a ref in SHA form (rev 9); the migration (unit B2) is its one live use so far.
