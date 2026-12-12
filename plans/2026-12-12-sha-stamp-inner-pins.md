@@ -217,6 +217,10 @@ but not the scripts that YAML runs.
   (VERIFIED by grep), so every caller of those would have to grant a new permission, and a new
   permission is a major release by this repo's own rule (`README.md:200-201`).
 
+**Answer (owner, 2026-12-12): include.** Unit B ships in the first stamped release: the same stamp
+and round write `WORKFLOW_SOURCE_SHA` for all 30 own checkouts, so a caller's SHA pin fixes both
+the YAML and the scripts it checks out.
+
 **Q5. Add a branch ruleset that blocks creating branches named like a release tag. Recommended
 now, before anything else in this plan.** **Answer (owner, 2026-12-12): yes. The ruleset is applied
 as id 29360578 and proven by a refused probe push.** Example: someone with write access pushes a branch called
