@@ -199,7 +199,8 @@ process_entry() { # process_entry <entry json>
   [ -n "$ptype" ] && [ -n "$purl" ] || die "entry '$id' of '$PC_WORKFLOW' has no type listed in probe_types"
   local pstatus
   pstatus="$(jq -r --arg t "$ptype" '.probe_types[$t].status' "$CONTRACTS")"
-  URL="${purl//\{resource\}/$res}"
+  # a literal split-and-join: neither bash's `&` replacement rule (5.2) nor quote handling (3.2) applies
+  URL="$(jq -nr --arg u "$purl" --arg r "$res" '$u | split("{resource}") | join($r)')"
   PERM="$perm"
   get_token
   probe_one
@@ -214,11 +215,14 @@ process_entry() { # process_entry <entry json>
   fi
   C=$((C + 1))
   if [ "$onmiss" != report ] && [ "$EFF" = strict ] && [ "$RECOVERY" != true ] && [ "$ANS" = missing ]; then
-    local i
+    local i missing_http="$HTTP"
     for ((i = 0; i < RETRIES; i++)); do
-      [ "$ANS" = missing ] || break
       sleep "$RETRY_WAIT"
       probe_one
+      # only a granted answer replaces the proven missing; a flake on a re-ask never does
+      [ "$ANS" != granted ] || break
+      ANS=missing
+      HTTP="$missing_http"
     done
   fi
   record "$id" "$ANS" "$HTTP" checked

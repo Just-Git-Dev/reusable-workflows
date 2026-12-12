@@ -15,7 +15,7 @@ probe_permissions() {
   TP_HTTP=""
   TP_ERR=""
   body="$(printf '%s\n' "$@" | jq -R . | jq -sc '{permissions: .}')"
-  resp="$(curl -sS -w '\n%{http_code}' -X POST -H "Authorization: Bearer $tok" \
+  resp="$(curl -sS --connect-timeout 10 --max-time 30 -w '\n%{http_code}' -X POST -H "Authorization: Bearer $tok" \
     -H 'Content-Type: application/json' -d "$body" "$url")" || { TP_ERR="curl failed"; return 2; }
   code="${resp##*$'\n'}"
   resp="${resp%$'\n'*}"

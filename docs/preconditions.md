@@ -43,7 +43,7 @@ Exactly three, declared in `action.yml`.
 
 | Output | In `mode: one` | In `mode: requires` and `mode: inputs` |
 |---|---|---|
-| `result` | `granted`, `missing`, `bad-answer`, `no-transport`, or `skipped` when the entry's `when` is false | empty |
+| `result` | `granted`, `missing`, `bad-answer`, `no-transport`, or `skipped` when the entry's `when` is false; empty for an entry with `check: declared` (nothing is probed) | empty |
 | `http` | the HTTP status; empty for `no-transport` and `skipped` | empty |
 | `results` | one line of JSON: `{"mode", "entries": {"<id>": {"result", "http", "status"}}, "examined", "missing", "cannot_verify"}`, `status` one of `checked`, `trial`, `declared`, `skipped` | the same |
 
@@ -76,7 +76,9 @@ text is never searched for the name); `no-transport` is curl itself failing.
 | input rule `non_empty` on an identity input | empty | stop | stop |
 | any other input rule | violated | warning, continue | stop |
 
-An "identity input" is an input that some entry of the workflow names as its `identity`.
+An "identity input" is an input that some entry of the workflow names as its `identity`. Credential
+inputs (such as a workload identity provider) are not recognised: the contract has no marker for them,
+so an empty one only warns under `warn` and the login that needs it fails on its own.
 
 Under `strict` a `missing` answer is asked again up to 3 times, 20 seconds apart (at most 4 probe
 calls and 60 seconds before a stop), because a new grant can take a few minutes to show.

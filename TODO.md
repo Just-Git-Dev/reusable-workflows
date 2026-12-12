@@ -114,6 +114,23 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
 
 ## Ready — new capability
 
+- [ ] **preconditions helper takes the token from the job's LAST login** (`actions/preconditions/check.sh`,
+      `get_token`, `gcloud auth print-access-token`): env-up logs in twice in one job
+      (`.github/workflows/env-up.yml`), so a `mode: requires` step for the first identity placed after both
+      logins probes as the second and can report `granted` for the wrong identity. Before the first
+      two-login adopter: compare the token's principal with the identity input's value and stop on a
+      mismatch, or make the generator require each `mode: requires` step to sit before the next login
+      (mechanism unverified for WIF credential-file logins). Size S.
+- [ ] **generator: reject `on_missing: report` + `check: declared`** (`scripts/contract_block.py`, ~:358):
+      such an entry's result is always empty, so the verdict step reading it can never pass. Size S.
+- [ ] **credential inputs are not recognised by the preconditions helper** (`actions/preconditions/check.sh`,
+      identity-input rule; plan section 3 says "identity or credential input"): C7's shape has no
+      credential marker, so only identity inputs get the empty-input stop. Decide in the plan whether
+      C7 gains a marker. Size S.
+- [ ] **repo-wide check: every `$GITHUB_ACTION_PATH/<file>` an action execs by path is committed
+      100755** (`actions/*/action.yml`, `tests/`): `actions/preconditions/check.sh` was 100644 and
+      only a by-path run would have shown it. Size S.
+
 - [ ] **env-up test fixtures carry REAL gcloud stderr per resource kind** (`tests/run_env_up_tests.py`):
       services, jobs, secrets, service accounts, WIF pools, domain mappings, each captured from a
       live run, replacing the synthetic `NOT_FOUND` strings. The synthetic text hid that gcloud run

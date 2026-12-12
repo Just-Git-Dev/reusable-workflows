@@ -47,7 +47,10 @@ if tool == "gcloud":
         sys.exit(1)
     sys.stdout.write("tok-a\n")
     sys.exit(0)
+ncall = sum(1 for ln in open(os.environ["STUB_LOG"]) if '"tool": "curl"' in ln)
 for e in json.load(open(os.environ["STUB_TABLE"])):
+    if e.get("call", ncall) != ncall:
+        continue
     if e.get("m", "") in rec["url"] + " " + body:
         sys.stdout.write(e.get("out", ""))
         if "-w" in args:
@@ -309,6 +312,21 @@ def main():
           r.rc != 0 and "::error::preconditions: gcloud holds no access token" in r.out and not r.calls, (r.rc, r.out))
 
     # ---- retry under strict ----
+    # only a granted re-ask may replace a proven missing: a later flake never turns a stop into a warning
+    for later in ("no-transport", "bad-503"):
+        tbl = [dict(ANSWERS["missing"], m="", call=1), dict(ANSWERS[later], m="")]
+        r = run("m-plain-fail", "requires", answers=tbl, check_="strict")
+        res = (entries(r) or {}).get("x-read", {}).get("result")
+        check(f"strict re-ask: missing then {later} stays missing and stops (exit 1, result missing)",
+              r.rc == 1 and res == "missing", (r.rc, res, r.out))
+    tbl = [dict(ANSWERS["missing"], m="", call=1)]
+    r = run("m-plain-fail", "requires", answers=tbl, check_="strict")
+    check("strict re-ask: missing then granted passes after 2 probes",
+          r.rc == 0 and len(r.calls) == 2, (r.rc, len(r.calls), r.out))
+    # action.yml execs check.sh by path, so the committed mode must be executable
+    modes = subprocess.run(["git", "ls-files", "-s", "actions/preconditions"], cwd=ROOT, capture_output=True, text=True).stdout
+    check("actions/preconditions/check.sh is committed 100755 (action.yml execs it by path)",
+          any(ln.startswith("100755") and ln.endswith("/check.sh") for ln in modes.splitlines()), modes)
     r = cell("m-plain-fail", "missing", "strict")
     check("strict retry: exactly 4 probe calls and three sleep 20, then the stop",
           r.rc == 1 and len(r.calls) == 4 and r.sleeps == [["20"]] * 3, (r.rc, len(r.calls), r.sleeps))
