@@ -133,6 +133,11 @@ Q7 and Q8 gate only their own small part.
 Blocks waves 3 to 5. Owner command if A (full form; there is no shorter one):
 `gh api -X PATCH repos/Just-Git-Dev/reusable-workflows -F allow_merge_commit=true`
 
+**Answer (owner, 2026-12-12): A.** Each release lands as one PR merged with "Create a merge commit",
+updated from `main` by merge only, stamped last and merged promptly. Merge commits were switched on
+the same day and read back as `allow_merge_commit: true`, `allow_squash_merge: true`,
+`allow_rebase_merge: false`. Ordinary PRs stay squash by convention.
+
 **Q2. Two changes to the fleet's shared workflow checker. It is a rule inside a skill, so it needs
 your word.** Needed under every Q1 option. Three terms first:
 
