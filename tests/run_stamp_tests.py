@@ -431,14 +431,14 @@ class Repo:
         e["GIT_CONFIG_SYSTEM"] = os.devnull
         return e
 
-    def git(self, *args, cwd=None):
+    def git(self, *args, cwd=None, raw=False):
         cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                "-c", "tag.annotate=false", "-c", "commit.gpgsign=false",
                "-c", "core.hooksPath=" + os.devnull, *args]
         r = subprocess.run(cmd, cwd=cwd or self.dir, capture_output=True, text=True, env=self.env())
         if r.returncode != 0:
             raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()}")
-        return r.stdout.strip()
+        return r.stdout if raw else r.stdout.strip()
 
     def write(self, rel, text):
         p = self.dir / rel
@@ -460,7 +460,8 @@ class Repo:
         self.git("tag", name, rev)
 
     def at(self, rev, rel):
-        return self.git("show", f"{rev}:{rel}")
+        # Raw: file content at a commit must compare byte-for-byte with read(), trailing newline included.
+        return self.git("show", f"{rev}:{rel}", raw=True)
 
     def dirty(self):
         return self.git("status", "--porcelain")

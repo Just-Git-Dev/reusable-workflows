@@ -71,6 +71,22 @@ class ReleaseWorkflowInputsTests(unittest.TestCase):
         co = [s for s in self.steps if "actions/checkout@" in s.get("uses", "")][0]
         self.assertEqual(co["with"]["ref"], "${{ inputs.branch }}")
 
+    def test_read_back_step_after_the_push_compares_every_stamped_sha(self):
+        names = [s.get("name", "") for s in self.steps]
+        push = next(i for i, s in enumerate(self.steps) if PUSH.search(s.get("run", "").replace("\\\n", " ")))
+        after = [s for s in self.steps[push + 1:] if "compare/" in s.get("run", "")]
+        self.assertTrue(after, f"no read-back step (compare/<S>...<tag>) after the tag push: {names}")
+        s = after[0]
+        run = s["run"]
+        self.assertIn("GH_TOKEN", s.get("env") or {})
+        self.assertIn("VERSION", s.get("env") or {})
+        self.assertNotIn("${{", run)
+        self.assertIn("WORKFLOW_SOURCE_SHA", run)
+        self.assertRegex(run, r"compare/\$\{?S\}?\.\.\.\$\{?VERSION\}?")
+        self.assertIn("examined", run)
+        self.assertRegex(run, r"-eq 0|== 0|-lt 1", "no failure when nothing was examined")
+        self.assertRegex(run, r"ahead.*identical|identical.*ahead", "compare status is not checked")
+
 
 if __name__ == "__main__":
     unittest.main()

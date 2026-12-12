@@ -25,6 +25,15 @@ name: Release
 # belt-and-braces on top of one. docs/... and README.md's "Cutting a release"
 # section say the same thing; keep them in sync if this changes.
 #
+# THE WINDOW RULE (Q6b, plans/2026-12-12-sha-stamp-inner-pins.md): once a release is stamped on
+# `main` but its tag does not exist yet, `version-sweep` compares inner SHA pins against HEAD, so a
+# PR that changes released code is held red until this workflow cuts the tag (then "Update branch"
+# or re-run its check). Dispatch this straight after the stamp PR merges; PRs touching only docs,
+# tests or plans are never held.
+#
+# BACKPORTS (Q7): `branch` defaults to `main` and accepts only `main` or `release/v<N>`; the stamp
+# rounds for a backport run on a branch from `release/v<N>` and merge into it by merge commit.
+#
 # The release ritual is therefore: merge the stamp_version.py PR to `main`,
 # then run this workflow via `workflow_dispatch` (Actions tab or `gh workflow
 # run release.yml -f version=vX.Y.Z`) instead of `git tag && git push --tags`.
@@ -35,6 +44,11 @@ on:
       version:
         description: "Version to release, e.g. v1.2.3 — must already be stamped on main via scripts/stamp_version.py in a merged PR"
         required: true
+        type: string
+      branch:
+        description: "Branch to cut from: main (default) or a backport branch release/v<N>"
+        required: false
+        default: main
         type: string
 
 permissions:
@@ -57,22 +71,35 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ inputs.branch }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Validate version format
+        env:
+          VERSION: ${{ inputs.version }}
+          BRANCH: ${{ inputs.branch }}
         run: |
-          VERSION="${{ inputs.version }}"
+          # main|release/v<N> and nothing else (the case is the coarse gate, the regex the exact one)
+          case "$BRANCH" in
+            main|release/v[0-9]*) ;;
+            *) echo "::error::branch must be main or release/v<N>, got: $BRANCH"; exit 1 ;;
+          esac
+          if [[ ! "$BRANCH" =~ ^(main|release/v[0-9]+)$ ]]; then
+            echo "::error::branch must be main or release/v<N>, got: $BRANCH"
+            exit 1
+          fi
           if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::version must look like vX.Y.Z, got: $VERSION"
             exit 1
           fi
 
       - name: Refuse to re-cut an existing tag
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          if git rev-parse "${{ inputs.version }}" >/dev/null 2>&1; then
-            echo "::error::tag ${{ inputs.version }} already exists — releases are immutable, cut a new version instead"
+          if git rev-parse "$VERSION" >/dev/null 2>&1; then
+            echo "::error::tag $VERSION already exists — releases are immutable, cut a new version instead"
             exit 1
           fi
 
@@ -82,7 +109,9 @@ jobs:
       # Any failure here creates no tag and publishes nothing — never skip,
       # never warn-and-continue.
       - name: Gate — tree must already agree with the version being cut
-        run: python3 scripts/stamp_version.py --check --expect "${{ inputs.version }}"
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/stamp_version.py --check --expect "$VERSION"
 
       - name: Run stamp-sweep tests
         run: python3 tests/run_stamp_tests.py
@@ -93,19 +122,49 @@ jobs:
       - name: Create and push the tag
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a "${{ inputs.version }}" -m "Release ${{ inputs.version }}"
+          git tag -a "$VERSION" -m "Release $VERSION"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$auth"
           git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
-            push origin "${{ inputs.version }}"
+            push origin "$VERSION"
+
+      # Read back from the destination: every distinct stamped S in the tagged tree (own
+      # `uses: ...@<sha>` lines and WORKFLOW_SOURCE_SHA values) must be on GitHub and be an
+      # ancestor of the tag (compare status "ahead") or identical to it. Examining zero is a failure, never a pass.
+      - name: Read back — every stamped SHA is an ancestor of the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          shas="$(git grep -hEo -e 'reusable-workflows[A-Za-z0-9_./-]*@[0-9a-f]{40}' \
+                                 -e 'WORKFLOW_SOURCE_SHA: *[0-9a-f]{40}' "$VERSION" -- .github \
+                  | grep -Eo '[0-9a-f]{40}$' | sort -u || true)"
+          examined=0
+          for S in $shas; do
+            status="$(gh api "repos/$REPO/compare/${S}...${VERSION}" --jq .status)" || {
+              echo "::error::S $S is not on GitHub (compare/${S}...${VERSION} failed)"; exit 1; }
+            case "$status" in
+              ahead|identical) ;;  # compare S...tag: "ahead" = the tag descends from S
+              *) echo "::error::S $S is $status relative to $VERSION, expected ahead (S is an ancestor of the tag) or identical"; exit 1 ;;
+            esac
+            examined=$((examined + 1))
+          done
+          echo "read-back: examined $examined distinct stamped SHA(s) behind $VERSION"
+          if [ "$examined" -eq 0 ]; then
+            echo "::error::read-back examined 0 stamped SHAs; the tagged tree should carry at least one, so this is a broken scan or an unstamped tree"
+            exit 1
+          fi
 
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
         run: |
-          gh release create "${{ inputs.version }}" \
-            --title "${{ inputs.version }}" \
+          gh release create "$VERSION" \
+            --title "$VERSION" \
             --generate-notes
