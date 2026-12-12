@@ -116,6 +116,30 @@ jobs:
       - name: Run stamp-sweep tests
         run: python3 tests/run_stamp_tests.py
 
+      # Read back BEFORE the tag exists (tags are immutable: a check after the push can only leave
+      # a bad tag and no Release). Every distinct stamped S in the commit that will be tagged (own
+      # `uses: ...@<sha>` lines and WORKFLOW_SOURCE_SHA values) must be HEAD or an ancestor of it.
+      # HEAD is the branch tip already on GitHub and the checkout is full-depth, so local ancestry
+      # establishes "on GitHub and behind the tag" with no API call to retry. Zero examined is a failure.
+      - name: Read back — every stamped SHA is an ancestor of the commit to tag
+        run: |
+          shas="$(git grep -hEo -e 'reusable-workflows[A-Za-z0-9_./-]*@[0-9a-f]{40}' \
+                                 -e 'WORKFLOW_SOURCE_SHA: *[0-9a-f]{40}' HEAD -- .github \
+                  | grep -Eo '[0-9a-f]{40}$' | sort -u || true)"
+          head_sha="$(git rev-parse HEAD)"
+          examined=0
+          for S in $shas; do
+            if ! git merge-base --is-ancestor "$S" "$head_sha"; then
+              echo "::error::S $S is not HEAD or an ancestor of $head_sha (missing, or on another branch)"; exit 1
+            fi
+            examined=$((examined + 1))
+          done
+          echo "read-back: examined $examined distinct stamped SHA(s) behind $head_sha"
+          if [ "$examined" -eq 0 ]; then
+            echo "::error::read-back examined 0 stamped SHAs; the commit to tag should carry at least one, so this is a broken scan or an unstamped tree (a tag-form release/v<N> branch cannot be released yet)"
+            exit 1
+          fi
+
       # The checkout persists no credentials (zizmor artipacked), so the push carries the job
       # token itself, for this one command only. Without it: "could not read Username" (v4.0.0
       # run 39588229527). Guarded by tests/release_flow_workflows/test_push_credentials.py.
@@ -131,34 +155,6 @@ jobs:
           echo "::add-mask::$auth"
           git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
             push origin "$VERSION"
-
-      # Read back from the destination: every distinct stamped S in the tagged tree (own
-      # `uses: ...@<sha>` lines and WORKFLOW_SOURCE_SHA values) must be on GitHub and be an
-      # ancestor of the tag (compare status "ahead") or identical to it. Examining zero is a failure, never a pass.
-      - name: Read back — every stamped SHA is an ancestor of the tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-          REPO: ${{ github.repository }}
-        run: |
-          shas="$(git grep -hEo -e 'reusable-workflows[A-Za-z0-9_./-]*@[0-9a-f]{40}' \
-                                 -e 'WORKFLOW_SOURCE_SHA: *[0-9a-f]{40}' "$VERSION" -- .github \
-                  | grep -Eo '[0-9a-f]{40}$' | sort -u || true)"
-          examined=0
-          for S in $shas; do
-            status="$(gh api "repos/$REPO/compare/${S}...${VERSION}" --jq .status)" || {
-              echo "::error::S $S is not on GitHub (compare/${S}...${VERSION} failed)"; exit 1; }
-            case "$status" in
-              ahead|identical) ;;  # compare S...tag: "ahead" = the tag descends from S
-              *) echo "::error::S $S is $status relative to $VERSION, expected ahead (S is an ancestor of the tag) or identical"; exit 1 ;;
-            esac
-            examined=$((examined + 1))
-          done
-          echo "read-back: examined $examined distinct stamped SHA(s) behind $VERSION"
-          if [ "$examined" -eq 0 ]; then
-            echo "::error::read-back examined 0 stamped SHAs; the tagged tree should carry at least one, so this is a broken scan or an unstamped tree"
-            exit 1
-          fi
 
       - name: Publish the GitHub Release
         env:

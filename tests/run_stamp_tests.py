@@ -850,8 +850,8 @@ def test_repo_check_examines_inner_refs_and_checkouts():
     p = subprocess.run([sys.executable, str(SCRIPT_SRC), "--check"], cwd=ROOT,
                        capture_output=True, text=True)
     out = p.stdout + p.stderr
-    # (the exit code is not asserted here: concurrent test files that carry fixture pins need
-    # COVERAGE_EXEMPT entries, a separate reason for red that wave 4 settles)
+    # (the exit code is not asserted here: the CI `version-sweep` target runs the same
+    # `--check` on the real tree and asserts rc 0; this test pins only the examined counts)
     check("real repo: examined 11 inner refs, 30 checkouts",
           re.search(r"examined 11 inner refs, 30 checkouts", out) is not None, True)
 
