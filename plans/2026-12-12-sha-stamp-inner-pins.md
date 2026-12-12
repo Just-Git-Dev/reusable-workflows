@@ -1,0 +1,595 @@
+# SHA-stamp this repo's own inner calls and checkouts at release
+
+Date: 2026-12-12. Rev 4 (after critic reviews R1 to R3). Branch: `plan/sha-stamp-inner-pins` (from
+`origin/main` `ead5b64`). Status: design, nothing built.
+
+**Do not push this file before the Q5 branch ruleset is on:** section 3 describes a hole that is
+open today.
+
+Evidence labels: **VERIFIED** = read in source or read back from the API for this plan, with
+`path:line`; **INFERRED** = follows from verified facts; **[unverified]** = not checked.
+
+Controlling documents, in order:
+
+1. Owner ruling 2026-12-12, "Release tags are immutable (ruleset + immutable releases) and own inner
+   calls will be SHA-stamped" (on branch `todo/release-wait`, not yet on `main`). It fixes the form
+   `@<full 40-char sha>  # vX.Y.Z`, written at release time.
+2. `DECISIONS.md` 2026-12-10, "Own actions and workflows are pinned by exact tag only". This plan
+   supersedes one part of it (1.7); its RCA stays true and shapes the design.
+3. The code: `scripts/stamp_version.py`, `scripts/check_pinned_actions.py`,
+   `scripts/workflow_preflight.py` (vendored), `.github/workflows/release.yml`, `ci.yml`.
+
+Where the brief, rev 1 or a comment disagrees with the code, the code wins; differences are in 1.2.
+
+---
+
+## 1. Decision summary (one screen)
+
+**1.1 The rules that make a pin true.** For an own inner call
+`uses: Just-Git-Dev/reusable-workflows/<P>@<S>  # vN` in file F of release vN:
+
+- (R1) `vN` equals F's own `WORKFLOW_VERSION`.
+- (R2) `S` is an ancestor of the commit that gets tagged, so it stays reachable while the tag exists.
+- (R3) The tree at S is the release's tree: (a) P at S is byte-identical to P at the release commit,
+  and (b) every other path is identical too, except the files the stamp itself rewrites (published
+  workflows, `docs/*.md`, `README.md`, `AGENTS.md`) and a short non-runtime list kept with a reason
+  per entry (decision log, TODO, plans, tests), the same pattern as `COVERAGE_EXEMPT`
+  (`scripts/stamp_version.py:201-210`).
+
+R3(b) is why no "does the action read outside its folder" heuristic is needed: wherever the code at
+S reads, it reads the release's bytes.
+
+**1.2 Three things rev 1 or the brief had wrong.**
+
+- *"Commit 2 points all inner refs at commit 1" fails.* `env-up.yml:377` calls `ensure-turnstile.yml`,
+  whose line 187 calls `actions/ensure-turnstile` (VERIFIED). Two levels need two layers (1.3).
+- *The repo's own required gate rejects the stamp's output.* Vendored preflight collects every
+  own-repo SHA pin with a `# vX.Y.Z` comment (`scripts/workflow_preflight.py:604-620`), asks the
+  remote for that tag, and reports `TAG_SHA_MISMATCH` when the tag's commit differs
+  (`:662-669`, `:1718-1725`). S can never be the tag's own commit, and a comment in another form
+  gets `NO_TAG_COMMENT` instead (`:616-617`). So a fleet-tool change is needed under every option (Q2).
+- *The inner calls are not the only tag-resolved code.* 30 steps in 18 workflows check this repo out
+  at `ref: ${{ env.WORKFLOW_VERSION }}` (VERIFIED count; rev 1 said 15 in 9 from a truncated
+  listing). Only 4 of the 18 verify the tree (`RELEASE_FLOW_TREE`); the other 16 steps do not
+  (9 in the `repos-*.yml`, 3 in `env-up.yml`, 4 in the cloud-run and deploy files). `actions/checkout` picks a
+  **branch before a tag** for a bare ref (`src/ref-helper.ts:53-58` on its `main`, VERIFIED). So a
+  SHA-pinned workflow still runs scripts chosen by a tag name. Unit B covers this (Q4).
+
+**1.3 The layered stamp.** One round per run; a ref is written in the first round in which the code
+it points at is unchanged against `HEAD`.
+
+- **Round 1** (commit C1): `WORKFLOW_VERSION`, doc pins, `RELEASE_FLOW_TREE`, the 4 calls to
+  composite actions, and (Unit B) `WORKFLOW_SOURCE_SHA`. All point at **S0 = `HEAD` when round 1
+  runs**: the last commit before the stamp.
+- **Round 2** (commit C2): `env-up.yml`'s 7 calls to reusable workflows, which became final in C1.
+  They point at **C1**. Refs already valid for vN are kept, never re-pointed.
+- The tag goes on a commit whose history holds S0, C1 and C2.
+
+**1.4 Two units, one release.** Unit A: the 11 `uses:` lines. Unit B: the 30 checkouts read
+`ref: ${{ env.WORKFLOW_SOURCE_SHA }}`, stamped in round 1 and held to R2 and R3(b). If the owner
+defers Unit B (Q4), section 3 states what is then not covered.
+
+**1.5 The one ritual choice (Q1).** The repo allows squash merges only (VERIFIED by API), and a
+squash destroys C1. Recommended: one release PR holding the commits, merged with a merge commit.
+
+**1.6 Who checks what.**
+
+| Check | Where | Asserts |
+|---|---|---|
+| `check_pinned_actions.py` | text only, laptop + CI | own ref is `@<40 hex>` + `# vX.Y.Z`, comment = the file's `WORKFLOW_VERSION`; tag form fails |
+| `stamp_version.py --check` | laptop + CI, full history | R1, R2, R3 against tag `vN` when it exists, else `HEAD`; own checkouts use `WORKFLOW_SOURCE_SHA` |
+| `stamp_version.py --check --expect vN` | `release.yml`, before the tag | R1 to R3 against `HEAD`, nothing pending, no tag form left |
+| read-back after the tag push | `release.yml` | each distinct S is behind the pushed tag on GitHub |
+| preflight `lint` / `calls` | laptop + CI | for own pins, defers the tag-equals-SHA rule to the repo's check (Q2) |
+
+A shallow clone fails as CANNOT-VERIFY, never passes.
+
+**1.7 Decided here; supersede, reuse, drop.**
+
+- Docs keep the tag form `@vX.Y.Z` (80 pins in 39 files, VERIFIED): a doc cannot know the SHA of
+  the release it is part of. One README paragraph shows a caller how to SHA-pin.
+- The comment means "byte-identical to vN", not "this SHA is tag vN".
+- Migration needs no release: for a version whose tag exists, S = the tag's commit
+  (`v7.1.0` = `ec8b54f745389d65bcd412a1269232f197c2a7a3`, VERIFIED), same code as today.
+- Dependabot ignores own refs (`dependency-name: "Just-Git-Dev/reusable-workflows/*"`; it names
+  them by full path, VERIFIED in commit `5f4336b`). The guard is the checker, not the ignore (8.4).
+- *Supersede (part of)* DECISIONS 2026-12-10 "the checker refuses own SHA pins": its reasons (the
+  stamp could not sweep a SHA; Dependabot maintained it) no longer hold. Its tie between the gate
+  ref and `WORKFLOW_VERSION` is kept, through the comment plus R3.
+- *Supersede* the reasoning at `scripts/check_pinned_actions.py:17-22` (rulings 2026-10-21, R15
+  2026-12-05): a new action exists at S0 because S0 is the commit just before the stamp.
+- *Reverse, named:* `ci.yml:175-178` promises "an unrelated PR is never failed by a release
+  happening". Between the release PR's merge and the tag that stops being true for PRs that change
+  released code (Q6b).
+- *Reuse:* the `--expect` gate (`release.yml:84-85`), the `git rev-parse <rev>:<path>` comparison
+  and `GIT_*` scrub (`stamp_version.py:154-161`), the coverage check (`:196-199`), preflight's
+  next-version self-callee rule (`workflow_preflight.py:1501-1527`). *Drop:* rev 1's closure rule.
+
+---
+
+## 2. Open questions for the owner
+
+Final list, eight questions. Q5 is urgent and stands on its own. Q1 to Q4 and Q6 gate the build;
+Q7 and Q8 gate only their own small part.
+
+**Q1. How do the release commits reach `main`?** Example: releasing v7.1.1 makes C1 and C2, and
+`env-up.yml` in C2 names C1's SHA.
+
+- **A (recommended). One PR, merged with "Create a merge commit".** One merge approval. Every commit
+  CI sees is consistent, so no "half-stamped" exception in the checks. One-time: the owner switches
+  merge commits on. That setting applies to every PR; no setting was found that limits it to
+  release PRs [unverified], so an ordinary PR could be merged that way by mistake, which is untidy
+  but not unsafe. Honest costs: required checks are strict (`strict: true`, VERIFIED), so the PR
+  must be current with `main`. Update it **by merge only** (a rebase rewrites C1); if the update
+  brought in runtime code, run `make release-stamp` again (two more commits). So: stamp last, merge
+  promptly. A squash by habit loses C1; the gate fails closed and one follow-up PR repairs it.
+- **B. Two squash PRs per release.** No settings change. Two approvals and two CI waits every
+  release; `main` is half-stamped in between, so both checkers need an exception; and a PR that
+  adds a new action cannot stamp its own caller, because the action is not on `main` yet (5.7).
+- **C. `release.yml` builds the commits and tags them off `main`.** Rejected: the tagged tree is
+  never reviewed in a PR, and the tag commit is on no branch.
+
+Blocks waves 3 to 5. Owner command if A (full form; there is no shorter one):
+`gh api -X PATCH repos/Just-Git-Dev/reusable-workflows -F allow_merge_commit=true`
+
+**Q2. Two changes to the fleet's shared workflow checker. It is a rule inside a skill, so it needs
+your word.** Needed under every Q1 option. Three terms first:
+
+- *workflow-preflight* is the checker every repo runs before a push and in CI. This repo carries a
+  copy; the original lives with the skill, and changes are made there and copied back.
+- The *local gate* is the one command a repo runs before pushing. Here it is `make ci`.
+- *`self_callee`* is the setting where a repo tells the checker "calls to this repo name are calls
+  back into me". The *verifier* is the repo's own command that checks those calls; here
+  `make version-sweep`, which is already part of `make ci`.
+
+The two changes:
+
+- (a) *Calls back into the same repo are checked by that repo's own command, not by "the tag points
+  at this SHA".* Example: after v7.1.1, `release-plan.yml` holds
+  `check-release-gate@<S0>  # v7.1.1`. Today the checker looks up tag v7.1.1, sees it points at a
+  later commit, and fails a required check on every PR. Proposal: a repo may name its verifier;
+  the checker then skips its tag rule for those pins only, prints how many it skipped and which
+  command covers them, and refuses if that command is not part of the local gate. It accepts this
+  only from the repo the pins point into, checked against the clone's own address, so a caller
+  cannot copy the setting and switch the check off for its pins of this repo (the setting is a
+  free string today, `workflow_preflight.py:136-141`). Callers' pins keep today's rule.
+- (b) *A call back into the same repo at a commit that exists only on the laptop is read from the
+  laptop.* Example: before the release branch is pushed, `env-up.yml` names C1, which GitHub has
+  never seen; the checker asks GitHub for it (`:1378-1387`), gets nothing, and the pre-push hook
+  refuses the push. Proposal: read the file from the local clone when the commit is there. A
+  commit found neither locally nor on GitHub still fails.
+
+Recommendation: yes to both, (a) only with the own-repo condition. Alternative: none found inside
+the ruled form (1.2).
+
+**Q3. What does a PR write when it adds a new inner call?** Example: a PR adds `actions/foo` and a
+wrapper workflow that calls it. Tag form fails the checker; a SHA with `# v7.1.0` fails R3 because
+`actions/foo` does not exist at v7.1.0.
+
+- **X (recommended). That PR is the release PR.** Feature commit(s) first, then
+  `make release-stamp VERSION=<next>`; round 1 pins the new call to the feature commit, where the
+  action exists. No new ref state. This is how v6.6.0 landed (`36a302a` added the action, its
+  wrapper and env-up's call together, VERIFIED), and it is what preflight's next-version rule
+  already assumes. Needs Q1-A.
+- **Y. A placeholder ref** (`@0000...0  # unreleased`) allowed between releases and refused at the
+  gate. Lets the feature land without a release; costs a third preflight change and a ref on `main`
+  that cannot run.
+
+A new call to a target that already exists at the current tag needs neither: run
+`stamp_version.py <current version>` and it writes the tag's commit.
+
+The same answer covers a PR that changes a callee's inputs together with its caller. Example:
+`repos-secrets.yml` gains a required input and `env-up.yml` passes it. Preflight reads the callee
+at the old S and fails, exactly as it does today with the tag, so that PR is also the release PR.
+
+**Q4. Unit B, the 30 checkouts: in this release or later?** Example: a caller pins `env-up.yml` by
+SHA. Six of its seven nested workflows, and env-up itself, then fetch their scripts at the *tag
+name* (`env-up.yml:168,220,414`; one checkout in each `repos-*.yml` and in
+`cloud-run-domain-mapping.yml`, VERIFIED counts). Without Unit B the caller's SHA pin fixes the YAML
+but not the scripts that YAML runs.
+
+- **Include (recommended).** Same stamp, same round, one more env line; the first stamped release
+  then means what a reader thinks it means.
+- **Defer.** Smaller first release. The docs and release notes must then say plainly that tag-name
+  checkouts in 14 workflows are protected by repository settings only (section 3).
+- **Use the run's own identity token instead of a stamp.** `service-alerts.yml` already does this:
+  it reads the exact commit of the running workflow file from the OIDC token and checks out that
+  commit (`service-alerts.yml:12-14,180-181`, VERIFIED). No stamp and no assumption about what the
+  scripts read. Not recommended: 10 of the 18 workflows do not ask for `id-token: write` today
+  (VERIFIED by grep), so every caller of those would have to grant a new permission, and a new
+  permission is a major release by this repo's own rule (`README.md:200-201`).
+
+**Q5. Add a branch ruleset that blocks creating branches named like a release tag. Recommended
+now, before anything else in this plan.** Example: someone with write access pushes a branch called
+`v7.1.0`. What is known:
+
+- *Checkouts:* `actions/checkout` resolves a bare ref to a branch first, then a tag
+  (`src/ref-helper.ts:53-58`, VERIFIED on its `main`; the pinned release is assumed the same,
+  [unverified]). A writer who creates a branch `v7.1.0` changes what 16 checkout steps in 14
+  workflows run, for callers on every release, today. The tag ruleset does not stop it. The 4
+  release-flow workflows fail closed on their tree check.
+- *Nested workflow calls (7):* GitHub documents that the tag wins (research note 2026-12-12; the
+  page was not re-fetched here).
+- *Action calls (4):* tag wins per community reports only; not confirmed.
+
+This protects old and new releases alike until Unit B ships, and old releases for good.
+
+Pattern: `refs/heads/v[0-9]*`, a branch whose name starts with `v` and a digit. It covers `v7.1.0`
+and the old `v1` alias, and leaves `release/v3` and ordinary branches such as `validate-x` alone.
+Cost: a working branch may not start with `v` plus a digit (use `fix/v7-...`). No such branch
+exists today (VERIFIED: `git ls-remote origin 'refs/heads/v*'` lists none). If the ruleset engine
+rejects the `[0-9]` class [unverified], fall back to `refs/heads/v*`, which blocks every branch
+starting with `v`. Bypass list: none, the same as the tag ruleset, so admins are bound too. The
+payload mirrors the existing tag ruleset as read back from the API; the rule type `creation` is
+[unverified] until the read-back below.
+
+Create it (full form, then short; both do the same):
+
+```bash
+gh api -X POST repos/Just-Git-Dev/reusable-workflows/rulesets --input - <<'JSON'
+{"name":"no branches named like a release tag","target":"branch","enforcement":"active",
+ "bypass_actors":[],
+ "conditions":{"ref_name":{"include":["refs/heads/v[0-9]*"],"exclude":[]}},
+ "rules":[{"type":"creation"}]}
+JSON
+```
+
+```bash
+gh api -X POST repos/Just-Git-Dev/reusable-workflows/rulesets -f name='no branches named like a release tag' -f target=branch -f enforcement=active -f 'conditions[ref_name][include][]=refs/heads/v[0-9]*' -f 'conditions[ref_name][exclude][]' -f 'rules[][type]=creation'
+```
+
+Read it back (expect one line: active, that pattern, `["creation"]`, bypass `[]`):
+
+```bash
+gh api repos/Just-Git-Dev/reusable-workflows/rulesets --jq '.[] | select(.target=="branch") | .id' | xargs -I{} gh api repos/Just-Git-Dev/reusable-workflows/rulesets/{} --jq '[.enforcement, .conditions.ref_name.include, [.rules[].type], .bypass_actors] | @json'
+```
+
+Then prove it bites. This push must be refused; if it is accepted, the rule is wrong and the second
+line removes the probe (a branch, unlike a tag, can be deleted):
+
+```bash
+git push origin origin/main:refs/heads/v0.0.0-probe
+git push origin :refs/heads/v0.0.0-probe
+```
+
+Do not confirm with `git ls-remote --heads origin 'v*'`: that pattern matches the end of a ref
+name, so it lists `refs/heads/release/v3` and looks like a hit.
+
+**Q6. Release cadence: when is the tag cut, and what happens in between?** Two parts.
+
+- *(a) The first one.* Converting `main` changes no tag. Example: a caller on v7.1.0 keeps
+  tag-name inner calls and checkouts until a tag cut after this work exists. Recommendation: cut
+  **v7.1.1** straight after the build lands, with nothing else in it, as the first live run.
+- *(b) Every release: the tag is cut in the same sitting as the merge, and until it is, CI holds
+  PRs that change released code.* Example: v7.1.1 is stamped on `main` but not yet tagged, and a
+  PR edits `scripts/repos_plan.py`. With no tag, R3 compares against `HEAD`, so that PR's required
+  check fails until the tag is cut (or the PR carries a new stamp). PRs that touch only docs, tests
+  or plans pass. This reverses the promise in `ci.yml:175-178` for that window. Cutting the tag
+  does not re-run a held PR's checks: afterwards press "Update branch" or re-run the check on each
+  held PR, and it turns green. Recommendation: yes. Alternative: in the window, compare each ref
+  against the commit that wrote it instead of `HEAD`; unrelated PRs never fail, drift is found
+  only at the gate, and the check needs a history search per ref.
+
+**Q7. Should the release workflow be able to cut a backport?** Example: a caller still on the v3
+line needs one fix without the v6 input changes, so v3.8.3 is cut from the `release/v3` branch.
+Today `release.yml` can only tag `main` (`release.yml:60`, on `release/v3` too), so v3.8.2 was cut
+by hand (INFERRED from its release author and the run list) and skipped the gate; with immutable
+tags a bad hand-cut tag can never be corrected. Recommendation: yes, add a `branch` input, default
+`main`, accepting only `main` or `release/v<N>`.
+
+Stated default, not a question: the `release/v3` line stays on tag-form inner calls, protected by
+the tag ruleset and Q5. The mechanism is ported there only if a v3.8.3 is actually needed. Say so
+if you want it ported now.
+
+**Q8. Tighten this repo's zizmor policy for own refs from "any ref" to "hash"** (`zizmor.yml:13-16`,
+fleet ruling 2). Example: someone hand-types `check-release-gate@v7.1.1` into a workflow; today
+zizmor accepts it and only the pin checker objects, afterwards both do. Supersedes that ruling for
+this repo's own files only, and the comment in `zizmor.yml` that cites the ruling is rewritten to
+say so. Recommendation: yes.
+
+---
+
+## 3. Threat model
+
+| # | Threat | Today | After Unit A | After Unit A + B |
+|---|---|---|---|---|
+| T1 | `vN` tag moved or deleted | tag ruleset 29344566 (active, VERIFIED) | inner calls fixed; checkouts still follow the tag | fixed in code |
+| T2 | A branch named `vN` | **open for 16 checkout steps** (branch wins); nested workflow calls safe (documented); action calls likely safe | same 16 steps open | fixed in code; Q5 for old releases |
+| T3 | An admin switches the ruleset off | nothing | inner calls hold; checkouts do not | holds |
+| T4 | A hand-edited or hostile S | n/a | R2 + R3 at the gate and on PRs | same |
+| T5 | Dependabot re-points S | n/a | checker fails a comment that differs from the stamp | same |
+
+Limits, stated plainly:
+
+- **Immutable releases are not retroactive.** v3.8.2 reads `immutable: false` (VERIFIED); v7.1.0
+  and v7.0.0 read the same (reported by the coordinating session, not re-read here).
+- **Releases up to v7.1.0 keep tag-form inner calls and tag-name checkouts for good.** Callers on
+  them are protected by settings (tag ruleset, Q5) only. The fix for a caller is to move up.
+- **Not covered by this plan:** third-party actions (already SHA-pinned), a compromise of `main`
+  itself, and `release/v3` (Q7 default).
+
+---
+
+## 4. Documentation phase (before any test or code)
+
+1. `README.md` "Cutting a release" (`:207-240`): `make release-stamp`, why several commits, merge by
+   merge commit, update by merge only, cut the tag straight after, what the gate checks, what to do
+   on drift, and that a PR adding a new inner call carries the stamp (Q3).
+2. `README.md` Versioning: "What a pin covers", per the outcome of Q4, including what older
+   releases do not cover; how a caller SHA-pins.
+3. `docs/release-flow.md:327-334`: the checkout is by stamped SHA; the tree check stays.
+4. `docs/env-up.md:84-93`, `:466-468`: nested refs are SHA + comment; assertion 16 reworded.
+5. `docs/repos-register-check.md:34` and any other page saying "checks this repo out at its own
+   release tag" (`docs/MIGRATION-v4.md` to check): now the stamped commit.
+6. `AGENTS.md`: never hand-edit an own ref or `WORKFLOW_SOURCE_SHA`; Dependabot ignores them.
+7. `ci.yml:175-178` comment and the `release.yml` header: the window rule (Q6b). These are comments
+   in CI files, edited by the wave-3 owner of those files.
+8. `DECISIONS.md` via `decisions add`: one entry naming what is superseded (1.7), the answers to
+   Q1 to Q8 as full sentences, the rejected alternatives (5.8). The 2026-12-12 ruling entry is on
+   `todo/release-wait`: merge that first or cite it by title. `TODO.md`: Q7 default; Unit B if deferred.
+9. A fresh agent reviews the docs against the sources (`doc-review`) before the owner sees them.
+
+---
+
+## 5. Design detail
+
+**5.1 Stamp** (`scripts/stamp_version.py <vN>`, one round per run, makes no commit).
+
+1. Today's sweep: `WORKFLOW_VERSION`, `RELEASE_FLOW_TREE`, doc pins (docs only, tag form).
+2. Parse every own `uses:` ref in the published workflows, in tag or SHA form, and every
+   `WORKFLOW_SOURCE_SHA`. Build the graph file -> target; a cycle is an error.
+3. Anchor: tag `vN` if it exists (then S = the tag's commit: migration, re-stamp of a released
+   version, a new call to an existing target). Otherwise `HEAD`.
+4. Targets first. A ref is **valid** when it is in SHA form, its comment is vN, and R2 and R3 hold
+   against the anchor and the working tree. Valid: kept. Invalid with a target unchanged against
+   `HEAD`: written as `@<HEAD>  # vN`. Invalid with a changed target: left, counted **pending**.
+5. Print stamped, kept, pending. Pending > 0 prints the next step.
+
+`make release-stamp VERSION=vN` runs rounds with a commit between (`release: stamp vN (round k)`),
+stops at zero pending, gives up after 5, then runs `--check --expect vN`.
+
+**5.2 Check.** `--check`: R1; S resolves; R2; R3 against tag `vN` if present, else `HEAD`; every
+checkout of this repo uses `ref: ${{ env.WORKFLOW_SOURCE_SHA }}`. Prints "examined K inner refs, M
+checkouts" and fails on zero. The checkout detector is the literal
+`repository: Just-Git-Dev/reusable-workflows` (30 of 30 today). `service-alerts.yml` is outside it
+on purpose: its checkout takes the repo and commit from the run's identity token
+(`service-alerts.yml:180-181`), which is already an exact commit. Shallow clone or missing object: CANNOT-VERIFY, exit 1, naming
+`git fetch --unshallow --tags`. With no tag, a failure caused by a PR's own change says so: "vN is
+stamped but not tagged; this PR changes <path>; cut the release or re-stamp in this PR". `--expect`
+also requires nothing pending and no tag form.
+
+**5.3 Unit B.** Each workflow that checks this repo out gets
+`WORKFLOW_SOURCE_SHA: <S>  # vN` beside `WORKFLOW_VERSION`, stamped in round 1 (S0), and its
+checkout steps read it. The code it fetches is the tree at S0, which differs from the release only
+in files the stamp wrote. That is only safe while nothing run from the checkout reads this repo's
+own workflow or doc files, so it is held by a **guard test** (section 6, case 19), not by a one-off
+look: the test fails when a script on a checkout path refers to any file the stamp rewrites
+(the test takes that list from the stamp itself, `stamp_version.py:174-187`, so `README.md` and
+`AGENTS.md` are covered as well as `docs/` and the workflows), unless the line is on a short list
+with a reason. Evidence today: no such reference in
+`scripts/repos_*.py`, `deploy_env_lint.py`, `env_secret_rule.py` (grep, 0 hits); the release-flow
+CLI mentions `.github/workflows` in 5 files, which the critic read as the caller's files
+(`guard.py:18`, `ci.py:86`; not re-read for this plan), so those lines start on the list.
+`RELEASE_FLOW_TREE` stays as a second check.
+
+**5.4 `check_pinned_actions.py`** (text). Own ref passes only as `@<40 lowercase hex>` + `# vX.Y.Z`
+equal to the file's `WORKFLOW_VERSION`. Fails: tag form, branch, short SHA, no comment, another
+version, an own ref in a file with no stamp. It cannot know whether S is real; the message points
+at `make version-sweep`.
+
+**5.5 CI, release, config.** `ci.yml` `version-sweep` job checks out with `fetch-depth: 0` (shallow
+today, `ci.yml:171-173`). `release.yml`: `branch` input (Q7); `version` and `branch` reach `run:`
+through `env` (today `version` is spliced in, `release.yml:66,74,85,99`); gate command unchanged;
+a read-back step after the push (`compare/<S>...<tag>`, prints how many S it examined).
+`.github/dependabot.yml`: the `ignore`. `zizmor.yml`: per Q8.
+
+**5.6 Fleet-tool unit (Q2), requirements only; the design belongs to the tool's owner.**
+Acceptance: (1) in a repo with `self_callee` and a named verifier, an own SHA pin whose comment tag
+points elsewhere, or does not exist yet, passes `lint` and `calls`, and the output states how many
+pins were deferred; (2) the same pin in a repo without that config still fails; (3) a pin into
+another repo is unchanged; (4) an own callee at a local-only SHA is read locally; (5) a `self_callee.repo` that is not the
+clone's own repo (origin URL, or `GITHUB_REPOSITORY`) is a config error, so a caller cannot claim
+the deferral for its pins of this repo; (6) a named verifier that is missing from the local gate
+fails; (7) an own SHA found neither locally nor on GitHub fails.
+
+Order matters in this repo: today's loader rejects unknown config keys
+(`workflow_preflight.py:43-45`, `:136-141`), so the new key may be added to
+`.workflow-preflight.json` only in the same change that re-vendors the script (wave 3b).
+
+**5.7 Delta if Q1-B.** `--check` without `--expect` tolerates pending refs while tag `vN` is
+absent; the text checker accepts an older comment; the stamp may only write an S that is already on
+`origin/<base>`, so a call to an action added in the same PR waits for a second PR.
+
+**5.8 Rejected.** Pin to the previous release (the 2026-12-10 failure by construction). Two commits
+with all refs at commit 1 (1.2). Keeping S when content is unchanged (SHAs drift apart and stop
+being explainable). S = last commit that touched P (not checkable by a reader). An extra tag or
+custom ref for C1. Local `./` refs (`docs/env-up.md:84-87`). A comment form preflight does not
+parse (it then reports a missing comment). Verifying a tree hash after a tag checkout at all 30
+sites (fails closed, but a moved name breaks every caller, and it needs a step per site).
+Checking out at the OIDC `job_workflow_sha`, as `service-alerts.yml` does: exact and stamp-free,
+but 10 of the 18 workflows would newly need `id-token: write` from every caller (Q4).
+
+---
+
+## 6. Test phase (red before any implementation)
+
+Stamp tests build a throwaway git repo: action `a`, `leaf.yml` calling `actions/a` and checking the
+repo out, `top.yml` calling `leaf.yml`. Every git call scrubs `GIT_*` and turns `tag.annotate` off.
+**Red** = fails today; cases marked *(missing function)* fail first on a missing name, which is
+stated in the evidence. **Guard** = passes today and must keep passing.
+
+`tests/run_stamp_tests.py` (the file exists, 371 lines; these cases are added to it):
+
+1. `test_inner_ref_parses_both_forms` (red, missing function).
+2. `test_round1_stamps_action_refs_to_head`: `leaf.yml` names the starting commit with `# vN`;
+   `top.yml` untouched; pending is 1 (red, missing function).
+3. `test_round2_points_workflow_refs_at_round1_commit`: `top.yml` names C1; `leaf.yml` is
+   byte-identical to its C1 content (red, missing function).
+4. `test_third_run_changes_nothing` (red, missing function).
+5. `test_check_fails_when_runtime_code_drifted`: change `actions/a`, or any script, after stamping,
+   no tag: fails, naming the path (red).
+6. `test_check_ignores_drift_in_the_non_runtime_list` (guard: today's `--check` does not look at
+   SHA refs at all, `stamp_version.py:47-51`, so it passes before and after).
+7. `test_check_compares_against_the_tag_when_it_exists`: tag vN, then change `actions/a`: passes
+   (guard, same reason); an S with other content fails (red).
+8. `test_check_fails_when_sha_is_not_an_ancestor`, `test_check_fails_on_unknown_sha` (red).
+9. `test_shallow_clone_is_cannot_verify` (red).
+10. `test_expect_fails_on_pending_or_tag_form` (red).
+11. `test_restamp_of_released_version_uses_the_tag_commit` (red, missing function).
+12. `test_cycle_is_an_error` (red, missing function).
+13. `test_new_inner_call_is_pinned_to_the_feature_commit`: a commit adds action `b` and a wrapper;
+    the rounds pin the wrapper to that commit; `--check` passes (red, missing function).
+14. `test_new_inner_call_without_a_stamp_fails_with_the_reason`: the same feature commit alone
+    fails, and the message names `make release-stamp` (red).
+15. `test_window_message_names_the_changed_path` (red).
+16. `test_source_sha_is_stamped_in_round1` and `test_tag_checkout_of_own_repo_fails_check` (red).
+17. `test_doc_pins_stay_tag_form` (guard).
+18. `test_repo_is_internally_consistent`: 11 inner refs and 30 checkouts examined (red until
+    wave 4, not wave 3).
+19. `test_checkout_scripts_do_not_read_stamped_files` (guard). For each of the 30 detected
+    checkouts it reads that step's own `path:` (the names follow no single scheme: `.repos-src`,
+    `.release-flow-src`, `.rw-env-secret-rule` and others), collects the files the workflow runs
+    from under it, whole directories and sibling imports included, and requires at least one file
+    for every checkout. It prints "examined 30 checkouts, F files". It fails when a collected file
+    refers to anything in the stamp's own rewrite list (`doc_files()` plus the published workflows,
+    `stamp_version.py:174-187`: `docs/*.md`, `README.md`, `AGENTS.md`, `.github/workflows/*.yml`)
+    outside the reasoned list. Proven able to fail with a fixture script that does.
+
+`tests/run_pinned_actions_tests.py` (fixture gains a `WORKFLOW_VERSION` line). Red: own SHA with
+matching comment passes; own exact tag fails; own ref in a file with no stamp fails; a comment
+newer than the stamp fails (the Dependabot guard); `.github/dependabot.yml` carries the ignore.
+Guards: third-party cases; branch, partial tag, look-alike org.
+
+Shape tests, all on the **raw line** (a YAML parser drops the comment), all red:
+`tests/release_flow_workflows/test_workflow_shape.py:41-55` (own refs are SHA + comment = stamp),
+`:222-231` (gate ref is `check-release-gate@<40 hex>` with comment = `release-plan.yml`'s stamp),
+and its checkout assertions (ref is `WORKFLOW_SOURCE_SHA`); `tests/run_env_up_tests.py:566-577`;
+`tests/run_rotate_external_tests.py:36`; `tests/run_sync_v4_tests.py:601`;
+`tests/run_ensure_turnstile_tests.py` (exact line [unverified]);
+`tests/release_flow_workflows/test_push_credentials.py` (`branch` input, both inputs through
+`env`); the ci-gate tests (`fetch-depth: 0`).
+
+Fleet-tool tests: the seven acceptance cases in 5.6, in the canonical repo.
+
+---
+
+## 7. Implementation phase (dispatcher waves, assuming Q1-A, Q3-X, Q4-include)
+
+Every brief carries: never run `git checkout`, `restore`, `stash`, `reset` or `clean`; never commit
+or push; never write a caller's name; large files by `grep -n` then offset reads. Return contract:
+`STATUS / SUMMARY (<=15 lines) / FILES / RULINGS / TRAPS / QUESTIONS / EVIDENCE`. A `wip/`
+checkpoint commit precedes each wave.
+
+**Wave 0 (no agent in this repo).** Owner answers Q1 to Q8; runs the Q1 command; creates the Q5
+ruleset (commands, read-back and probe are in Q5). The fleet-tool unit (5.6)
+goes to the session that owns the canonical preflight; wave 3b re-vendors it here once it lands.
+
+**Wave 1, docs.**
+
+| Agent | Type | Owns |
+|---|---|---|
+| D1 | builder (docs) | `README.md`, `AGENTS.md` |
+| D2 | builder (docs) | `docs/env-up.md`, `docs/release-flow.md`, `docs/repos-register-check.md`, `docs/MIGRATION-v4.md`, `docs/PLATFORM.md` |
+| D3 | builder (docs) | `DECISIONS.md`, `TODO.md` |
+
+Then one read-only `doc-review` agent.
+
+**Wave 2, red tests.**
+
+| Agent | Type | Owns |
+|---|---|---|
+| TS1 | builder (tests) | `tests/run_stamp_tests.py` (extend) |
+| TS2 | builder (tests) | `tests/run_pinned_actions_tests.py` |
+| TS3 | builder (tests) | the shape and wrapper test files listed in section 6, the ci-gate test file |
+
+Gate: each red case fails for its stated reason; output kept in `.scratch/`; guards still pass.
+
+**Wave 3, green.**
+
+| Agent | Type | Owns |
+|---|---|---|
+| G1 | builder | `scripts/stamp_version.py` |
+| G2 | builder | `scripts/check_pinned_actions.py`, `.github/dependabot.yml`, `zizmor.yml` (policy and its comment), `scripts/pin_gate_behaviour.sh` (only if its fixtures break) |
+| G3 | builder | `.github/workflows/release.yml`, `.github/workflows/ci.yml`, `Makefile` |
+
+Gate: the stamp and pin tests are green except case 18 and the shape tests, which wait for wave 4.
+
+**Wave 3b, re-vendor (1 agent, only after the fleet-tool unit has landed in the canonical repo).**
+
+| Agent | Type | Owns |
+|---|---|---|
+| V1 | builder | `scripts/workflow_preflight.py` (re-vendored with the skill's vendor script, never hand-edited), `.workflow-preflight.json` (the new `self_callee` key) |
+
+Both files change together; the key without the new script makes `make preflight` fail outright.
+Wave 3b may ride the build PR or follow as its own PR, but it must be on `main` before the first
+stamped release (8.3). Waves 3 and 4 do not need it: at migration S is the tag's own commit.
+
+**Wave 4, convert the workflows (3 agents, then one stamp run).** Hand edit, mechanical: add the
+`WORKFLOW_SOURCE_SHA` key and switch each checkout's `ref:`. Guard test 19 must be green first.
+
+| Agent | Owns (under `.github/workflows/`) |
+|---|---|
+| W1 | `release-drafts.yml`, `release-plan.yml`, `release-pr-check.yml`, `release-publish.yml` |
+| W2 | the nine `repos-*.yml` |
+| W3 | `env-up.yml`, `cloud-run-domain-mapping.yml`, `cloud-run-update.yml`, `deploy-cloud-run.yml`, `deploy-env-lint.yml` |
+
+Then one agent runs `python3 scripts/stamp_version.py v7.1.0` (it writes the 11 refs and every
+`WORKFLOW_SOURCE_SHA` to the v7.1.0 commit; no hand edit), then `make ci` with real exit codes.
+`catalog.json` should not change (INFERRED from `scripts/gen_catalog.py:65-66,259`).
+
+**Wave 5.** One read-only `critic`: R1 to R3 for all 11 lines and 30 checkouts by its own
+`git rev-parse`; red evidence exists; no caller name in the diff or PR text. Then a normal squash
+PR: this change is not a release.
+
+---
+
+## 8. Release and rollout
+
+1. Q5 ruleset first, on its own, today; confirmed by the read-back and the refused probe push in
+   Q5, not by `git ls-remote --heads origin 'v*'`. Then this plan may be pushed.
+2. Merge the build PR (squash). `main` carries SHA pins at the v7.1.0 commit. No tag moved.
+3. First stamped release (v7.1.1 if Q6a). **Precondition: wave 3b is merged**; without it the
+   pre-push check refuses C1, a commit GitHub has not seen. Then: branch from `main`;
+   `make release-stamp VERSION=v7.1.1`; `make ci`; push; PR; merge with a merge commit; then at
+   once (full, then short)
+   `gh workflow run release.yml -R Just-Git-Dev/reusable-workflows -f version=v7.1.1 -f branch=main`
+   `gh workflow run release.yml -f version=v7.1.1`
+4. Dependabot. "It opened no PR" proves nothing: after a sweep `main` already names the newest
+   version, so there is nothing to bump whether the ignore works or not. The control is the
+   checker (a re-pointed ref fails a required check, tested in section 6). Live confirmation:
+   read the next Dependabot update-job log for the ignore decision on own refs; if the log does not
+   show ignore decisions, record CANNOT-VERIFY rather than "works".
+5. Read back from the destination: at the tag, 11 own `uses:` lines with a SHA and `# v7.1.1`;
+   30 checkouts on `WORKFLOW_SOURCE_SHA`; every distinct S behind the tag on GitHub; the release
+   reads `immutable: true`.
+6. Callers change nothing: inputs, outputs and permissions are the same (patch release). They see
+   a SHA where the log used to show `@v7.1.0` for inner actions, nested workflows and the checkout.
+   Each caller's own session confirms one run on the new tag, and that its Actions allow-list does
+   not depend on a tag pattern ([unverified] for every caller).
+7. Backports per Q7. If ported later: cherry-pick scripts, tests and `release.yml`; rounds on a
+   branch from `release/v<N>`; merge commit; dispatch with `-f branch=release/v<N>`.
+
+---
+
+## 9. Risks
+
+1. **Runtime code merged between stamping and tagging.** Before the release PR merges: update by
+   merge and re-stamp. After it merges: Q6b holds such PRs; the gate would refuse the tag anyway.
+2. **Squash by habit, or a rebase of the release branch.** C1 is lost; checks fail closed; re-run
+   the rounds.
+3. **An immutable tag cannot be fixed.** Everything is caught before the tag: the gate, and the
+   same comparison on the release PR (no tag yet, so PR mode compares against `HEAD`).
+4. **The window freeze (Q6b) outlasts minutes** if `release.yml` fails for another reason; PRs that
+   change released code wait. After the tag, each held PR needs its check run again (update the
+   branch, or re-run) before it shows green.
+5. **Fleet-tool change not approved or late (Q2).** Nothing after wave 4 can ship; wave 4 itself
+   passes, because S equals the tag's commit there. Adding the config key before the re-vendor
+   breaks `make preflight`; wave 3b keeps the two together.
+6. **Unit B assumption false** (code run from the checkout reads a stamped file): guard test 19
+   fails, now and for any script added later; that workflow then keeps a tree check instead.
+7. **Shallow or tag-less clones** give false answers; handled as CANNOT-VERIFY; CI fetches full.
+8. **Tools that read `# vX.Y.Z` as "this SHA is that tag":** preflight (Q2), Dependabot (ignored
+   and guarded), zizmor's online audits [unverified]; zizmor runs offline here (`zizmor.yml:2`).
+9. **Graph growth.** A third level means a third round; the fixpoint handles it, capped at 5.
+10. **A caller's own tooling follows our inner refs** [unverified]; callers' sessions check (8.6).
+11. **The first stamped release is the first live run.** Keep it empty of other changes (Q6).
