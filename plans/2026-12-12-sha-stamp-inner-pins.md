@@ -293,6 +293,11 @@ name, so it lists `refs/heads/release/v3` and looks like a hit.
   against the commit that wrote it instead of `HEAD`; unrelated PRs never fail, drift is found
   only at the gate, and the check needs a history search per ref.
 
+**Answer (owner, 2026-12-12): yes to both.** (a) v7.1.1 is cut straight after the build lands,
+with nothing else in it, as the first live run. (b) Every release is tagged in the same sitting as
+its merge; until the tag exists, CI holds PRs that change released code (docs, tests and plans
+pass), and each held PR is updated or re-run after the tag is cut.
+
 **Q7. Should the release workflow be able to cut a backport?** Example: a caller still on the v3
 line needs one fix without the v6 input changes, so v3.8.3 is cut from the `release/v3` branch.
 Today `release.yml` can only tag `main` (`release.yml:60`, on `release/v3` too), so v3.8.2 was cut
