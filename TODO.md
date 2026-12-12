@@ -37,6 +37,13 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 - [ ] `docs/release-flow.md` §Testing says CI runs the release-flow tests "in `step-bodies`". The
       Makefile runs them in the `release-flow` target, and `step-bodies` lists no release-flow
       runner (`Makefile:170-175`). Fix the sentence. Found while planning RW1. Size S.
+- [ ] `release-publish.yml` step "Publish the draft, wait for the Deploy, prove it live" waits a fixed
+      15 min (`DEPLOY_TIMEOUT_S` in `actions/release-flow/releaseflow/publish.py:31`, not a caller input).
+      When a consumer's tag commit is path-ignored by its Tests (e.g. CHANGELOG-only), its Deploy waits
+      5 min, then runs Tests itself (~8.5 min), ~16 min in all: the wait times out ~37 s early, the
+      published draft's Deploy still goes green, and the later drafts are never published. Fix: poll the
+      Deploy run until it completes, bounded by the job's 55-min timeout and the App token's 60-min life;
+      document that a release tag commit must not be path-ignored by Tests. Size S-M.
 
 ## Ready — secrets and access workflows
 
