@@ -2,8 +2,10 @@
 
 ## Index
 
-189 entries total — 55 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+191 entries total — 57 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-12` — [CI run 45185525186 (PR #199, names job) red by design](#2026-12-12--ci-run-45185525186-pr-199-names-job-red-by-design)
+- `2026-12-12` — [R3(a) also requires the called workflow or action to exist at the SHA (refines the byte-identical rule; RCA)](#2026-12-12--r3a-also-requires-the-called-workflow-or-action-to-exist-at-the-sha-refines-the-byte-identical-rule-rca)
 - `2026-12-12` — [Own inner calls and checkouts are SHA-stamped at release: supersedes tag-only pinning; owner answers Q1-Q8](#2026-12-12--own-inner-calls-and-checkouts-are-sha-stamped-at-release-supersedes-tag-only-pinning-owner-answers-q1-q8)
 - `2026-12-12` — [Workflow contract PR-5: the preconditions helper, shared probe, default_check](#2026-12-12--workflow-contract-pr-5-the-preconditions-helper-shared-probe-default_check)
 - `2026-12-12` — [contracts.json lists each workflow's own entries only (plan C7.1; built in PR-5)](#2026-12-12--contractsjson-lists-each-workflows-own-entries-only-plan-c71-built-in-pr-5)
@@ -193,6 +195,20 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-12 — CI run 45185525186 (PR #199, names job) red by design
+
+CI run 45185525186 (PR #199, 2026-11-23, `names` job) was red by design: it ran before the `NAME_DENYLIST` secret existed, to prove that a missing list fails. The check later moved laptop-only (see the 2026-11-23 entry "A laptop pre-push check refuses consumer names"). No action needed.
+
+## 2026-12-12 — R3(a) also requires the called workflow or action to exist at the SHA (refines the byte-identical rule; RCA)
+
+**Context.** The 2026-12-12 entry "Own inner calls and checkouts are SHA-stamped at release" says "the comment now means byte-identical to vN". That left a hole: R3(a) was specified and built as a diff between the pinned commit and the release commit, and a target that is absent at both ends has an empty diff. A ref `@<sha>  # vN` to a workflow or action that does not exist at that SHA passed `--check`, `--check --expect` and the stamp.
+
+**Decision.** This **refines** that sentence: the comment now means byte-identical to vN **and present** at that SHA. `Gate._problem` returns "<target> does not exist at <sha> (R3a)" after the R2 checks (commit, ancestry) and before the diff, so an unknown or non-ancestor SHA keeps its R2 label. Under a tag anchor, when the target is also absent at the tag's commit, the message adds rule 4a's sentence ("new since vN; it ships with the next release: `make release-stamp VERSION=<next>`", one helper shared with the stamp's refusal); otherwise it carries `hint()`. `check()` and the sweep already call `Gate.problem`, so `--check`, `--check --expect` and the stamp enforce it together. README "What the gate checks" item (3) says so.
+
+**RCA.** Symptom: a ref to a target missing at its SHA passed every check. Root cause: R3(a) was a diff, and absent equals absent. Why it was not caught: no fixture pinned a target at a commit where it is absent while the diff was empty. Fix: the clause above. Prevention: case 25 of `tests/run_stamp_tests.py`, sub-cases (i), (ii), (iv) red-then-green, (iii) and (v) as placement guards.
+
+**Also in this change (wave 4b, unit B1).** Rule 4a: under a tag anchor the stamp writes the tag's commit for an invalid ref whose target exists there, and refuses the whole run, before any output line or file write, when a call targets something added after the tag (all such targets named). Migration: re-stamping v7.1.0 pins env-up.yml's 7 tag-form calls to ec8b54f.
 
 ## 2026-12-12 — Own inner calls and checkouts are SHA-stamped at release: supersedes tag-only pinning; owner answers Q1-Q8
 

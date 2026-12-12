@@ -854,7 +854,9 @@ later commit, which is the state the build hit):
       that is `actions/b@<T>  # vN`, a target absent at T. Asserted: `--check` exits 1 and its
       output names `actions/b` and "does not exist"; that output also contains "ships with the
       next release" and `make release-stamp VERSION=`, and does not contain "must match that
-      tree" (rev 9, 5.1a's tag-anchor message); `--check --expect VN` exits 1; the stamp
+      tree" (rev 9, 5.1a's tag-anchor message; the `make release-stamp VERSION=` assertion is
+      vacuous, the header line carries it, and "ships with the next release" is the real one);
+      `--check --expect VN` exits 1; the stamp
       for `VN` exits 1 with case 22's refusal (it names `actions/b` and
       `make release-stamp VERSION=`, and prints no `pinned` or `wrote` line); afterwards
       `r.dirty()` is empty and `r.read(WRAP_PATH)` still equals `wrap_text(T)`. The stamp
@@ -884,7 +886,14 @@ later commit, which is the state the build hit):
       R2 lines and no "does not exist"; before-R2 prints "actions/a does not exist at ddd…
       (R3a)" for the `uses:` line. It holds the "is a commit" check only; that the clause also
       follows the ancestry test (`stamp_version.py:474-478`) is specified in 5.1a and held by
-      no test.
+      25(v).
+    - (v) Placement guard, ancestry half (adopted from critic-rev9 §C). `r = base_repo()`;
+      `side = r.git("commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", "side")` (a
+      commit on the empty tree: it resolves, is not an ancestor of HEAD, and has no `actions/a`);
+      `stamped_repo(r, c0=side)`. Asserted: `--check` exits non-zero; its output contains "is not
+      an ancestor of"; it does not contain "does not exist". A guard: green today and with the
+      clause after `:474-478`, red with the clause anywhere before the ancestry test (measured,
+      `.scratch/sha-stamp/r9critic/probe5.out`).
     - (iv) Tag anchor, target present at T but absent at the pinned S (rev 9; the other half
       of 5.1a's message rule). `stamped_repo()`, then one commit adds `actions/b/action.yml`
       and `WRAP_PATH` = `wrap_text(c2)`, and `VN` is tagged on that commit, T. Asserted:
@@ -996,8 +1005,8 @@ close the gap. Five units in order, one agent each, a commit after each.**
 | Unit | Type | Owns | Does |
 |---|---|---|---|
 | B0 | builder (docs) | `DECISIONS.md` (via `decisions add`), and any doc line that states the pending rule | Before the tests: the RCA entry for section 0.2 (symptom, root cause, why not caught: no fixture edited a callee after the tag, and section 6 never ran the stamp on the real tree before wave 4; fix; prevention: cases 20 to 22 and 24). Whether `docs/` or `AGENTS.md` restate step 4 is [unverified]: grep first, change only a line that is now wrong. |
-| B1 | builder | `tests/run_stamp_tests.py` (cases 20 to 22 and 24), then `scripts/stamp_version.py` (`sweep` only, the two conditions at `:571-576`, plus one module-level helper that returns the refusal's "new since vN; it ships with the next release" sentence, rev 9) | Red first: the four cases fail for the stated reason (case 24 on its first half), output kept in scratch. Then rule 4a of 5.1, the abort before any write included. `check()` and `Gate` are not touched by this unit. |
-| B1b | builder | In this order: `README.md` "What the gate checks" (`:268-272`, item (3) at `:270-272`); `tests/run_stamp_tests.py` (case 25); `scripts/stamp_version.py` (`Gate._problem` only, `:469-491`); one `DECISIONS.md` entry via `decisions add` | **Runs after B1 and depends on it (rev 9).** Case 25(i)'s stamp assertion is rule 4a's refusal, which is B1's: with the clause alone that stamp exits 0 with "pending 1" (measured, `.scratch/sha-stamp/r8probe/runs/probe-patched.out`, run A3), so if that one assertion is still red after the clause, the missing piece is B1, not this unit. **Doc first (rev 9, section 4 item 9):** README item (3) gains "the called workflow or action exists at that SHA". **Red next:** fixtures (i), (ii) and (iv) of case 25 fail for the stated reasons, output kept in scratch; (iii) is a guard and is green before and after. **Then the clause of 5.1a:** one early return after the R2 checks (`:470-478`) and before the diff (`:479`), with 5.1a's two messages (B1's helper for the tag-anchor sentence, `hint()` otherwise). `check()` and `sweep` are not edited, both already call `Gate.problem`. The existing new-call case (`:781-789`) stays green. The entry carries the RCA: symptom, a ref to a target missing at its SHA passes `--check`, `--expect` and the stamp; root cause, R3(a) was specified and built as a diff, and absent equals absent; why not caught, no fixture pinned a target at a commit where it is absent while the diff was empty; fix; prevention, case 25. The entry also says that it **refines** the sentence at `DECISIONS.md:206` (entry of 2026-12-12, "Own inner calls and checkouts are SHA-stamped at release"), "the comment now means byte-identical to vN": byte-identical and present at that SHA. Before B2, so the migration stamp runs on the final checker. |
+| B1 | builder | `tests/run_stamp_tests.py` (cases 20 to 22 and 24), then `scripts/stamp_version.py` (`sweep` only, the two conditions at `:571-576`, plus one module-level helper, signature `(version) -> str`, that returns the refusal's "new since vN; it ships with the next release" sentence, rev 9) | Red first: the four cases fail for the stated reason (case 24 on its first half), output kept in scratch. Then rule 4a of 5.1, the abort before any write included. `check()` and `Gate` are not touched by this unit. |
+| B1b | builder | In this order: `README.md` "What the gate checks" (`:268-272`, item (3) at `:270-272`); `tests/run_stamp_tests.py` (case 25); `scripts/stamp_version.py` (`Gate._problem` only, `:469-491`); one `DECISIONS.md` entry via `decisions add` | **Runs after B1 and depends on it (rev 9).** Case 25(i)'s stamp assertion is rule 4a's refusal, which is B1's: with the clause alone that stamp exits 0 with "pending 1" (measured, `.scratch/sha-stamp/r8probe/runs/probe-patched.out`, run A3), so if that one assertion is still red after the clause, the missing piece is B1, not this unit. **Doc first (rev 9, section 4 item 9):** README item (3) gains "the called workflow or action exists at that SHA". **Red next:** fixtures (i), (ii) and (iv) of case 25 fail for the stated reasons, output kept in scratch; (iii) and (v) are guards and are green before and after. **Then the clause of 5.1a:** one early return after the R2 checks (`:470-478`) and before the diff (`:479`), with 5.1a's two messages (B1's helper for the tag-anchor sentence, `hint()` otherwise). `check()` and `sweep` are not edited, both already call `Gate.problem`. The existing new-call case (`:781-789`) stays green. The entry carries the RCA: symptom, a ref to a target missing at its SHA passes `--check`, `--expect` and the stamp; root cause, R3(a) was specified and built as a diff, and absent equals absent; why not caught, no fixture pinned a target at a commit where it is absent while the diff was empty; fix; prevention, case 25. The entry also says that it **refines** the sentence at `DECISIONS.md:206` (entry of 2026-12-12, "Own inner calls and checkouts are SHA-stamped at release"), "the comment now means byte-identical to vN": byte-identical and present at that SHA. Before B2, so the migration stamp runs on the final checker. |
 | B2 | builder (no hand edit) | `.github/workflows/env-up.yml`, through the stamp only | `python3 scripts/stamp_version.py v7.1.0`. Expected report: "stamped 7, kept 22, pending 0"; the diff is 7 lines in one file. Any other number is a stop, not a retry. |
 | B3 | builder (tests) | `tests/run_stamp_tests.py` (case 23) | Rewrites the stale guard (section 0.5). |
 
@@ -1010,7 +1019,7 @@ these commits irrelevant to `main`; CI sees only the PR head.
 lines and 30
 checkouts by its own `git rev-parse` (every S must be `ec8b54f745389d65bcd412a1269232f197c2a7a3`);
 rule 4a against cases 20 to 22 and 24; R3(a)'s existence clause against case 25, its placement
-against 25(iii) and its two messages against 25(i) and 25(iv); `README.md` "What the gate
+against 25(iii) and 25(v) and its two messages against 25(i) and 25(iv); `README.md` "What the gate
 checks" states the clause; red evidence
 exists; no caller name in the diff or PR text. Then
 a normal squash PR: this change is not a release. The owner pre-approved the squash on critic SHIP
