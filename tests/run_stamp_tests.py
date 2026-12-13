@@ -706,6 +706,61 @@ def test_shallow_clone_is_cannot_verify():
             shutil.rmtree(dst.parent, ignore_errors=True)
 
 
+COUNT_RE = re.compile(r"^own-pins-examined: (\d+)$", re.M)
+
+
+def test_check_prints_own_pins_examined_on_pass_only():
+    # Contract with the fleet workflow-preflight (self_callee.verifier): the count line is the verifier's
+    # proof it examined the pins, so it must appear on the pass path ONLY, immediately before exit 0.
+    # A Makefile that ignores the exit code must not be able to get a bad pin deferred.
+    r, *_ = stamped_repo()
+    try:
+        rc, out = r.run("--check")
+        counts = COUNT_RE.findall(out)
+        examined = re.findall(r"examined (\d+) inner refs", out)
+        check("count line: --check passes", rc, 0)
+        check("count line: exactly one own-pins-examined line", len(counts), 1)
+        check("count line: N equals the 'examined N inner refs' number", counts, examined)
+        check("count line: it is the last line (just before return 0)", out.rstrip().splitlines()[-1],
+              f"own-pins-examined: {examined[0] if examined else '?'}")
+    finally:
+        cleanup(r)
+    # a bad pin: exit 1 and NO count line
+    r = base_repo()
+    try:
+        stamped_repo(r, c0="d" * 40)
+        rc, out = r.run("--check")
+        check("count line: a bad pin fails", rc, 1)
+        check("count line: a bad pin prints no count line", "own-pins-examined" in out, False)
+    finally:
+        cleanup(r)
+    # an --expect mismatch: exit 1 and NO count line
+    r, *_ = stamped_repo()
+    try:
+        rc, out = r.run("--check", "--expect", "v9.9.9")
+        check("count line: an --expect mismatch fails", rc, 1)
+        check("count line: an --expect mismatch prints no count line", "own-pins-examined" in out, False)
+    finally:
+        cleanup(r)
+
+
+def test_shallow_check_prints_no_count_line():
+    r, *_ = stamped_repo()
+    dst = None
+    try:
+        dst = Path(tempfile.mkdtemp(dir=TMP_BASE)) / "clone"
+        subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{r.dir}", str(dst)],
+                       check=True, capture_output=True, env=r.env())
+        p = subprocess.run([sys.executable, str(dst / "scripts" / "stamp_version.py"), "--check"],
+                           cwd=dst, capture_output=True, text=True, env=r.env())
+        check("count line: shallow fails", p.returncode, 1)
+        check("count line: shallow prints no count line", "own-pins-examined" in p.stdout + p.stderr, False)
+    finally:
+        cleanup(r)
+        if dst is not None:
+            shutil.rmtree(dst.parent, ignore_errors=True)
+
+
 def test_expect_fails_on_pending_or_tag_form():
     r, *_ = stamped_repo()
     try:
@@ -1191,6 +1246,8 @@ def main():
         test_check_fails_when_sha_is_not_an_ancestor,
         test_check_fails_on_unknown_sha,
         test_shallow_clone_is_cannot_verify,
+        test_check_prints_own_pins_examined_on_pass_only,
+        test_shallow_check_prints_no_count_line,
         test_expect_fails_on_pending_or_tag_form,
         test_restamp_of_released_version_uses_the_tag_commit,
         test_cycle_is_an_error,
