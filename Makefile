@@ -263,8 +263,10 @@ ci-gate-tests: venv
 
 # Vendored workflow-preflight (scripts/workflow_preflight.py, config .workflow-preflight.json):
 # pinned lint + canary + SHA pins, CI-vs-laptop job parity, reusable-workflow call contracts, and
-# the static half of the secret/variable reference check. No network except the one git ls-remote
-# that verifies a pinned reusable-workflow tag (lint prints a WARNING, never silence, if offline).
+# the static half of the secret/variable reference check. Network: the one git ls-remote that
+# verifies a pinned reusable-workflow tag (lint prints a WARNING, never silence, if offline), and,
+# on a fresh checkout, the pip install that builds .venv for the own-pin verifier (`make
+# version-sweep`, run by lint and calls; self_callee.verifier in .workflow-preflight.json).
 preflight: tools
 	python3 scripts/workflow_preflight.py lint
 	python3 scripts/workflow_preflight.py parity
