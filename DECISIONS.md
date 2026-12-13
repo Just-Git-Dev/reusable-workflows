@@ -210,9 +210,11 @@
 - The plan's Q2 answer, acceptance 5.6 (6) and the wave 3b acceptance carry dated amendments; the original text is kept.
 - `scripts/stamp_version.py --check` prints `own-pins-examined: N` on its pass path only, as the last line before exit 0. A failing exit (bad pin, shallow clone, `--expect` mismatch) prints none, so a Makefile that ignores the exit code cannot get a bad pin deferred. Tests in `tests/run_stamp_tests.py`, shown red first and mutation-checked with the print placed before the verdict.
 - The CI `lint` job checks out with `fetch-depth: 0` (the verifier is `--check`, which refuses a shallow clone), guarded by `tests/run_ci_make_tests.py`.
-- `scripts/workflow_preflight.py` and its companions are re-vendored with the canonical `vendor.sh`, never hand-edited.
+- `scripts/workflow_preflight.py` and its companions are re-vendored with the canonical `vendor.sh`, never hand-edited. The re-vendor also brings in code the canonical tool gained since the last vendoring: a `secret-reads` subcommand, and `scripts/command_calls.py` with its tests (about 1,670 lines). `make preflight` does not run `secret-reads`.
 
-**Consequence.** v7.2.0 waits for this change to be on `main` (wave 3b precedes the stamp, because `scripts/` is runtime).
+**Consequence.** v7.2.0 waits for this change to be on `main` (wave 3b precedes the stamp, because `scripts/` is runtime). Between a stamp merge and its tag, the CI `lint` job now goes red through `VERIFIER_FAILED`, as `version-sweep` already does. The `make zizmor` step after preflight in that job is then skipped, so zizmor gives no signal on such PRs.
+
+**CodeQL alerts 26 and 28 (`py/clear-text-logging-sensitive-data`), dismissed as false positives (owner, 2026-12-13).** Both alerts sit on the `print()` calls in the vendored `finish()`. In the PR's SARIF (analysis 2385887412), each of the four taint sources is the NAME `secret_reads`: the config key, its waivers, a constant and the `SecretReads` class. Every printed value is a finding code, a workflow:job id, a file:line, or a string read statically from the repo's YAML or config. The tool never resolves a secret and never reads one. This departs from the owner's 2026-12-12 choice of a code fix for alert 27, and the owner chose it knowingly. Alert 27 had a real data path that could be restructured. Here the only "fix" would rename a public config key so the CodeQL name heuristic stops matching it. Every repo that vendors the tool will raise the same two alerts.
 
 ## 2026-12-13 — release/v* branches get a ruleset mirroring main (PR only, merge commit only, no delete/force-push)
 
