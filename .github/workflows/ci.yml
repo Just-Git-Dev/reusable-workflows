@@ -170,13 +170,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history and tags: the stamp check compares inner SHA pins against the tag's
+          # (or HEAD's) tree, and a shallow clone makes that CANNOT-VERIFY.
+          fetch-depth: 0
           persist-credentials: false
 
-      # Two failure modes, one script. On a PR this only asserts the tree agrees with
-      # ITSELF, so an unrelated PR is never failed by a release happening. On a tag push
-      # (EXPECT set) it additionally asserts the tree agrees with the TAG — the moment a
-      # skipped sweep would otherwise ship docs pinned to the previous release and
-      # workflows stamped with a version nobody can use.
+      # Two failure modes, one script. On a PR this asserts the tree agrees with ITSELF. On a
+      # tag push (EXPECT set) it additionally asserts the tree agrees with the TAG — the moment
+      # a skipped sweep would otherwise ship docs pinned to the previous release and workflows
+      # stamped with a version nobody can use.
+      # WINDOW RULE (Q6b): between a stamp PR's merge and its tag there is no tag to compare
+      # against, so inner SHA pins are checked against HEAD and a PR that changes released code
+      # is held red until the tag is cut (release.yml), then "Update branch" or re-run the
+      # check. PRs touching only docs, tests or plans still pass. This replaces the earlier
+      # promise that an unrelated PR is never failed by a release happening.
       - name: Check the sweep
         env:
           EXPECT: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
@@ -322,6 +329,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history and tags: env-up's structure case 16 runs `stamp_version.py --check`,
+          # which is CANNOT-VERIFY on a shallow clone (same reason as the version-sweep job).
+          fetch-depth: 0
           persist-credentials: false
 
       # shellcheck lints these bodies but never runs them — which is how the

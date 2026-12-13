@@ -10,10 +10,11 @@ rules:
   unpinned-uses:
     config:
       policies:
-        # Fleet ruling 2: calls into the fleet's own reusable workflows may be pinned to a tag.
-        # zizmor can only say "any ref"; the exact vX.Y.Z-or-SHA rule is enforced by
-        # workflow-preflight `lint`/`calls` (make preflight).
-        Just-Git-Dev/reusable-workflows/*: ref-pin
+        # Fleet ruling 2 (tag pin allowed for the fleet's own reusable workflows) is superseded for
+        # THIS repo's own files only: DECISIONS.md 2026-12-12 "Own inner calls and checkouts are
+        # SHA-stamped at release" (owner Q8). Own refs here must be a full commit SHA; the matching
+        # `# vX.Y.Z` == WORKFLOW_VERSION check is scripts/check_pinned_actions.py (make pinned).
+        Just-Git-Dev/reusable-workflows/*: hash-pin
         # Everything else third-party is pinned to a full commit SHA.
         "*": hash-pin
   template-injection:

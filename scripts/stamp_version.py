@@ -312,57 +312,400 @@ def scan(root: Path) -> Report:
 
 
 # ---------------------------------------------------------------------------
+# SHA-stamped inner calls and checkouts (plans/2026-12-12-sha-stamp-inner-pins.md, 5.1-5.3)
+#
+# A release pins this repo's OWN inner calls (its composite actions and reusable workflows) and its
+# own checkouts to a commit SHA with a `# vN` comment, not a tag name: a tag cannot exist before the
+# commit that holds the pin, a SHA can. The comment means "byte-identical to vN", not "this SHA is
+# tag vN". A pin is TRUE when (R1) its comment equals the file's WORKFLOW_VERSION, (R2) the SHA is an
+# ancestor of the release commit, (R3) the tree at the SHA is the release's tree: the pinned path is
+# identical and so is every other path, except the files the stamp itself rewrites and NON_RUNTIME.
+
+OWN = "Just-Git-Dev/reusable-workflows"
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+INNER_RE = re.compile(
+    r"^[ \t]*(?:-[ \t]+)?uses:[ \t]*['\"]?" + re.escape(OWN) + r"/"
+    r"(?P<target>\.github/workflows/[A-Za-z0-9._-]+\.yml|actions/[A-Za-z0-9._-]+)"
+    r"@(?P<ref>[^\s'\"#]+)(?P<close>['\"]?)(?:[ \t]+#[ \t]*(?P<comment>\S+))?"
+)
+SOURCE_RE = re.compile(
+    r"^(?P<indent>[ \t]+)WORKFLOW_SOURCE_SHA:[ \t]*(?P<ref>[^\s#]+)(?:[ \t]+#[ \t]*(?P<comment>\S+))?[ \t]*$",
+    re.M,
+)
+SOURCE_REF_RE = re.compile(r"^\$\{\{\s*env\.WORKFLOW_SOURCE_SHA\s*\}\}$")
+SOURCE_REF = "${{ env.WORKFLOW_SOURCE_SHA }}"
+
+# Paths that may differ between S and the release without making a pin untrue (R3b), each with the
+# reason: nothing run from an action or a checkout reads them. Same pattern as COVERAGE_EXEMPT.
+NON_RUNTIME = {
+    "DECISIONS.md": "decision log; never read by a workflow or action",
+    "DECISIONS-ARCHIVE.md": "decision log archive",
+    "TODO.md": "work list; never read by a workflow or action",
+    "TODO-ARCHIVE.md": "work list archive",
+    "plans/": "design notes",
+    "tests/": "the repo's own tests; not run from a checkout of a release",
+}
+
+
+def parse_inner_ref(line: str) -> dict | None:
+    """The own-repo call on `line` as {target, kind, ref, comment}, or None (not ours / commented out)."""
+    m = INNER_RE.match(line)
+    if not m:
+        return None
+    ref = m.group("ref")
+    return {"target": m.group("target"), "kind": "sha" if SHA_RE.match(ref) else "tag",
+            "ref": ref, "comment": m.group("comment")}
+
+
+def find_source(text: str) -> tuple[str, str | None] | None:
+    m = SOURCE_RE.search(text)
+    return (m.group("ref"), m.group("comment")) if m else None
+
+
+def own_checkouts(text: str) -> list[tuple[int, str | None]]:
+    """[(line_no, ref value or None)] for each checkout step of this repo in a workflow text."""
+    lines = text.splitlines()
+
+    def ind(s: str) -> int:
+        return len(s) - len(s.lstrip())
+
+    out = []
+    for i, line in enumerate(lines):
+        if f"repository: {OWN}" not in line or line.lstrip().startswith("#"):
+            continue
+        j = i
+        while j > 0 and not (re.match(r"\s*-\s", lines[j]) and ind(lines[j]) < ind(line)):
+            j -= 1
+        k = i + 1
+        while k < len(lines) and not (lines[k].strip() and ind(lines[k]) <= ind(lines[j])):
+            k += 1
+        m = re.search(r"^\s*ref:[ \t]*(?P<v>.*?)(?:[ \t]+#.*)?$", "\n".join(lines[j:k]), re.M)
+        out.append((i + 1, m.group("v") if m else None))
+    return out
+
+
+def _git(root: Path, *args: str, text: bool = True) -> subprocess.CompletedProcess:
+    # Scrub GIT_* so a run inside a git hook still reads THIS repo.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=text, env=env)
+
+
+def is_shallow(root: Path) -> bool:
+    r = _git(root, "rev-parse", "--is-shallow-repository")
+    return r.returncode != 0 or r.stdout.strip() != "false"
+
+
+def resolve_commit(root: Path, rev: str) -> str | None:
+    r = _git(root, "rev-parse", "-q", "--verify", f"{rev}^{{commit}}")
+    out = r.stdout.strip()
+    return out if r.returncode == 0 and SHA_RE.match(out) else None
+
+
+def blob_at(root: Path, rev: str, path: str) -> str | None:
+    r = _git(root, "show", f"{rev}:{path}", text=False)
+    return r.stdout.decode(errors="replace") if r.returncode == 0 else None
+
+
+def exists_at(root: Path, rev: str, path: str) -> bool:
+    return _git(root, "cat-file", "-e", f"{rev}:{path}").returncode == 0
+
+
+def is_non_runtime(path: str) -> bool:
+    return any(path == k or (k.endswith("/") and path.startswith(k)) for k in NON_RUNTIME)
+
+
+def callee_order(texts: dict[str, str]) -> list[str]:
+    """Workflows callees-first. A call cycle cannot be layered, so it is an error."""
+    graph = {}
+    for name, text in texts.items():
+        refs = (parse_inner_ref(line) for line in text.splitlines())
+        graph[name] = [r["target"] for r in refs if r and r["target"].startswith(".github/workflows/")]
+    order, state = [], {}
+
+    def visit(n: str, trail: list[str]) -> None:
+        if state.get(n) == 2:
+            return
+        if state.get(n) == 1:
+            loop = trail[trail.index(n):] + [n]
+            raise SystemExit("::error::workflow call cycle, so the refs cannot be layered: " + " -> ".join(loop))
+        state[n] = 1
+        for d in graph[n]:
+            if d in graph:
+                visit(d, trail + [n])
+        state[n] = 2
+        order.append(n)
+
+    for n in sorted(graph):
+        visit(n, [])
+    return order
+
+
+class Gate:
+    """R2 and R3 for a pin, measured against the commit that is (or will be) the release."""
+
+    def __init__(self, root: Path, version: str):
+        self.root, self.version = root, version
+        self.tag = resolve_commit(root, f"refs/tags/{version}")
+        self.anchor = self.tag or resolve_commit(root, "HEAD")
+        self.rewrite = {_rel(p, root) for p in doc_files(root) + reusables()}
+        self._cache: dict[tuple[str, str | None], str | None] = {}
+
+    def where(self) -> str:
+        return f"tag {self.version} ({self.anchor})" if self.tag else f"HEAD ({self.anchor})"
+
+    def hint(self) -> str:
+        if self.tag:
+            return f"; tag {self.version} is at {self.anchor} and the pin must match that tree"
+        return (f"; {self.version} is stamped but not tagged. Cut the release, or re-stamp in this "
+                f"change with `make release-stamp VERSION={self.version}`")
+
+    def problem(self, sha: str, target: str | None) -> str | None:
+        """Why `sha` is not a true pin of `target` (None = a path-less pin), or None when it is."""
+        key = (sha, target)
+        if key not in self._cache:
+            self._cache[key] = self._problem(sha, target)
+        return self._cache[key]
+
+    def _problem(self, sha: str, target: str | None) -> str | None:
+        if self.anchor is None:
+            return "cannot resolve HEAD"
+        if resolve_commit(self.root, sha) is None:
+            return f"{sha} is not a commit in this repository's history (R2)"
+        anc = _git(self.root, "merge-base", "--is-ancestor", sha, self.anchor).returncode
+        if anc == 1:
+            return f"{sha} is not an ancestor of {self.where()} (R2)"
+        if anc != 0:
+            return f"cannot test whether {sha} is an ancestor of {self.anchor}"
+        if target and not exists_at(self.root, sha, target):  # R3(a)'s existence clause (absent == absent is no pin)
+            msg = f"{target} does not exist at {sha} (R3a)"
+            if self.tag and not exists_at(self.root, self.anchor, target):
+                return f"{msg}; {new_since_sentence(self.version)}"
+            return f"{msg}{self.hint()}"
+        r = _git(self.root, "diff", "--name-only", "-z", sha, self.anchor)
+        if r.returncode != 0:
+            return f"cannot diff {sha} against {self.anchor}"
+        paths = [p for p in r.stdout.split("\0") if p]
+        own = [p for p in paths if target and (p == target or p.startswith(target + "/"))]
+        if own:
+            return f"{target} at {sha} differs from {self.where()}: {own[0]} (R3a){self.hint()}"
+        other = [p for p in paths if p not in self.rewrite and not is_non_runtime(p)]
+        if other:
+            more = f" (+{len(other) - 3} more)" if len(other) > 3 else ""
+            return (f"the tree at {sha} is not {self.where()}'s: {', '.join(other[:3])}{more} "
+                    f"changed since (R3b){self.hint()}")
+        return None
+
+
+def stamp_source(text: str, value: str, version: str) -> tuple[str, bool]:
+    """Set `WORKFLOW_SOURCE_SHA: <value>  # <version>`, adding it under WORKFLOW_VERSION if absent."""
+    line = f"WORKFLOW_SOURCE_SHA: {value}  # {version}"
+    if SOURCE_RE.search(text):
+        new = SOURCE_RE.sub(lambda mm: f"{mm.group('indent')}{line}", text, count=1)
+        return new, new != text
+    v = STAMP_RE.search(text)
+    if not v:
+        raise SystemExit("::error::cannot add WORKFLOW_SOURCE_SHA: the workflow has no WORKFLOW_VERSION")
+    return text[:v.end()] + f"\n{v.group('indent')}{line}" + text[v.end():], True
+
+
+# ---------------------------------------------------------------------------
 # entry points
 
 
+def _cannot_verify_if_shallow(what: str) -> int | None:
+    if is_shallow(ROOT):
+        print(f"::error::CANNOT-VERIFY: this clone is shallow (or git cannot say), so {what} cannot be "
+              f"checked against history. Run: git fetch --unshallow --tags")
+        return 1
+    return None
+
+
+def new_since_sentence(version: str) -> str:
+    """Why a call to something added after tag `version` cannot be pinned in that release (Q3-X).
+    `<next>` is printed as written: the script cannot know the next release's number."""
+    return f"new since {version}; it ships with the next release: `make release-stamp VERSION=<next>`"
+
+
 def sweep(version: str) -> int:
+    shallow = _cannot_verify_if_shallow("the inner pins")
+    if shallow:
+        return shallow
+    gate = Gate(ROOT, version)
+    if gate.anchor is None:
+        raise SystemExit("::error::cannot resolve HEAD; the inner pins need a commit to name")
+    paths = reusables()
+    texts = {_rel(p, ROOT): p.read_text() for p in paths}
+    callee_order(texts)  # a cycle stops the run before anything is written
+    new = dict(texts)
+
+    # 1. today's sweep: WORKFLOW_VERSION and RELEASE_FLOW_TREE
     touched = 0
-    for path in reusables():
-        text = path.read_text()
-        new, changed = stamp_workflow(text, version)
+    for name in sorted(new):
+        new[name], changed = stamp_workflow(new[name], version)
         if changed:
-            path.write_text(new)
             touched += 1
-            print(f"  stamped {_rel(path, ROOT)}")
     tree = current_tree(ROOT)
     trees = 0
-    for path in reusables():
-        text = path.read_text()
-        if find_tree(text) is None:
+    for name in sorted(new):
+        if find_tree(new[name]) is None:
             continue
         if tree is None:
-            raise SystemExit(f"::error::{_rel(path, ROOT)} carries RELEASE_FLOW_TREE but "
+            raise SystemExit(f"::error::{name} carries RELEASE_FLOW_TREE but "
                              f"`git rev-parse HEAD:{TREE_PATH}` fails: commit {TREE_PATH}/ first.")
-        new, changed = stamp_tree(text, tree)
-        if changed:
-            path.write_text(new)
-            trees += 1
-            print(f"  tree    {_rel(path, ROOT)} -> {tree}")
+        new[name], changed = stamp_tree(new[name], tree)
+        trees += changed
+
+    # Rule 4a: under a tag anchor a call to a target that does not exist at the tag cannot be pinned in
+    # this release. Collect every one and refuse the whole run before anything is printed or written.
+    if gate.tag:
+        refused = []
+        for name in sorted(new):
+            v = find_stamp(new[name]) or version
+            for i, line in enumerate(new[name].split("\n"), 1):
+                ref = parse_inner_ref(line)
+                if ref is None or exists_at(ROOT, gate.anchor, ref["target"]):
+                    continue
+                if not (ref["kind"] == "sha" and ref["comment"] == v and gate.problem(ref["ref"], ref["target"]) is None):
+                    refused.append(f"  {name}:{i} -> {ref['target']}")
+        if refused:
+            print(f"::error::{len(refused)} inner call(s) to a target that does not exist at tag {version} "
+                  f"({gate.anchor}); {new_since_sentence(version)}")
+            for r in refused:
+                print(r)
+            return 1
+
+    # 2. WORKFLOW_SOURCE_SHA: path-less, so only R2 and R3b apply
+    stamped = kept = pending = 0
+    for name in sorted(new):
+        src = find_source(new[name])
+        if src is None and not own_checkouts(new[name]):
+            continue
+        if src and SHA_RE.match(src[0]) and src[1] == version and gate.problem(src[0], None) is None:
+            kept += 1
+            continue
+        new[name], _ = stamp_source(new[name], gate.anchor, version)
+        stamped += 1
+        print(f"  source  {name} -> {gate.anchor}")
+
+    # 3. own inner calls, callees first so a workflow's final text is known when its callers are judged
+    final = lambda t: new[t] if t in new else ((ROOT / t).read_text() if (ROOT / t).is_file() else None)  # noqa: E731
+    for name in callee_order(new):
+        lines = new[name].split("\n")
+        v = find_stamp(new[name]) or version
+        for i, line in enumerate(lines):
+            ref = parse_inner_ref(line)
+            if ref is None:
+                continue
+            tgt = ref["target"]
+            # under a tag anchor the callee is judged as released (T), never as edited since (rule 4a)
+            fin = final(tgt) if tgt.startswith(".github/workflows/") and not gate.tag else None
+            if (ref["kind"] == "sha" and ref["comment"] == v and gate.problem(ref["ref"], tgt) is None
+                    and (fin is None or blob_at(ROOT, ref["ref"], tgt) == fin)):
+                kept += 1
+                continue
+            writable = exists_at(ROOT, gate.anchor, tgt) and (
+                gate.tag or not tgt.startswith(".github/workflows/")
+                or (fin is not None and blob_at(ROOT, gate.anchor, tgt) == fin))
+            if not writable:
+                pending += 1
+                print(f"  deferred {name}:{i + 1} -> {tgt} (its content is not final at {gate.anchor} yet)")
+                continue
+            m = INNER_RE.match(line)
+            lines[i] = line[:m.start("ref")] + gate.anchor + m.group("close") + f"  # {v}" + line[m.end():]
+            stamped += 1
+            print(f"  pinned  {name}:{i + 1} -> {tgt}@{gate.anchor}")
+        new[name] = "\n".join(lines)
+
+    for name in sorted(new):
+        if new[name] != texts[name]:
+            (ROOT / name).write_text(new[name])
+            print(f"  wrote   {name}")
+
+    # 4. doc pins stay in tag form: a doc cannot know the SHA of the release it is part of
     pins = 0
-    for path in pin_files(ROOT):
+    for path in doc_files(ROOT):
         text = path.read_text()
-        new, n = bump_pins(text, version)
+        out, n = bump_pins(text, version)
         if n:
-            path.write_text(new)
+            path.write_text(out)
             pins += n
             print(f"  bumped  {_rel(path, ROOT)} ({n} pin{'s' if n > 1 else ''})")
     print(f"\nswept to {version}: {touched} workflow stamp(s), {trees} tree stamp(s), {pins} doc pin(s)")
+    print(f"inner pins at {gate.where()}: stamped {stamped}, kept {kept}, pending {pending}")
+    if pending:
+        print("next: commit this round and run the stamp again (`make release-stamp VERSION="
+              f"{version}` does both)")
     return 0
 
 
 def check(expect: str | None) -> int:
+    shallow = _cannot_verify_if_shallow("the inner pins")
+    if shallow:
+        return shallow
     report = scan(ROOT)
     report.problems += tree_problems(report.trees, current_tree(ROOT) if report.trees else None)
     cov_problems, cov_examined = scan_coverage(ROOT)
+    version = expect or report.version
+
+    ref_problems, inner, checkouts = [], 0, 0
+    gate = Gate(ROOT, version) if version else None
+    for path in reusables():
+        name, text = _rel(path, ROOT), path.read_text()
+        v = find_stamp(text)
+        for i, line in enumerate(text.splitlines(), 1):
+            ref = parse_inner_ref(line)
+            if ref is None:
+                continue
+            inner += 1
+            where = f"{name}:{i}"
+            if ref["kind"] == "tag":
+                if expect:
+                    ref_problems.append(f"{where}: {ref['target']}@{ref['ref']} is still in tag form; "
+                                        f"run `make release-stamp VERSION={expect}`")
+            elif ref["comment"] != v:
+                ref_problems.append(f"{where}: comment is {ref['comment']!r} but the file's WORKFLOW_VERSION "
+                                    f"is {v!r} (R1)")
+            elif gate and (why := gate.problem(ref["ref"], ref["target"])):
+                ref_problems.append(f"{where}: {why}")
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        name, text = _rel(path, ROOT), path.read_text()
+        steps = own_checkouts(text)
+        if not steps:
+            continue
+        checkouts += len(steps)
+        for line_no, got in steps:
+            if got is None or not SOURCE_REF_RE.match(got):
+                ref_problems.append(f"{name}:{line_no}: checkout of this repo reads `ref: {got}`; it must read "
+                                    f"`ref: {SOURCE_REF}` (WORKFLOW_SOURCE_SHA, stamped at release)")
+        src, v = find_source(text), find_stamp(text)
+        if src is None:
+            ref_problems.append(f"{name}: checks this repo out but has no WORKFLOW_SOURCE_SHA")
+        elif not SHA_RE.match(src[0]) or src[1] != v:
+            ref_problems.append(f"{name}: WORKFLOW_SOURCE_SHA must be a 40-hex SHA with `# {v}`, got "
+                                f"{src[0]!r} # {src[1]!r} (R1)")
+        elif gate and (why := gate.problem(src[0], None)):
+            ref_problems.append(f"{name}: WORKFLOW_SOURCE_SHA: {why}")
+    print(f"examined {inner} inner refs, {checkouts} checkouts")
+    if inner == 0 or checkouts == 0:
+        ref_problems.append("nothing to check: no inner refs or no checkouts found (the scan is broken)")
+
+    bad = False
     if cov_problems:
+        bad = True
         print(f"::error::pin coverage gap ({cov_examined} tracked files examined):")
         for p in cov_problems:
             print(f"  {p}")
-        return 1
     if report.problems:
+        bad = True
         print(f"::error::version sweep is stale — run: python3 scripts/stamp_version.py {report.version}")
         for p in report.problems:
             print(f"  {p}")
+    if ref_problems:
+        bad = True
+        print("::error::inner pins are not true (run `make release-stamp VERSION=<vN>`):")
+        for p in dict.fromkeys(ref_problems):
+            print(f"  {p}")
+    if bad:
         return 1
     if expect and report.version != expect:
         print(

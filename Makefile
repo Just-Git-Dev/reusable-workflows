@@ -136,6 +136,26 @@ version-sweep: venv
 	@export EXPECT; \
 	$(PY) scripts/stamp_version.py --check $${EXPECT:+--expect "$$EXPECT"}
 
+# Stamp a release: one `stamp_version.py vN` round per pass with a commit between
+# (`release: stamp vN (round k)`), until a round reports "pending 0" (the stamp's own report line,
+# see tests/run_stamp_tests.py pending_of); gives up after 5 rounds, then runs the release gate
+# check. Run on a branch from main; merge the result by merge commit.
+release-stamp: venv
+	@[ -n "$(VERSION)" ] || { echo "usage: make release-stamp VERSION=vX.Y.Z"; exit 2; }; \
+	mkdir -p .scratch; out=.scratch/release-stamp.out; k=1; \
+	while [ $$k -le 5 ]; do \
+	  $(PY) scripts/stamp_version.py "$(VERSION)" > $$out 2>&1; rc=$$?; cat $$out; [ $$rc -eq 0 ] || exit $$rc; \
+	  git add -A; \
+	  git diff --cached --quiet || git commit -q -m "release: stamp $(VERSION) (round $$k)"; \
+	  if grep -qiE 'pending[^0-9]{0,3}0([^0-9]|$$)|(^|[^0-9])0 pending' $$out; then \
+	    rm -f $$out; \
+	    exec $(PY) scripts/stamp_version.py --check --expect "$(VERSION)"; \
+	  fi; \
+	  k=$$((k+1)); \
+	done; \
+	rm -f $$out; \
+	echo "release-stamp: still pending after 5 rounds"; exit 1
+
 stamp-tests: venv
 	$(PY) tests/run_stamp_tests.py
 

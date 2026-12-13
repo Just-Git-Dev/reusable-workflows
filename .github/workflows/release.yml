@@ -25,6 +25,15 @@ name: Release
 # belt-and-braces on top of one. docs/... and README.md's "Cutting a release"
 # section say the same thing; keep them in sync if this changes.
 #
+# THE WINDOW RULE (Q6b, plans/2026-12-12-sha-stamp-inner-pins.md): once a release is stamped on
+# `main` but its tag does not exist yet, `version-sweep` compares inner SHA pins against HEAD, so a
+# PR that changes released code is held red until this workflow cuts the tag (then "Update branch"
+# or re-run its check). Dispatch this straight after the stamp PR merges; PRs touching only docs,
+# tests or plans are never held.
+#
+# BACKPORTS (Q7): `branch` defaults to `main` and accepts only `main` or `release/v<N>`; the stamp
+# rounds for a backport run on a branch from `release/v<N>` and merge into it by merge commit.
+#
 # The release ritual is therefore: merge the stamp_version.py PR to `main`,
 # then run this workflow via `workflow_dispatch` (Actions tab or `gh workflow
 # run release.yml -f version=vX.Y.Z`) instead of `git tag && git push --tags`.
@@ -35,6 +44,11 @@ on:
       version:
         description: "Version to release, e.g. v1.2.3 — must already be stamped on main via scripts/stamp_version.py in a merged PR"
         required: true
+        type: string
+      branch:
+        description: "Branch to cut from: main (default) or a backport branch release/v<N>"
+        required: false
+        default: main
         type: string
 
 permissions:
@@ -57,22 +71,35 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ inputs.branch }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Validate version format
+        env:
+          VERSION: ${{ inputs.version }}
+          BRANCH: ${{ inputs.branch }}
         run: |
-          VERSION="${{ inputs.version }}"
+          # main|release/v<N> and nothing else (the case is the coarse gate, the regex the exact one)
+          case "$BRANCH" in
+            main|release/v[0-9]*) ;;
+            *) echo "::error::branch must be main or release/v<N>, got: $BRANCH"; exit 1 ;;
+          esac
+          if [[ ! "$BRANCH" =~ ^(main|release/v[0-9]+)$ ]]; then
+            echo "::error::branch must be main or release/v<N>, got: $BRANCH"
+            exit 1
+          fi
           if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::version must look like vX.Y.Z, got: $VERSION"
             exit 1
           fi
 
       - name: Refuse to re-cut an existing tag
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          if git rev-parse "${{ inputs.version }}" >/dev/null 2>&1; then
-            echo "::error::tag ${{ inputs.version }} already exists — releases are immutable, cut a new version instead"
+          if git rev-parse "$VERSION" >/dev/null 2>&1; then
+            echo "::error::tag $VERSION already exists — releases are immutable, cut a new version instead"
             exit 1
           fi
 
@@ -82,10 +109,36 @@ jobs:
       # Any failure here creates no tag and publishes nothing — never skip,
       # never warn-and-continue.
       - name: Gate — tree must already agree with the version being cut
-        run: python3 scripts/stamp_version.py --check --expect "${{ inputs.version }}"
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/stamp_version.py --check --expect "$VERSION"
 
       - name: Run stamp-sweep tests
         run: python3 tests/run_stamp_tests.py
+
+      # Read back BEFORE the tag exists (tags are immutable: a check after the push can only leave
+      # a bad tag and no Release). Every distinct stamped S in the commit that will be tagged (own
+      # `uses: ...@<sha>` lines and WORKFLOW_SOURCE_SHA values) must be HEAD or an ancestor of it.
+      # HEAD is the branch tip already on GitHub and the checkout is full-depth, so local ancestry
+      # establishes "on GitHub and behind the tag" with no API call to retry. Zero examined is a failure.
+      - name: Read back — every stamped SHA is an ancestor of the commit to tag
+        run: |
+          shas="$(git grep -hEo -e 'reusable-workflows[A-Za-z0-9_./-]*@[0-9a-f]{40}' \
+                                 -e 'WORKFLOW_SOURCE_SHA: *[0-9a-f]{40}' HEAD -- .github \
+                  | grep -Eo '[0-9a-f]{40}$' | sort -u || true)"
+          head_sha="$(git rev-parse HEAD)"
+          examined=0
+          for S in $shas; do
+            if ! git merge-base --is-ancestor "$S" "$head_sha"; then
+              echo "::error::S $S is not HEAD or an ancestor of $head_sha (missing, or on another branch)"; exit 1
+            fi
+            examined=$((examined + 1))
+          done
+          echo "read-back: examined $examined distinct stamped SHA(s) behind $head_sha"
+          if [ "$examined" -eq 0 ]; then
+            echo "::error::read-back examined 0 stamped SHAs; the commit to tag should carry at least one, so this is a broken scan or an unstamped tree (a tag-form release/v<N> branch cannot be released yet)"
+            exit 1
+          fi
 
       # The checkout persists no credentials (zizmor artipacked), so the push carries the job
       # token itself, for this one command only. Without it: "could not read Username" (v4.0.0
@@ -93,19 +146,21 @@ jobs:
       - name: Create and push the tag
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a "${{ inputs.version }}" -m "Release ${{ inputs.version }}"
+          git tag -a "$VERSION" -m "Release $VERSION"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$auth"
           git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
-            push origin "${{ inputs.version }}"
+            push origin "$VERSION"
 
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
         run: |
-          gh release create "${{ inputs.version }}" \
-            --title "${{ inputs.version }}" \
+          gh release create "$VERSION" \
+            --title "$VERSION" \
             --generate-notes

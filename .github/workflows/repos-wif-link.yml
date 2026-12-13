@@ -9,7 +9,7 @@
 # registered SA that the register does not list are REPORTED (unregistered-binding), never removed.
 # Contract and action list: docs/repos-register.md. Page: docs/repos-wif-link.md.
 #
-# Caller example (pin the tag; the planner is fetched at the version stamped in WORKFLOW_VERSION):
+# Caller example (pin the tag; the planner is fetched at the commit stamped in WORKFLOW_SOURCE_SHA):
 #   jobs:
 #     wif-link:
 #       uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-wif-link.yml@vX.Y.Z
@@ -62,6 +62,7 @@ env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
   WORKFLOW_VERSION: v7.1.0
+  WORKFLOW_SOURCE_SHA: ec8b54f745389d65bcd412a1269232f197c2a7a3  # v7.1.0
 
 defaults:
   run:
@@ -100,11 +101,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Checkout the planner at this workflow's version
+      - name: Checkout the planner at this workflow's stamped commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Just-Git-Dev/reusable-workflows
-          ref: ${{ env.WORKFLOW_VERSION }}
+          ref: ${{ env.WORKFLOW_SOURCE_SHA }}
           path: .repos-src
           persist-credentials: false
 

@@ -565,14 +565,25 @@ def structure_cases():
     uses = {j: v["uses"] for j, v in jobs.items() if "uses" in v}
     import stamp_version
     ver = re.search(r"WORKFLOW_VERSION:\s*(v\d+\.\d+\.\d+)", text).group(1)
-    pat = re.compile(r"^Just-Git-Dev/reusable-workflows/\.github/workflows/[A-Za-z0-9._-]+\.yml@(v\d+\.\d+\.\d+)$")
+    # Own nested refs are `@<40 hex>  # <WORKFLOW_VERSION>` (the stamp writes them); a tag name fails.
+    pat = re.compile(r"^Just-Git-Dev/reusable-workflows/\.github/workflows/[A-Za-z0-9._-]+\.yml@([0-9a-f]{40})$")
+    raw_uses = {m.group(1): m.group(2) for m in re.finditer(r"^\s+uses: (\S+@\S+)(.*)$", text, re.M)}
     want = {"f9-environments": "repos-environments", "f6-service-accounts": "repos-service-accounts",
             "f5-wif-link": "repos-wif-link", "f7-deploy-scope": "repos-deploy-scope", "f8-secrets": "repos-secrets",
             "domain-mappings": "cloud-run-domain-mapping", "turnstile": "ensure-turnstile"}
     check("16 seven nested uses: of the right workflows", set(uses) == set(want)
           and all(f"/{want[j]}.yml@" in u for j, u in uses.items()), uses)
-    check("16 each nested pin matches the stamp and stamp_version.PIN_RE",
-          all(pat.match(u).group(1) == ver and stamp_version.PIN_RE.search(u) for u in uses.values()), (ver, uses))
+    check("16 each nested pin is a full SHA whose raw-line comment is the stamp",
+          all(pat.match(u) and re.fullmatch(rf"\s+#\s+{re.escape(ver)}\s*", raw_uses.get(u, "")) for u in uses.values()),
+          (ver, uses, raw_uses))
+    sha_stamp = re.search(r"^  WORKFLOW_SOURCE_SHA: ([0-9a-f]{40}) +# (v\d+\.\d+\.\d+)$", text, re.M)
+    check("16 WORKFLOW_SOURCE_SHA is stamped beside WORKFLOW_VERSION", bool(sha_stamp) and sha_stamp.group(2) == ver,
+          sha_stamp)
+    own_co = [s for j in jobs.values() for s in j.get("steps", [])
+              if (s.get("with") or {}).get("repository") == "Just-Git-Dev/reusable-workflows"]
+    check("16 every checkout of this repo reads WORKFLOW_SOURCE_SHA (3 of them)",
+          len(own_co) == 3 and all(s["with"].get("ref") == "${{ env.WORKFLOW_SOURCE_SHA }}" for s in own_co),
+          [s.get("with") for s in own_co])
     r = subprocess.run([sys.executable, str(ROOT / "scripts" / "stamp_version.py"), "--check"],
                        capture_output=True, text=True, cwd=ROOT)
     check("16 stamp_version.py --check passes", r.returncode == 0, r.stdout + r.stderr)

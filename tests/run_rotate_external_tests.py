@@ -33,7 +33,8 @@ from action_steps import ACTIONS, action_steps, extract_action_step  # noqa: E40
 ROOT = Path(__file__).resolve().parent.parent
 WRAPPER = ROOT / ".github" / "workflows" / "rotate-external-secret.yml"
 ACTION = ACTIONS / "rotate-external-secret"
-WRAPPER_USES = re.compile(r"^Just-Git-Dev/reusable-workflows/actions/rotate-external-secret@v\d+\.\d+\.\d+$")
+WRAPPER_USES = re.compile(r"^Just-Git-Dev/reusable-workflows/actions/rotate-external-secret@\S+$")  # any REMOTE ref
+WRAPPER_RAW = re.compile(r"^\s+uses: \S+/reusable-workflows/actions/rotate-external-secret@([0-9a-f]{40})(\s+#\s+(v\d+\.\d+\.\d+)\s*)$", re.M)
 EXPR = re.compile(r"\$\{\{.*?\}\}", re.S)
 NOW = 1_800_000_000
 H, D = 3600, 86400
@@ -602,6 +603,10 @@ def wrapper_cases():
     calls = [s for s in steps if WRAPPER_USES.match(s.get("uses", ""))]
     check("the wrapper calls the action by its REMOTE vX.Y.Z ref", len(calls) == 1, [s.get("uses") for s in steps])
     check("no inline run: steps", not any("run" in s for s in steps))
+    raw = WRAPPER.read_text()
+    m, ver = WRAPPER_RAW.search(raw), re.search(r"^  WORKFLOW_VERSION: (v\d+\.\d+\.\d+)$", raw, re.M)
+    check("the action ref is `@<40 hex>  # <WORKFLOW_VERSION>` on the raw line (a tag name fails)",
+          bool(m and ver) and m.group(3) == ver.group(1), [l for l in raw.splitlines() if "actions/rotate-external-secret@" in l])
     check("permissions: contents read only", doc.get("permissions") == {"contents": "read"}, doc.get("permissions"))
     check("concurrency group rotate-external-<worker_script>-<slot_a>, no cancel",
           doc["concurrency"] == {"group": "rotate-external-${{ inputs.worker_script }}-${{ inputs.slot_a }}", "cancel-in-progress": False}, doc.get("concurrency"))

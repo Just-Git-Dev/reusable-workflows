@@ -18,7 +18,7 @@ Do **not** read the workflow YAML to learn a contract. The files run to ~20,000 
 gh release view --repo Just-Git-Dev/reusable-workflows --json tagName -q .tagName
 ```
 
-Pin that **exact tag**. Never `@main` — these workflows mint cloud credentials and delete
+Pin that **exact tag** (or its commit SHA with the tag as a comment). Never `@main` — these workflows mint cloud credentials and delete
 artifacts. Never `@v1`: it is a frozen legacy alias, not a moving major.
 
 The version is deliberately absent from `catalog.json` so the file cannot go stale between
@@ -117,6 +117,14 @@ are `name`, `uses`, `with`, `secrets`, `needs`, `if`, `permissions`, `strategy`,
 `concurrency`. GitHub environment-scoped variables therefore cannot feed a reusable caller
 directly — marshal them through a preceding job, or commit per-environment config and
 select it in `build_command`.
+
+**Never hand-edit an own ref or `WORKFLOW_SOURCE_SHA` in this repo's workflows.** An own inner
+call (`uses: Just-Git-Dev/reusable-workflows/...@<sha>  # vN`) and each own checkout's
+`WORKFLOW_SOURCE_SHA` are written by `make release-stamp VERSION=vN`, which proves the SHA points
+at the release's code. A hand-typed tag, or a SHA whose code is not the release's, fails `make ci` (the pin checker and
+`stamp_version.py --check`). Dependabot ignores these refs, so it will not bump them either. This
+applies to contributors to this repo; a caller's own pin of this repo is the Dependabot-managed
+one described in §1.
 
 **Tokens go in `secrets:`, never `with:`.** `workflow_call` inputs are **not masked** in
 logs. Registry URLs and scopes are fine as inputs; the token is not.

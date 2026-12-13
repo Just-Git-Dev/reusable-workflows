@@ -34,6 +34,10 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 
 ## Ready — release flow
 
+- [ ] `release/v3` keeps tag-form inner calls (owner default, 2026-12-12, plan
+      `plans/2026-12-12-sha-stamp-inner-pins.md` Q7): it is protected by the tag ruleset and the
+      branch ruleset only. Port the SHA stamp to that line only if a v3.8.3 is actually needed.
+      Size M if triggered.
 - [ ] `docs/release-flow.md` §Testing says CI runs the release-flow tests "in `step-bodies`". The
       Makefile runs them in the `release-flow` target, and `step-bodies` lists no release-flow
       runner (`Makefile:170-175`). Fix the sentence. Found while planning RW1. Size S.
@@ -222,6 +226,9 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
   "PR-5: owner questions".
 - **PR5-Q1: should a chain workflow check all its callees' permissions at its start?** Blocks
   nothing today (recommended: no, each workflow checks itself). Same section of the plan.
+- **Should `refs/heads/release/v*` get a branch ruleset?** `release/v3` has no protection (404), so a
+  direct push there can be released after only the stamp gate and stamp tests (not actionlint, zizmor,
+  pinned or fixtures). Needs an owner decision; cite `.github/workflows/release.yml` `branch` input.
 
 ## Waiting / blocked
 

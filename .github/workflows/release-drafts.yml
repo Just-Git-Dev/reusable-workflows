@@ -69,6 +69,8 @@ env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
   WORKFLOW_VERSION: v7.1.0
+  # Commit the tag points at; the checkouts below use it, not the tag name.
+  WORKFLOW_SOURCE_SHA: ec8b54f745389d65bcd412a1269232f197c2a7a3  # v7.1.0
   # Git tree hash of actions/release-flow at that release; every job refuses any other CLI.
   RELEASE_FLOW_TREE: "dffcac67eddffd3d4907ab00ea8b0ad96c35c58a"
 
@@ -99,7 +101,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Just-Git-Dev/reusable-workflows
-          ref: ${{ env.WORKFLOW_VERSION }}
+          ref: ${{ env.WORKFLOW_SOURCE_SHA }}
           path: .release-flow-src
           persist-credentials: false
 
@@ -187,7 +189,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Just-Git-Dev/reusable-workflows
-          ref: ${{ env.WORKFLOW_VERSION }}
+          ref: ${{ env.WORKFLOW_SOURCE_SHA }}
           path: .release-flow-src
           persist-credentials: false
 

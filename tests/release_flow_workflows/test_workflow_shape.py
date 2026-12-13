@@ -38,6 +38,12 @@ class EveryWorkflowTests(unittest.TestCase):
         for n, jn, _, st in wf.all_steps():
             self.assertNotIn("${{", st.get("run", ""), f"{n}:{jn}:{st.get('name')}: inputs must go through env")
 
+    @staticmethod
+    def _stamp(n):
+        m = re.search(r"^  WORKFLOW_VERSION: (v\d+\.\d+\.\d+)$", wf.text(n), re.M)
+        assert m, f"{n}: no WORKFLOW_VERSION stamp"
+        return m.group(1)
+
     def test_every_action_is_sha_pinned_with_a_version_comment(self):
         examined = 0
         for n in wf.NAMES:
@@ -48,8 +54,11 @@ class EveryWorkflowTests(unittest.TestCase):
                     continue
                 examined += 1
                 if m.group(1).startswith("Just-Git-Dev/reusable-workflows/"):
-                    # our own ref: the exact release tag the stamp sweeps, never a SHA (2026-12-10)
-                    self.assertRegex(m.group(1), r"@v\d+\.\d+\.\d+$", f"{n}: {ln.strip()}")
+                    # our own ref: a full SHA whose comment is the file's WORKFLOW_VERSION, which
+                    # the release stamp writes (a tag name is no longer allowed). Raw line: a YAML
+                    # parser drops the comment.
+                    self.assertRegex(m.group(1), r"@[0-9a-f]{40}$", f"{n}: {ln.strip()}")
+                    self.assertRegex(m.group(2), rf"^\s+#\s+{re.escape(self._stamp(n))}\s*$", f"{n}: {ln.strip()}")
                     continue
                 self.assertRegex(m.group(1), wf.SHA_RE, f"{n}: {ln.strip()}")
                 self.assertRegex(m.group(2), r"#\s*v\d+\.\d+\.\d+", f"{n}: no version comment: {ln.strip()}")
@@ -88,6 +97,14 @@ class EveryWorkflowTests(unittest.TestCase):
 class CliLoadSequenceTests(unittest.TestCase):
     """Every job: checkout caller, checkout this repo at WORKFLOW_VERSION, assert the tree, PATH."""
 
+    def test_source_sha_is_stamped_beside_the_version(self):
+        # raw line: `WORKFLOW_SOURCE_SHA: <40 hex>  # <the file's WORKFLOW_VERSION>`
+        for n in wf.NAMES:
+            m = re.search(r"^  WORKFLOW_SOURCE_SHA: ([0-9a-f]{40}) +# (v\d+\.\d+\.\d+)$", wf.text(n), re.M)
+            self.assertIsNotNone(m, f"{n}: no `WORKFLOW_SOURCE_SHA: <sha>  # vN` stamp")
+            v = re.search(r"^  WORKFLOW_VERSION: (v\d+\.\d+\.\d+)$", wf.text(n), re.M).group(1)
+            self.assertEqual(m.group(2), v, n)
+
     def test_every_job_loads_and_pins_the_cli_before_using_it(self):
         jobs_seen = 0
         for n in wf.NAMES:
@@ -104,7 +121,7 @@ class CliLoadSequenceTests(unittest.TestCase):
                 self.assertIs(caller["with"].get("persist-credentials"), False, f"{n}:{jn}: caller checkout")
                 self.assertNotIn("repository", caller["with"], f"{n}:{jn}")
                 self.assertEqual(load_step["with"]["repository"], "Just-Git-Dev/reusable-workflows")
-                self.assertEqual(load_step["with"]["ref"], "${{ env.WORKFLOW_VERSION }}", f"{n}:{jn}")
+                self.assertEqual(load_step["with"]["ref"], "${{ env.WORKFLOW_SOURCE_SHA }}", f"{n}:{jn}")
                 self.assertIs(load_step["with"].get("persist-credentials"), False, f"{n}:{jn}: CLI checkout")
                 run = pin["run"]
                 self.assertIn('git -C .release-flow-src rev-parse HEAD:actions/release-flow', run)
@@ -227,8 +244,13 @@ class PlanTests(unittest.TestCase):
         # swept by the release stamp, so v6.8.1 shipped calling gate v6.4.1 without its fix.
         version = re.search(r"^  WORKFLOW_VERSION: (v\d+\.\d+\.\d+)$", wf.text("release-plan.yml"), re.M)
         self.assertIsNotNone(version, "release-plan.yml has no WORKFLOW_VERSION stamp")
-        self.assertEqual(gate["uses"], "Just-Git-Dev/reusable-workflows/actions/check-release-gate"
-                                       f"@{version.group(1)}")
+        # Now `@<40 hex>  # <release-plan's stamp>`; read on the raw line (the comment is the stamp).
+        raw = re.search(r"^\s*uses: \S+/reusable-workflows/actions/check-release-gate@(\S+)(.*)$",
+                        wf.text("release-plan.yml"), re.M)
+        self.assertIsNotNone(raw, "release-plan.yml has no check-release-gate call")
+        self.assertRegex(raw.group(1), r"^[0-9a-f]{40}$", "gate ref is not a full SHA")
+        self.assertRegex(raw.group(2), rf"^\s+#\s+{re.escape(version.group(1))}\s*$")
+        self.assertTrue(gate["uses"].startswith("Just-Git-Dev/reusable-workflows/actions/check-release-gate@"))
         self.assertEqual(gate["with"]["services"], "${{ steps.s.outputs.services }}")
         self.assertEqual(gate["with"]["token"], "${{ steps.app.outputs.token || secrets.github-token }}")
         _, s = wf.step_by_id(self.jobs["service-gates"], "s")

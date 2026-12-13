@@ -9,6 +9,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # Own refs are rewritten by the release stamp (stamp_version.py), never by Dependabot: a bump of
+      # the SHA or the comment alone would leave the file's WORKFLOW_VERSION behind (2026-12-12 entry).
+      - dependency-name: Just-Git-Dev/reusable-workflows/*
     groups:
       actions:
         patterns: ['*']

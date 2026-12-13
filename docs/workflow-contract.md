@@ -384,7 +384,7 @@ workflow. Rule 4 turns a wrong guess into a failed step on the first run, never 
 
 ## 3. The run-time helper: `actions/preconditions`
 
-A composite action, referenced at the same stamped tag as the workflow (the pattern
+A composite action, referenced at a stamped commit SHA with the workflow's version as a comment (`@<sha>  # vX.Y.Z`) (the pattern
 `sync-bundle-key.yml` already uses). One shared probe function asks Google about the specific
 resource (`testIamPermissions` on that resource) and trusts an answer only on HTTP 200. Each helper step passes what a composite action
 cannot see: the workflow's file stem, its inputs as JSON, the mode, the identity, the entry id, and

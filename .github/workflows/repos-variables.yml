@@ -4,7 +4,7 @@ name: Repos variables (reusable)
 #
 # EVERY EDIT TO THIS FILE IS A SECURITY CHANGE. What bounds it:
 #   - The decision is made by scripts/repos_plan.py, a pure planner checked out from this repo at
-#     WORKFLOW_VERSION. Its vocabulary has no delete, archive, make-public or rename-without-
+#     the commit stamped in WORKFLOW_SOURCE_SHA. Its vocabulary has no delete, archive, make-public or rename-without-
 #     rename_from verb; this workflow additionally refuses any action outside the allow-lists below.
 #   - The job refuses to start unless `environment` is `repo-admin` and the ref is the caller's
 #     main branch, BEFORE any token is minted. The App key (optional; or the `github-token` secret) is passed by name,
@@ -47,6 +47,7 @@ env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
   WORKFLOW_VERSION: v7.1.0
+  WORKFLOW_SOURCE_SHA: ec8b54f745389d65bcd412a1269232f197c2a7a3  # v7.1.0
 
 defaults:
   run:
@@ -102,11 +103,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Checkout the planner at this workflow's version
+      - name: Checkout the planner at this workflow's stamped commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Just-Git-Dev/reusable-workflows
-          ref: ${{ env.WORKFLOW_VERSION }}
+          ref: ${{ env.WORKFLOW_SOURCE_SHA }}
           path: .repos-src
           persist-credentials: false
 

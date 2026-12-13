@@ -2,8 +2,13 @@
 
 ## Index
 
-188 entries total — 54 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+193 entries total — 59 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-13` — [step-bodies CI job needs full history (stamp --check is CANNOT-VERIFY on a shallow clone)](#2026-12-13--step-bodies-ci-job-needs-full-history-stamp---check-is-cannot-verify-on-a-shallow-clone)
+- `2026-12-12` — [release.yml reads back stamped SHAs before the tag push, not after (immutable tags)](#2026-12-12--releaseyml-reads-back-stamped-shas-before-the-tag-push-not-after-immutable-tags)
+- `2026-12-12` — [CI run 45185525186 (PR #199, names job) red by design](#2026-12-12--ci-run-45185525186-pr-199-names-job-red-by-design)
+- `2026-12-12` — [R3(a) also requires the called workflow or action to exist at the SHA (refines the byte-identical rule; RCA)](#2026-12-12--r3a-also-requires-the-called-workflow-or-action-to-exist-at-the-sha-refines-the-byte-identical-rule-rca)
+- `2026-12-12` — [Own inner calls and checkouts are SHA-stamped at release: supersedes tag-only pinning; owner answers Q1-Q8](#2026-12-12--own-inner-calls-and-checkouts-are-sha-stamped-at-release-supersedes-tag-only-pinning-owner-answers-q1-q8)
 - `2026-12-12` — [Workflow contract PR-5: the preconditions helper, shared probe, default_check](#2026-12-12--workflow-contract-pr-5-the-preconditions-helper-shared-probe-default_check)
 - `2026-12-12` — [contracts.json lists each workflow's own entries only (plan C7.1; built in PR-5)](#2026-12-12--contractsjson-lists-each-workflows-own-entries-only-plan-c71-built-in-pr-5)
 - `2026-12-12` — [release-publish: Deploy wait is one shared deadline bounded by the job timeout (F-058)](#2026-12-12--release-publish-deploy-wait-is-one-shared-deadline-bounded-by-the-job-timeout-f-058)
@@ -192,6 +197,76 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-13 — step-bodies CI job needs full history (stamp --check is CANNOT-VERIFY on a shallow clone)
+
+**RCA (CI run 49010951067, PR #252, job "step bodies (stubbed commands)").**
+- **Symptom:** env-up structure case 16 "stamp_version.py --check passes" failed in CI with CANNOT-VERIFY (shallow clone); green on the laptop.
+- **Root cause:** the step-bodies job checked out at the default depth 1. `stamp_version.py --check` refuses a shallow clone by design (it compares inner SHA pins against history). The version-sweep job already had `fetch-depth: 0`; step-bodies gained a caller of `--check` (run_env_up_tests.py) on this branch, and its checkout was not updated.
+- **Why it wasn't caught:** `make ci` runs on a full clone, so laptop and CI differ in repo state, not in toolchain. The parity check compares tools, not clone depth.
+- **Fix:** `fetch-depth: 0` on the step-bodies job, with a comment naming the reason.
+- **Prevention:** any job whose tests call `stamp_version.py` needs full history. The same class was found independently in the preflight Option R design review (lint job shallow); that spec now requires the adopter's lint job to fetch full history and gives the shallow case a clear message.
+
+## 2026-12-12 — release.yml reads back stamped SHAs before the tag push, not after (immutable tags)
+
+**Decision.** `release.yml`'s stamped-SHA read-back moved from after the tag push to before it, and now reads the commit about to be tagged (`git rev-parse HEAD`) with local `git merge-base --is-ancestor` instead of `gh api compare`. The examined>0 guard stays.
+
+**Why.** Tags are immutable here (ruleset: no update, no deletion, no bypass), so a check after the push can only leave a permanent tag with no Release. Two ways it could: a tag-form `release/v3` branch (0 stamped SHAs) passes the old gate and fails the read-back, and a transient `gh api compare` error. Checked before the push, either failure tags nothing and the fix is to repair the branch and dispatch again.
+
+**Why local git.** HEAD is the branch tip already on GitHub and the checkout is `fetch-depth: 0`, so "S is an ancestor of HEAD" establishes the same fact the API call did, with no network call and so no retry to bound. Covered by `tests/release_flow_workflows/test_push_credentials.py` (order, 0-SHA, ancestor and non-ancestor cases run against a throwaway repo).
+
+**Source.** Final review of the branch, finding 1 (MEDIUM).
+
+## 2026-12-12 — CI run 45185525186 (PR #199, names job) red by design
+
+CI run 45185525186 (PR #199, 2026-11-23, `names` job) was red by design: it ran before the `NAME_DENYLIST` secret existed, to prove that a missing list fails. The check later moved laptop-only (see the 2026-11-23 entry "A laptop pre-push check refuses consumer names"). No action needed.
+
+## 2026-12-12 — R3(a) also requires the called workflow or action to exist at the SHA (refines the byte-identical rule; RCA)
+
+**Context.** The 2026-12-12 entry "Own inner calls and checkouts are SHA-stamped at release" says "the comment now means byte-identical to vN". That left a hole: R3(a) was specified and built as a diff between the pinned commit and the release commit, and a target that is absent at both ends has an empty diff. A ref `@<sha>  # vN` to a workflow or action that does not exist at that SHA passed `--check`, `--check --expect` and the stamp.
+
+**Decision.** This **refines** that sentence: the comment now means byte-identical to vN **and present** at that SHA. `Gate._problem` returns "<target> does not exist at <sha> (R3a)" after the R2 checks (commit, ancestry) and before the diff, so an unknown or non-ancestor SHA keeps its R2 label. Under a tag anchor, when the target is also absent at the tag's commit, the message adds rule 4a's sentence ("new since vN; it ships with the next release: `make release-stamp VERSION=<next>`", one helper shared with the stamp's refusal); otherwise it carries `hint()`. `check()` and the sweep already call `Gate.problem`, so `--check`, `--check --expect` and the stamp enforce it together. README "What the gate checks" item (3) says so.
+
+**RCA.** Symptom: a ref to a target missing at its SHA passed every check. Root cause: R3(a) was a diff, and absent equals absent. Why it was not caught: no fixture pinned a target at a commit where it is absent while the diff was empty. Fix: the clause above. Prevention: case 25 of `tests/run_stamp_tests.py`, sub-cases (i), (ii), (iv) red-then-green, (iii) and (v) as placement guards.
+
+**Also in this change (wave 4b, unit B1).** Rule 4a: under a tag anchor the stamp writes the tag's commit for an invalid ref whose target exists there, and refuses the whole run, before any output line or file write, when a call targets something added after the tag (all such targets named). Migration: re-stamping v7.1.0 pins env-up.yml's 7 tag-form calls to ec8b54f.
+
+## 2026-12-12 — Own inner calls and checkouts are SHA-stamped at release: supersedes tag-only pinning; owner answers Q1-Q8
+
+**Context.** The 2026-12-12 entry "Release tags are immutable (ruleset + immutable releases) and own inner calls will be SHA-stamped" ruled that own inner calls become `@<full 40-char sha>  # vX.Y.Z`, written at release time. The plan `plans/2026-12-12-sha-stamp-inner-pins.md` works that out. It overrides one part of the 2026-12-10 entry "Own actions and workflows are pinned by exact tag only", whose RCA (a Dependabot-maintained SHA pin shipped an old release gate) stays true and shapes the design. Verified read-only: 11 own `uses:` lines and 30 own checkouts at `ref: ${{ env.WORKFLOW_VERSION }}` in 18 workflows; the repo allowed squash merges only.
+
+**Decision.** What this supersedes (plan section 1.7):
+
+- Part of 2026-12-10 "the checker refuses own SHA pins": its reasons (the stamp could not sweep a SHA; Dependabot maintained it) no longer hold. Its tie between the gate ref and `WORKFLOW_VERSION` is kept, through the `# vX.Y.Z` comment plus the tree rule.
+- The reasoning at `scripts/check_pinned_actions.py:17-22` (owner rulings 2026-10-21 and R15 2026-12-05): a new action exists at S0, the commit just before the stamp.
+- The promise at `ci.yml:175-178` that an unrelated PR is never failed by a release happening; between a release PR's merge and its tag, PRs that change released code are held (Q6b).
+- The comment now means "byte-identical to vN", not "this SHA is tag vN". Docs keep the tag form `@vX.Y.Z`; a doc cannot know its own release's SHA.
+
+The owner's answers, 2026-12-12:
+
+1. **Q1, A.** Each release lands as one PR merged with "Create a merge commit", updated from `main` by merge only, stamped last and merged promptly. Merge commits were switched on the same day and read back as `allow_merge_commit: true`, `allow_squash_merge: true`, `allow_rebase_merge: false`. Ordinary PRs stay squash by convention.
+2. **Q2, yes to both changes to the shared workflow checker.** (a) A repo may name its own verifier for pins back into itself; the checker skips its tag rule for those pins only, prints how many it skipped and which command covers them, refuses if that command is not in the local gate, and accepts the setting only from the repo the pins point into. (b) A pin back into the same repo at a commit that exists only in the local clone is read from the clone; a commit found neither locally nor on GitHub still fails.
+3. **Q3, X.** A PR that adds a new inner call, or changes a callee's inputs together with its caller, is the release PR: feature commits first, then `make release-stamp VERSION=<next>`; round 1 pins the new call to the feature commit. No placeholder ref on `main`.
+4. **Q4, include.** Unit B ships in the first stamped release: the same stamp and round write `WORKFLOW_SOURCE_SHA` for all 30 own checkouts, so a caller's SHA pin fixes both the YAML and the scripts it checks out.
+5. **Q5, yes, applied.** Branch ruleset 29360578 "no branches named like a release tag" blocks creating `refs/heads/v[0-9]*`, no bypass; read back as active, target branch, rule `creation`, and proven by a refused probe push of `refs/heads/v0.0.0-probe` (GH013). It closes the checkout hole where `actions/checkout` resolves a bare ref to a branch before a tag.
+6. **Q6, yes to both, (a) amended the same day.** (a) The first stamped release is cut straight after the build lands, as the first live run. The owner first chose a v7.1.1 with nothing else in it; once it was clear that `main` already held 12 unreleased commits since v7.1.0 (among them the release-publish Deploy-wait fix and the unadopted preconditions helper), the owner chose one release that carries everything, numbered by the release gate (likely a minor), over cutting an unstamped release first. (b) Every release is tagged in the same sitting as its merge; until then CI holds PRs that change released code (docs, tests and plans pass), and each held PR is updated or re-run after the tag.
+7. **Q7, yes.** `release.yml` gains a `branch` input, default `main`, accepting only `main` or `release/v<N>`, so a backport goes through the release gate. Stated default: `release/v3` keeps tag-form inner calls until a v3.8.3 is needed (TODO item added).
+8. **Q8, yes.** This repo's `zizmor.yml` policy for own refs becomes "hash", superseding fleet ruling 2 for this repo's own files only; the comment citing the ruling is rewritten.
+
+**Why.** The ruleset is a setting an admin can switch off without a trace in the code; the stamp makes the pin true in the code itself. The layered stamp (round 1 at S0, round 2 at C1) is needed because `env-up.yml` calls `ensure-turnstile.yml`, which calls an action, so two levels need two layers. A squash destroys C1, hence Q1-A. Without Q2 the repo's own required gate would report `TAG_SHA_MISMATCH` on every stamped pin, since S can never be the tag's own commit.
+
+**Rejected (plan 5.8).**
+
+- Pin to the previous release: the 2026-12-10 failure by construction.
+- Two commits with all refs at commit 1: fails for the two-level call chain.
+- Keeping S when content is unchanged: SHAs drift apart and stop being explainable.
+- S = last commit that touched P: a reader cannot check it.
+- An extra tag or custom ref for C1.
+- Local `./` refs.
+- A comment form preflight does not parse (it reports a missing comment).
+- Verifying a tree hash after a tag checkout at all 30 sites: fails closed, but a moved name breaks every caller, and it needs a step per site.
+- Checking out at the OIDC `job_workflow_sha`, as `service-alerts.yml` does: exact and stamp-free, but 10 of the 18 workflows would newly need `id-token: write` from every caller, a major release by this repo's rule.
+- Q1 B (two squash PRs per release) and C (`release.yml` builds and tags off `main`); Q3 Y (placeholder ref).
 
 ## 2026-12-12 — Workflow contract PR-5: the preconditions helper, shared probe, default_check
 

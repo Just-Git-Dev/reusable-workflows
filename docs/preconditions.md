@@ -12,7 +12,7 @@ contract block, never edited by hand) and asks Google's `testIamPermissions` onc
 
 ```yaml
 - id: pre
-  uses: Just-Git-Dev/reusable-workflows/actions/preconditions@vX.Y.Z   # the caller's own stamped tag
+  uses: Just-Git-Dev/reusable-workflows/actions/preconditions@vX.Y.Z   # in this repo: written by make release-stamp as @<sha>  # vX.Y.Z
   with:
     workflow: my-workflow                  # the file stem of THIS workflow
     mode: requires                         # inputs | requires | one
