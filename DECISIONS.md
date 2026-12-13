@@ -2,8 +2,9 @@
 
 ## Index
 
-195 entries total — 61 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+196 entries total — 62 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-13` — [Release v7.2.0: first release with own inner calls and checkouts pinned by SHA (minor, Q9)](#2026-12-13--release-v720-first-release-with-own-inner-calls-and-checkouts-pinned-by-sha-minor-q9)
 - `2026-12-13` — [Preflight runs the own-pin verifier (Option R) and stamp --check prints own-pins-examined](#2026-12-13--preflight-runs-the-own-pin-verifier-option-r-and-stamp---check-prints-own-pins-examined)
 - `2026-12-13` — [release/v* branches get a ruleset mirroring main (PR only, merge commit only, no delete/force-push)](#2026-12-13--releasev-branches-get-a-ruleset-mirroring-main-pr-only-merge-commit-only-no-deleteforce-push)
 - `2026-12-13` — [step-bodies CI job needs full history (stamp --check is CANNOT-VERIFY on a shallow clone)](#2026-12-13--step-bodies-ci-job-needs-full-history-stamp---check-is-cannot-verify-on-a-shallow-clone)
@@ -199,6 +200,34 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-13 — Release v7.2.0: first release with own inner calls and checkouts pinned by SHA (minor, Q9)
+
+**What.** v7.2.0 is the first release whose own inner calls (11 `uses:` lines) and 30 checkouts of this repo name a commit SHA, written by `make release-stamp` in two rounds on branch `stamp/v7.2.0`: this entry's commit is S0, round 1 is C1, round 2 is C2. It is merged with a merge commit (never a squash, which would drop C1 and leave 7 refs naming a commit outside `main`) and tagged by `release.yml` in the same sitting. Plan: `plans/2026-12-12-sha-stamp-inner-pins.md` §0.7 and §8.
+
+**Why a minor (owner, Q9, 2026-12-12).** A script compared inputs (required, default, type), secrets, outputs and the grant a caller must allow for all 48 published workflows: 0 differ from v7.1.0. The changes since v7.1.0 (`v7.1.0..origin/main`, 15 commits):
+
+| Commit | Caller-visible change | Level |
+|---|---|---|
+| `ec834b9`, `a9dbe61`, `7214af4`, `b66bef6`, `b3a2548`, `ef2b773`, `f7742b0` | docs, TODO, plans, own gates only | none |
+| `b8b8039`, `7138d3f` | re-vendored `workflow_preflight.py`, `stamp --check` count line, CI lint job full history (own gates) | none |
+| `060fb26` | grants moved from workflow level to the job in 23 workflows; the union a caller must allow is unchanged; `catalog.json` gains `permissions_source` and `declared_permissions` changes value for 39 jobs | minor |
+| `ccc9171` | GAR permission probe: only a 200 that lists the permission is a grant | minor (owner, Q9) |
+| `ead5b64` | `catalog.json` keys `contract`, `probe_types`, `contract_checks` (all empty) | minor |
+| `8b3c53e` | release-publish waits for Deploy on one shared deadline, about 45 min | patch |
+| `7d522cc` | new action `actions/preconditions`, called by no workflow; env-up's probe capped at 30 s | minor |
+| `c1599df` + this release | own inner calls and checkouts by SHA; README "What a pin covers" | minor |
+
+No row adds a required input, removes an input, changes a default or adds a permission. The one candidate for a major, `ccc9171` (a behaviour change on a destructive path), the owner ruled a minor.
+
+**What callers are told (release note; no caller is named).**
+- Nothing to change: no input, secret, output or required permission differs from v7.1.0. Grants are now written per job; a caller that grants what it granted for v7.1.0 is still right.
+- Run logs show a commit SHA where they showed `@v7.1.0`, for inner actions, nested workflows and the checkout of this repo.
+- `catalog.json`: `declared_permissions` now holds the effective grant where it said `inherits-caller` for 39 jobs; `permissions_source` is new; new keys `contract`, `probe_types`, `contract_checks` are empty.
+- GAR image cleanup with `dry_run: false`, two runs change. (1) Locked repo (immutable tags on): v7.1.0 failed at "Unlock immutable tags" and deleted nothing; v7.2.0 deletes untagged manifests in the documented degraded mode and keeps every tagged image; with the default `cleanup_latest_tag: true` the run then still fails at "Clean up stranded :latest tag", which refuses to run in degraded mode; it passes with warnings only when `cleanup_latest_tag` is false or `immutable_tags_policy` is `unlock`. This is the one case where more is deleted than before. (2) Unlocked repo with `immutable_tags_policy: enforce`: v7.1.0 swept, then failed "FAILED TO LOCK"; v7.2.0 deletes the same images, warns that the repo is left unlocked, and passes. Package retirement is unchanged in effect. The cure in every case is the one the warning names: grant `artifactregistry.repositories.update`.
+- Other fixes: release-publish waits for a slow Deploy, about 45 min in all; env-up's doctor gives up on a hung permission probe after 30 s. New action `actions/preconditions`: nothing to adopt.
+
+**Dependabot #242** (setup-node bump in 3 published workflows, none the target of an own inner ref) is left to merge after the tag; it needs no re-stamp.
 
 ## 2026-12-13 — Preflight runs the own-pin verifier (Option R) and stamp --check prints own-pins-examined
 
