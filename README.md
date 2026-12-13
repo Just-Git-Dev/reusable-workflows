@@ -305,7 +305,9 @@ for the full analysis.
 `release/v<N>` by merge commit (never squash), then
 `gh workflow run release.yml -f branch=release/v3 -f version=v3.8.3`. A `release/v<N>` branch
 still on tag-form inner calls cannot be released: it carries no stamped SHA, and the read-back
-below refuses it.
+below refuses it. Every `release/v*` branch is protected by a ruleset like `main`'s: changes
+only by pull request, the same required CI checks, "Create a merge commit" as the only merge
+method, and no force-push or deletion. Creating a new `release/v<N>` branch is still allowed.
 
 **Read-back before the tag.** After the gate and the stamp tests, and *before* the tag is
 pushed, the workflow checks that every stamped SHA in the commit about to be tagged is that

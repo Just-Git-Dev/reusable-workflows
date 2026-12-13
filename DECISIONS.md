@@ -2,8 +2,9 @@
 
 ## Index
 
-193 entries total — 59 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+194 entries total — 60 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-13` — [release/v* branches get a ruleset mirroring main (PR only, merge commit only, no delete/force-push)](#2026-12-13--releasev-branches-get-a-ruleset-mirroring-main-pr-only-merge-commit-only-no-deleteforce-push)
 - `2026-12-13` — [step-bodies CI job needs full history (stamp --check is CANNOT-VERIFY on a shallow clone)](#2026-12-13--step-bodies-ci-job-needs-full-history-stamp---check-is-cannot-verify-on-a-shallow-clone)
 - `2026-12-12` — [release.yml reads back stamped SHAs before the tag push, not after (immutable tags)](#2026-12-12--releaseyml-reads-back-stamped-shas-before-the-tag-push-not-after-immutable-tags)
 - `2026-12-12` — [CI run 45185525186 (PR #199, names job) red by design](#2026-12-12--ci-run-45185525186-pr-199-names-job-red-by-design)
@@ -197,6 +198,22 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-13 — release/v* branches get a ruleset mirroring main (PR only, merge commit only, no delete/force-push)
+
+**Decision (owner, 2026-12-13: "ok").** `refs/heads/release/v*` gets a repository ruleset, id 29399737, "release branches: PR only, merge commit, never deleted". It mirrors `main`'s branch protection:
+- changes only by pull request, with 0 approvals required (single maintainer, same as `main`) and review threads resolved;
+- the same 10 required CI checks as `main`, strict (the branch must be up to date). `ci.yml` runs on every `pull_request`, so the checks run on PRs into a release branch;
+- "Create a merge commit" is the only merge method. A squash would destroy the stamp-round commits whose SHAs the stamped pins point at (README "Cutting a release");
+- no deletion and no force-push. There are no bypass actors, the same as the tag ruleset 29344566.
+
+Creating a branch is NOT blocked, so `release/v<N>` can still be started from a tag.
+
+**Why.** v7.2.0 adds backport releases: `release.yml -f branch=release/v<N>`. Before this ruleset, `release/v3` had no protection (API 404). A direct push there could be tagged after passing only the stamp gate and the stamp tests, skipping actionlint, zizmor, the pinned check and the fixtures. With the ruleset, a backport passes the same gate as `main`.
+
+**Read back** at creation (gh api POST .../rulesets): enforcement active, include `refs/heads/release/v*`, rules deletion, non_fast_forward, pull_request (allowed_merge_methods ["merge"]), required_status_checks.
+
+**Alternatives rejected.** Classic branch protection cannot limit the merge method per branch (main must keep squash), so a ruleset is used. A creation rule is not used, because it would block starting a new release line.
 
 ## 2026-12-13 — step-bodies CI job needs full history (stamp --check is CANNOT-VERIFY on a shallow clone)
 
