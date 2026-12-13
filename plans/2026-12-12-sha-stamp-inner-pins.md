@@ -298,6 +298,12 @@ setting only from the repo the pins point into. (b) A pin back into the same rep
 exists only in the local clone is read from the clone; a commit found neither locally nor on
 GitHub still fails.
 
+**Amendment (owner, 2026-12-13, fleet spec `2026-12-13-preflight-run-verifier.md` 0a Q1 yes, Q2 A):**
+in (a), "refuses if that command is not in the local gate" became "runs that command and refuses
+unless it exits 0 and prints `own-pins-examined: N` with N equal to lint's count of deferred own
+pins". Whether the verifier is part of the local gate is no longer checked. The rest of (a) and
+all of (b) stand.
+
 **Q3. What does a PR write when it adds a new inner call?** Example: a PR adds `actions/foo` and a
 wrapper workflow that calls it. Tag form fails the checker; a SHA with `# v7.1.0` fails R3 because
 `actions/foo` does not exist at v7.1.0.
@@ -742,6 +748,10 @@ clone's own repo (origin URL, or `GITHUB_REPOSITORY`) is a config error, so a ca
 the deferral for its pins of this repo; (6) a named verifier that is missing from the local gate
 fails; (7) an own SHA found neither locally nor on GitHub fails.
 
+*Amendment (owner, 2026-12-13), item (6):* a named verifier that exits non-zero, times out, cannot
+be started or reports a different pin count fails `lint` and `calls` (`VERIFIER_FAILED`); whether
+it is part of the local gate is not checked.
+
 Order matters in this repo: today's loader rejects unknown config keys
 (`workflow_preflight.py:43-45`, `:136-141`), so the new key may be added to
 `.workflow-preflight.json` only in the same change that re-vendors the script (wave 3b).
@@ -982,6 +992,14 @@ needs it for the stamped commits (section 0.4). Waves 3, 4 and 4b do not need it
 is the tag's own commit, and today's preflight passes on that tree (VERIFIED, section 0.4).
 Acceptance for V1, both in the clone of `rev5_dryrun.sh`: `lint` and `calls` pass in the migration
 state and in the release state, and the release-state output says how many own pins it deferred.
+
+*Amendment (owner, 2026-12-13), wave 3b acceptance:* the release-state output also states that the
+verifier examined the same number ("N of N"); the clone of `rev5_dryrun.sh` must give the verifier
+what it needs (full history and tags, the venv); and one more check is added: with the verifier
+made to fail in that clone, `lint` and `calls` fail. Wave 3b's files also include
+`.github/workflows/ci.yml` (the `lint` checkout gains `fetch-depth: 0`), `scripts/stamp_version.py`
+(prints `own-pins-examined: N` on its pass path only) with `tests/run_stamp_tests.py`, and
+`tests/run_ci_make_tests.py`.
 
 **Wave 4, convert the workflows (3 agents, then one stamp run).** Hand edit, mechanical: add the
 `WORKFLOW_SOURCE_SHA` key and switch each checkout's `ref:`. Guard test 19 must be green first.

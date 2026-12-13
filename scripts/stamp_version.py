@@ -718,6 +718,10 @@ def check(expect: str | None) -> int:
         f"({len(report.stamps)} workflows, {sum(len(v) for v in report.pins.values())} doc pins, "
         f"pin coverage: {cov_examined} tracked files examined, 0 unswept)"
     )
+    # The count line is the proof a verifier hands workflow-preflight (self_callee.verifier) that it
+    # examined the own pins. PASS PATH ONLY: a Makefile that ignores our exit code must never get a
+    # bad pin deferred, so no failing exit above may print it.
+    print(f"own-pins-examined: {inner}")
     return 0
 
 

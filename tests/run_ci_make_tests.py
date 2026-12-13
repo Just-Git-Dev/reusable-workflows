@@ -157,6 +157,19 @@ def test_version_sweep_job_checks_out_full_history():
         f"version-sweep checkout is shallow: {co[0].get('with')}"
 
 
+def test_lint_job_checks_out_full_history():
+    """The lint job runs `make preflight`, whose own-pin verifier (`make version-sweep`) is CANNOT-VERIFY
+    on a shallow clone; and persist-credentials stays false."""
+    with open(CI_YML, encoding="utf-8") as fh:
+        wf = yaml.safe_load(fh)
+    steps = wf["jobs"]["lint"]["steps"]
+    co = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
+    assert len(co) == 1, [s.get("uses") for s in steps]
+    with_ = co[0].get("with", {})
+    assert str(with_.get("fetch-depth")) == "0", f"lint checkout is shallow: {with_}"
+    assert with_.get("persist-credentials") is False, f"lint checkout persists credentials: {with_}"
+
+
 def test_pinned_check_fails_on_a_missing_path():
     script = os.path.join(ROOT, "scripts", "check_pinned_actions.py")
     with tempfile.TemporaryDirectory() as d:

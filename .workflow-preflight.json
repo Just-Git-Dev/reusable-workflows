@@ -16,7 +16,8 @@
   "self_callee": {
     "repo": "Just-Git-Dev/reusable-workflows",
     "version_file": ".github/workflows/env-up.yml",
-    "version_key": "WORKFLOW_VERSION"
+    "version_key": "WORKFLOW_VERSION",
+    "verifier": "make version-sweep"
   },
   "jobs": {
     "ci.yml:lint": {

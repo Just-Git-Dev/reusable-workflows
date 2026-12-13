@@ -38,6 +38,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history and tags: `make preflight` runs the own-pin verifier (`make version-sweep`),
+          # whose stamp check is CANNOT-VERIFY on a shallow clone.
+          fetch-depth: 0
           persist-credentials: false
 
       # Lint rules change only with a commit: actionlint and shellcheck are pinned here (and in
