@@ -24,6 +24,11 @@ CHECKS := tools actionlint canary shellcheck preflight zizmor \
 # Laptop-only, run by `make ci` after CHECKS: they need something CI does not have (the name list).
 LOCAL_CHECKS := names
 ALL_CHECKS := $(CHECKS) $(LOCAL_CHECKS)
+# CI-only: ci.yml calls these but `make ci` does NOT (owner rule 2026-12-14: a public repo runs
+# its test suites in GitHub CI, not on the laptop). Each has its own on-demand target and must
+# carry a `"waiver": "ci-only"` naming that target in .workflow-preflight.json
+# (tests/run_ci_make_tests.py asserts both).
+CI_ONLY_CHECKS := preflight-suite
 
 # Commits whose messages `make names` scans. The pre-push hook pins the tree to the pushed commit,
 # so origin/main..HEAD is exactly what is being pushed.
@@ -36,7 +41,7 @@ PY := $(VENV)/bin/python
 # Set EXPECT=vX.Y.Z (ci.yml does, on a tag push) to also assert the tree agrees with that tag.
 EXPECT ?=
 
-.PHONY: ci hooks $(ALL_CHECKS)
+.PHONY: ci hooks $(ALL_CHECKS) $(CI_ONLY_CHECKS)
 
 ci:
 	@if [ "$$(git config core.hooksPath 2>/dev/null)" != ".githooks" ]; then \
@@ -256,6 +261,15 @@ names:
 	$(PYBIN) scripts/test_check_names.py
 	NAMES_RANGE="$(NAMES_RANGE)" $(PYBIN) scripts/check_names.py --root .
 
+# The vendored workflow-preflight test suites, about 20 minutes. CI-only (ci.yml job
+# preflight-suite, ubuntu and macos); NOT in `make ci`, so the pre-push hook never runs it. This
+# target is the on-demand local run. Needs the pinned shellcheck and actionlint on PATH (`make tools`).
+# Runs in .venv: the suite needs PyYAML, and a bare python3 (macOS CI: Homebrew's) may not have it.
+preflight-suite: venv
+	$(PY) scripts/test_workflow_preflight.py
+	$(PY) scripts/test_command_calls.py
+	$(PY) scripts/test_hookaudit.py
+
 # The gate's own tests: ci.yml == make ci, and the pre-push hook guards.
 ci-gate-tests: venv
 	$(PY) tests/run_ci_make_tests.py
@@ -263,14 +277,15 @@ ci-gate-tests: venv
 
 # Vendored workflow-preflight (scripts/workflow_preflight.py, config .workflow-preflight.json):
 # pinned lint + canary + SHA pins, CI-vs-laptop job parity, reusable-workflow call contracts, and
-# the static half of the secret/variable reference check. Network: the one git ls-remote that
-# verifies a pinned reusable-workflow tag (lint prints a WARNING, never silence, if offline), and,
-# on a fresh checkout, the pip install that builds .venv for the own-pin verifier (`make
-# version-sweep`, run by lint and calls; self_callee.verifier in .workflow-preflight.json).
+# the static half of the secret/variable reference check. lint runs the call-contract check itself,
+# so there is no separate `calls` line. Network, all anonymous (no token, no gh login): one git
+# ls-remote per callee repo for tags and the next-version tag, a shallow fetch only for a pinned
+# commit not yet in the scratch store, and, on a fresh checkout, the pip install that builds .venv
+# for the own-pin verifier (`make version-sweep`; self_callee.verifier in .workflow-preflight.json).
+# A callee that cannot be read blocks: exit 2, with a message naming the cause.
 preflight: tools
 	python3 scripts/workflow_preflight.py lint
 	python3 scripts/workflow_preflight.py parity
-	python3 scripts/workflow_preflight.py calls
 	python3 scripts/workflow_preflight.py refs --static
 	python3 scripts/workflow_preflight.py caches
 

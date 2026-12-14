@@ -55,6 +55,13 @@ def checks(text):
     return m.group(1).replace("\\\n", " ").split()
 
 
+def ci_only(text):
+    """CI_ONLY_CHECKS: targets ci.yml calls that `make ci` deliberately does not (owner rule
+    2026-12-14: a public repo runs its test suites in GitHub CI, not on the laptop)."""
+    m = re.search(r"^CI_ONLY_CHECKS\s*:?=\s*(.*)$", text, re.M)
+    return m.group(1).split() if m else []
+
+
 def targets_called():
     called = []
     for step in run_steps():
@@ -76,8 +83,9 @@ def test_every_check_step_is_a_make_target_listed_in_make_ci():
     listed = checks(text)
     called = targets_called()
     assert called, "no make steps found in ci.yml"
-    missing = [t for t in called if t not in listed]
-    assert not missing, f"ci.yml calls {missing}, which `make ci` does not run (CHECKS={listed})"
+    missing = [t for t in called if t not in listed and t not in ci_only(text)]
+    assert not missing, (f"ci.yml calls {missing}, which `make ci` does not run (CHECKS={listed}) "
+                         f"and which are not declared in CI_ONLY_CHECKS={ci_only(text)}")
     for t in called:
         assert re.search(rf"^{re.escape(t)}\s*:", text, re.M), f"no Makefile target {t!r}"
 
@@ -85,6 +93,38 @@ def test_every_check_step_is_a_make_target_listed_in_make_ci():
 def test_make_ci_runs_nothing_ci_does_not():
     extra = [t for t in checks(makefile_text()) if t not in targets_called()]
     assert not extra, f"`make ci` runs {extra}, which ci.yml never calls"
+
+
+def test_ci_only_targets_are_called_by_ci_waived_and_kept_out_of_make_ci():
+    """A CI-only target is the one way a ci.yml job may stay out of `make ci`, and only whole:
+    ci.yml calls it, it is not in ALL_CHECKS (the pre-push hook runs those), and the preflight
+    config waives its job as `ci-only` with a reason naming `make <target>` as the local run."""
+    import json
+    text = makefile_text()
+    only = ci_only(text)
+    all_checks = checks(text) + make_var(text, "LOCAL_CHECKS").split()
+    with open(CI_YML, encoding="utf-8") as fh:
+        wf = yaml.safe_load(fh)
+    with open(os.path.join(ROOT, ".workflow-preflight.json"), encoding="utf-8") as fh:
+        jobs = json.load(fh)["jobs"]
+    assert only, "CI_ONLY_CHECKS is empty or missing: nothing to examine"
+    for t in only:
+        assert t not in all_checks, f"CI-only target {t!r} is also in `make ci`; drop one"
+        assert t in targets_called(), f"CI_ONLY_CHECKS lists {t!r}, which ci.yml never calls"
+        assert re.search(rf"^{re.escape(t)}\s*:", text, re.M), f"no Makefile target {t!r}"
+        job_ids = []
+        for jid, job in wf["jobs"].items():
+            for s in job["steps"]:
+                m = MAKE_STEP.fullmatch(s.get("run", "").strip())
+                if m and m.group(1) == t:
+                    job_ids.append(jid)
+        assert job_ids, f"no ci.yml job runs `make {t}`"
+        for jid in job_ids:
+            e = jobs.get(f"ci.yml:{jid}")
+            assert e and e.get("waiver") == "ci-only", \
+                f"ci.yml:{jid} (runs `make {t}`) needs a `waiver: ci-only` in .workflow-preflight.json"
+            assert f"make {t}" in e.get("reason", ""), \
+                f"the waiver for ci.yml:{jid} must name `make {t}` as the on-demand local run"
 
 
 def test_pinned_tool_versions_match_the_makefile():
