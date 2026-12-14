@@ -572,6 +572,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The suite needs PyYAML, which `make preflight-suite` installs into .venv from
+      # requirements-ci.txt (pins verified on 3.12). Pin the interpreter too: macos-latest's
+      # default python3 is Homebrew's newest, which has no PyYAML and may lack wheels for the pins.
+      - name: install pinned python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
       - name: install pinned shellcheck and actionlint
         shell: bash
         env:

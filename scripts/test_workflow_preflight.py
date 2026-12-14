@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# VENDORED from claude-config skills/workflow-preflight @ 2051c4e4f388 — edit canonical, not this copy
+# VENDORED from claude-config skills/workflow-preflight @ 45b6c3e7e162 — edit canonical, not this copy
 """Tests for workflow_preflight.py (W1: lint + parity) — stdlib + PyYAML, no runner to install.
 
 Fixtures are synthetic repos built in temp dirs (no checked-in tree, so the vendored copy of
@@ -5358,7 +5358,8 @@ fi
 if [ -n "$SHIM_LOCK_PATH" ]; then
   held=no
   ino=$(ls -i "$SHIM_LOCK_PATH" | awk '{print $1}')  # `-ef` does not see through /dev/fd on macOS: compare inodes
-  for f in /dev/fd/*; do [ "$(ls -i "$f" 2>/dev/null | awk '{print $1}')" = "$ino" ] && held=yes; done
+  # -L: on Linux /dev/fd/N is a symlink and plain `ls -i` gives the link's own inode (never a match); macOS is unchanged
+  for f in /dev/fd/*; do [ "$(ls -iL "$f" 2>/dev/null | awk '{print $1}')" = "$ino" ] && held=yes; done
   printf '%s %s\n' "$held" "$*" >> "$SHIM_LOCK_LOG"
 fi
 verb=; skip=; dir=.; remote_net=; seen_url=

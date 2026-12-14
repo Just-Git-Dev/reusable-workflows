@@ -264,10 +264,11 @@ names:
 # The vendored workflow-preflight test suites, about 20 minutes. CI-only (ci.yml job
 # preflight-suite, ubuntu and macos); NOT in `make ci`, so the pre-push hook never runs it. This
 # target is the on-demand local run. Needs the pinned shellcheck and actionlint on PATH (`make tools`).
-preflight-suite:
-	python3 scripts/test_workflow_preflight.py
-	python3 scripts/test_command_calls.py
-	python3 scripts/test_hookaudit.py
+# Runs in .venv: the suite needs PyYAML, and a bare python3 (macOS CI: Homebrew's) may not have it.
+preflight-suite: venv
+	$(PY) scripts/test_workflow_preflight.py
+	$(PY) scripts/test_command_calls.py
+	$(PY) scripts/test_hookaudit.py
 
 # The gate's own tests: ci.yml == make ci, and the pre-push hook guards.
 ci-gate-tests: venv

@@ -2,8 +2,9 @@
 
 ## Index
 
-197 entries total — 63 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+198 entries total — 64 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-14` — [preflight-suite CI: pin Python 3.12 and run in .venv](#2026-12-14--preflight-suite-ci-pin-python-312-and-run-in-venv)
 - `2026-12-14` — [Preflight re-vendored: calls run inside lint, CI preflight step holds no GH_TOKEN](#2026-12-14--preflight-re-vendored-calls-run-inside-lint-ci-preflight-step-holds-no-gh_token)
 - `2026-12-13` — [Release v7.2.0: first release with own inner calls and checkouts pinned by SHA (minor, Q9)](#2026-12-13--release-v720-first-release-with-own-inner-calls-and-checkouts-pinned-by-sha-minor-q9)
 - `2026-12-13` — [Preflight runs the own-pin verifier (Option R) and stamp --check prints own-pins-examined](#2026-12-13--preflight-runs-the-own-pin-verifier-option-r-and-stamp---check-prints-own-pins-examined)
@@ -201,6 +202,16 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-14 — preflight-suite CI: pin Python 3.12 and run in .venv
+
+**What:** the `preflight-suite` CI job pins Python 3.12 (`actions/setup-python` v7.1.0, SHA resolved from the tag via the GitHub API), and `make preflight-suite` depends on `venv` and runs the three suites with `$(PY)`.
+
+**Why:** the job's first run (PR #256, run 49239634306) failed 477 of 527 tests on macos-latest with `PyYAML is required`: the bare `python3` there is Homebrew's 3.15, which has no PyYAML (the ubuntu image ships it in its system Python, so Linux hid this). Running in `.venv` uses the same `requirements-ci.txt` pins as every other test target; pinning 3.12 keeps those pins on the interpreter they were verified on, and avoids building wheels the newest Python may not have yet. The secondary `TypeError: 'NoneType' object is not callable` lines on macOS came after those same failed assertions; a re-run decides whether they also go away.
+
+The run's other failure (one Linux-only lock test) was a test-harness bug fixed at the canonical source in `~/.claude` and re-vendored here.
+
+**RCA.** Symptom: macOS suite almost entirely red. Root cause: CI job ran on an unpinned interpreter without the suite's one dependency. Why not caught: the job was new and had never run before this PR. Fix: above. Prevention: the job's interpreter and deps now come from the same pins as the rest of CI.
 
 ## 2026-12-14 — Preflight re-vendored: calls run inside lint, CI preflight step holds no GH_TOKEN
 
