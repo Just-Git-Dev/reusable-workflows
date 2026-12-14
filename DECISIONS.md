@@ -227,6 +227,11 @@ How a starved macOS leg blocked a release: the cancelled leg makes `all green` c
 
 **Not changed.** No settings change: `main` protection and ruleset 29399737 already require exactly `["all green"]`. No release: CI-only, no `workflow_call` contract change. No backport: `release/v3`'s `ci.yml` has no macOS leg. Consequence to remember: a red `CI` run can sit beside a mergeable PR; read `all green` or `gh pr checks --required`, never the run's colour.
 
+**Proven live (PR #263, control PR #264, closed unmerged).**
+- **The real PR, run 49332120445:** `all green` succeeded at 16:17:35Z while the macOS job ran until 16:19:19Z, so it no longer waits for macOS.
+- **macOS red does not block, run 49332346739:** the macOS job failed on a wrong shellcheck checksum, `all green` succeeded, and the merge state was `UNSTABLE`, which means mergeable.
+- **Linux red still blocks, run 49334916974:** the ubuntu job failed on a wrong checksum, `all green` failed, and the merge state was `BLOCKED`.
+
 ## 2026-12-14 — Public pre-push plan closed: negative control blocked, non-provider secret patterns unavailable
 
 **What:** the last checks of the public pre-push plan (`plans/2026-12-14-public-prepush-fast-checks.md` §6) are run and recorded, and its checklist is closed. No code changes.

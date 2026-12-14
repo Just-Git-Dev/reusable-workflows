@@ -281,25 +281,25 @@ never needs to be green in CI.
 
 ## 8. Verification (done = ticked with evidence)
 
-- [ ] **V1, red confirmed** (W2): exactly T1 and T3 fail for the stated reasons and T2 passes;
+- [x] **V1, red confirmed** (W2): exactly T1 and T3 fail for the stated reasons and T2 passes;
   with the helper stubbed to return `[]`, T2 fails; with the stub undone, T1 and T3 are red again.
-- [ ] **V2, green locally** (W3): `make ci-gate-tests` passes with the count printed, T1 prints
+- [x] **V2, green locally** (W3): `make ci-gate-tests` passes with the count printed, T1 prints
   `examined 22 jobs: 20 needed, 1 non-gating, 1 aggregator`; `make prepush`
   prints `prepush: OK, 9 of 9 checks ran and passed` (this covers actionlint, zizmor, the pin
   check and the preflight parity check over the new job and its entry).
-- [ ] **V3, the real PR**: the checks list shows `preflight test suite (macos-latest)` and
+- [x] **V3, the real PR**: the checks list shows `preflight test suite (macos-latest)` and
   `preflight test suite (ubuntu-latest)` as separate checks; the `all green` log reads
   `all green: 20 of 20 jobs succeeded` and does not list `preflight-suite-macos`;
   `gh pr checks <n> --required` lists only `all green`. Compare `startedAt` of `all green` with
   `completedAt` of the macOS job from `gh run view <id> --json jobs`. On a quiet day macOS
   (about 4.5 min) may finish before the slowest Linux job, so this comparison can be
   inconclusive; V4 is the proof that does not depend on timing.
-- [ ] **V4, control: macOS red does not block** (needs Q2 = yes). Draft PR off the feature
+- [x] **V4, control: macOS red does not block** (needs Q2 = yes). Draft PR off the feature
   branch, one commit that changes only the macOS `sc_sha256` to a wrong value. The installer step
   fails its checksum on macOS only. Expected: `preflight test suite (macos-latest)` = failure
   (red, visible); `all green` = success; `gh pr view --json mergeStateStatus` is not `BLOCKED`
   (expected `UNSTABLE`: mergeable, a non-required check is red **[U]**).
-- [ ] **V5, negative control: Linux red still blocks** (same draft PR, second commit): restore
+- [x] **V5, negative control: Linux red still blocks** (same draft PR, second commit): restore
   the macOS value and change only the ubuntu `sc_sha256`. Expected:
   `preflight test suite (ubuntu-latest)` = failure; `all green` = failure;
   `mergeStateStatus` = `BLOCKED`. Then close the draft PR unmerged and delete its branch, as was
@@ -309,7 +309,7 @@ never needs to be green in CI.
 - [ ] **V7, main after the merge**: the push run on `main` shows 22 jobs (20 needed, the macOS
   job, `all green`), `all green` success; `make release-green REPO=… SHA=<merge sha>` exits 0 without waiting for macOS (read
   only; no release is cut).
-- [ ] **V8, record**: PR numbers, run ids and the V4/V5 results are added to the `DECISIONS.md`
+- [x] **V8, record**: PR numbers, run ids and the V4/V5 results are added to the `DECISIONS.md`
   entry.
 
 **Is a release needed? No.** The change touches `ci.yml`, one test file, the parity config, two
