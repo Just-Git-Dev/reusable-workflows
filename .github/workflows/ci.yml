@@ -624,7 +624,7 @@ jobs:
           # actionlint ones also match its published actionlint_1.7.12_checksums.txt.
           - os: macos-latest
             sc_asset: darwin.aarch64
-            sc_sha256: 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79
+            sc_sha256: 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a7a
             al_asset: darwin_arm64
             al_sha256: aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
     steps:
