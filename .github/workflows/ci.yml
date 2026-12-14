@@ -360,3 +360,24 @@ jobs:
       # being pushed (see README "Local gate").
       - name: ci.yml and make ci agree; pre-push hook guards
         run: make ci-gate-tests
+
+  # One required check for branch protection: it fails unless every other job above succeeded
+  # (a skipped or cancelled job counts as a failure). `if: always()` so it still runs, and fails,
+  # when a needed job failed.
+  all-green:
+    name: all green
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      [lint, catalog, docs-coverage, version-sweep, v1-alias-frozen, doc-examples, plan-fixtures,
+       secret-plan-fixtures, repos-plan-fixtures, concurrency-groups, step-bodies, alertgen,
+       pinned-actions, ci-gate]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: every job succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: make needs-green
