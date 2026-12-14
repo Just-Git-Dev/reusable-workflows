@@ -21,7 +21,6 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 
 ## Ready — release and stamp gates
 
-- [ ] **`.githooks/pre-push` advertises `git push --no-verify`** in its header comment and in its failure message (lines 3 and 41), against the owner's 2026-10-14 rule that the gate is not bypassed. Drop the bypass text from both and say how to fix a failing gate instead (`.githooks/pre-push`).
 - [ ] **Audit the remaining gates for the same two shapes** — comparands that are all derived, and
       scopes that are assumed rather than computed. `validate-alerts` is done
       (`plans/validate-alerts-audit-2026-09-15.md`: both shapes not found). Remaining:
