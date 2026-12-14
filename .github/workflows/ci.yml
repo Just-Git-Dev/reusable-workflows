@@ -543,7 +543,8 @@ jobs:
   # the laptop); `make preflight-suite` runs it on demand. The suite is hermetic (stubs, temp
   # repos, no network, no token) but it drives the REAL pinned actionlint and shellcheck, so both
   # are installed per OS from checksummed releases. Not from brew: brew ships the latest version
-  # and the suite refuses any version but the pin.
+  # and the suite refuses any version but the pin. This is the gating (ubuntu-latest) job;
+  # `preflight-suite-macos` below runs the same steps and does not gate.
   preflight-suite:
     name: preflight test suite (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -559,6 +560,66 @@ jobs:
             sc_sha256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
             al_asset: linux_amd64
             al_sha256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history and tags, like the lint job: the own-pin verifier is CANNOT-VERIFY on a
+          # shallow clone.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The suite needs PyYAML, which `make preflight-suite` installs into .venv from
+      # requirements-ci.txt (pins verified on 3.12). Pin the interpreter too: macos-latest's
+      # default python3 is Homebrew's newest, which has no PyYAML and may lack wheels for the pins.
+      - name: install pinned python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: install pinned shellcheck and actionlint
+        shell: bash
+        env:
+          SC_VERSION: v0.11.0
+          AL_VERSION: 1.7.12
+          SC_ASSET: ${{ matrix.sc_asset }}
+          SC_SHA256: ${{ matrix.sc_sha256 }}
+          AL_ASSET: ${{ matrix.al_asset }}
+          AL_SHA256: ${{ matrix.al_sha256 }}
+        run: |
+          bin="$RUNNER_TEMP/pinned-tools"
+          mkdir -p "$bin"
+          curl -sSfL -o "$RUNNER_TEMP/sc.tar.xz" \
+            "https://github.com/koalaman/shellcheck/releases/download/${SC_VERSION}/shellcheck-${SC_VERSION}.${SC_ASSET}.tar.xz"
+          echo "${SC_SHA256}  $RUNNER_TEMP/sc.tar.xz" | shasum -a 256 -c -
+          tar -xJf "$RUNNER_TEMP/sc.tar.xz" -C "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/shellcheck-${SC_VERSION}/shellcheck" "$bin/shellcheck"
+          curl -sSfL -o "$RUNNER_TEMP/al.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${AL_VERSION}/actionlint_${AL_VERSION}_${AL_ASSET}.tar.gz"
+          echo "${AL_SHA256}  $RUNNER_TEMP/al.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/al.tar.gz" -C "$bin" actionlint
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/shellcheck" --version | grep -qx "version: ${SC_VERSION#v}"
+          "$bin/actionlint" --version | sed -n 1p | grep -qx "${AL_VERSION}"
+
+      - name: preflight test suite
+        run: make preflight-suite
+
+  # The same suite on macos-latest (arm64). NOT gating: `all-green` does not need it (owner decision
+  # 2026-12-14: hosted macOS runners were not assigned twice in one hour, and the starved job held
+  # `all green` and blocked a merge). It still runs on every PR and push and shows its true result,
+  # red included. Never add `continue-on-error`, an `if:`, or this job to `all-green.needs`; the
+  # allowlist and its rules are `NON_GATING` in tests/run_ci_make_tests.py, which also pins this job
+  # equal to `preflight-suite` (name, runner, timeout, permissions, steps).
+  preflight-suite-macos:
+    name: preflight test suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
           # macos-latest is arm64. All four checksums match GitHub's release-asset digests, and the
           # actionlint ones also match its published actionlint_1.7.12_checksums.txt.
           - os: macos-latest
@@ -638,8 +699,9 @@ jobs:
       - name: scanner self-test
         run: make secrets-selftest
 
-  # One required check for branch protection: it fails unless every other job above succeeded
-  # (a skipped or cancelled job counts as a failure). `if: always()` so it still runs, and fails,
+  # One required check for branch protection: it fails unless every job it needs succeeded (a
+  # skipped or cancelled job counts as a failure). It needs every other job except the ones named in
+  # `NON_GATING` in tests/run_ci_make_tests.py (today `preflight-suite-macos`). `if: always()` so it still runs, and fails,
   # when a needed job failed.
   all-green:
     name: all green

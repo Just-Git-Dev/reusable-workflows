@@ -2,8 +2,9 @@
 
 ## Index
 
-201 entries total — 67 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+202 entries total — 68 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-14` — [The macOS preflight-suite job no longer gates merges or releases; it still runs and shows red](#2026-12-14--the-macos-preflight-suite-job-no-longer-gates-merges-or-releases-it-still-runs-and-shows-red)
 - `2026-12-14` — [Public pre-push plan closed: negative control blocked, non-provider secret patterns unavailable](#2026-12-14--public-pre-push-plan-closed-negative-control-blocked-non-provider-secret-patterns-unavailable)
 - `2026-12-14` — [release.yml refuses to tag a commit whose "all green" check is not green](#2026-12-14--releaseyml-refuses-to-tag-a-commit-whose-all-green-check-is-not-green)
 - `2026-12-14` — [Public pre-push keeps only fast publish checks; suites run in CI; all-green aggregator; secret scan](#2026-12-14--public-pre-push-keeps-only-fast-publish-checks-suites-run-in-ci-all-green-aggregator-secret-scan)
@@ -205,6 +206,31 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-14 — The macOS preflight-suite job no longer gates merges or releases; it still runs and shows red
+
+**What.** The macOS leg of the preflight suite moves out of the `preflight-suite` matrix into its own job, `preflight-suite-macos`, which `all-green` does not need. It still runs on every PR and push, keeps the check name `preflight test suite (macos-latest)` and keeps its true conclusion (red on failure). The Linux job keeps the id `preflight-suite` and stays in `all-green.needs`, so the `needs:` list does not change. `tests/run_ci_make_tests.py` gains a named allowlist, `NON_GATING`, and the "needs every job" test becomes "needs every job except the allowlisted ones", with a second test that proves the check fails when any other job is left out. A third test pins the two preflight jobs equal (name, runner, timeout, permissions, steps).
+
+**Why.** Hosted macOS runners were not assigned twice in one hour. Run 49316358070 attempt 1: the macOS job started 15:02:10Z and was cancelled 15:17:10Z with 0 steps, while the Linux leg had succeeded at 15:05:08Z; `all green` started 15:17:12Z and failed. On the re-run the macOS leg took about 4.5 minutes and `all green` started right after it, so `all green` waits for that leg. Run 49309471181 showed the same starvation. A merge was blocked by a runner GitHub did not hand out, not by a defect.
+
+How a starved macOS leg blocked a release: the cancelled leg makes `all green` conclude failure, and `release-green` refuses at once on a completed, non-success `all green` until the leg is re-run and a newer `all green` succeeds. The 900 s deadline is counted from the release job's own start, so it only matters when a release starts while `all green` is still waiting on the queued leg.
+
+**Mechanism and rejected options.** Chosen: a separate job `all-green` does not need. Rejected: `continue-on-error` on the macOS matrix leg (the job id still covers both legs, so `all green` still waits; and it may hide the red); teaching `needs-green` to ignore macOS (one result per job id, and it still waits); moving the job to its own workflow file (more test surface, the gate tests read `ci.yml` only, and its run would still be red in the run list).
+
+**The rule.** An allowlist entry may drop a platform, never a check: each non-gating job must have a gating twin that runs the same make targets. The helper also rejects `continue-on-error` or `if:` on a non-gating job or its steps, a stale entry, a thin reason, and any gating job that needs a non-gating one.
+
+**Supersedes in part.**
+- "Public pre-push keeps only fast publish checks; suites run in CI; all-green aggregator; secret scan" (2026-12-14): "a new `all-green` job needs every other job" now reads "every other job except a named, reasoned allowlist". The reason still holds for every check; the preflight suite keeps gating on Linux. A macOS-only regression can now merge, visibly red; the owner accepted that (option B).
+- "Public pre-push plan closed: negative control blocked, non-provider secret patterns unavailable" (2026-12-14), the verdict "No change: a cancelled job fails `all green`, so a real PR hit by it needs a re-run": the starvation recurred within the hour and blocked a PR.
+
+**Standing verdict (owner 2026-12-14, answer (a)).** A macOS job that ends `cancelled` with 0 steps and the "not acquired by Runner" annotation is GitHub runner capacity: it needs no per-run verdict line and may be re-run or left. Any macOS failure in which at least one step ran is a real failure and gets the normal RCA and a prompt fix, even though it does not block, because this job is the only macOS CI of the vendored workflow-preflight, which runs in the pre-push hook; a real macOS red means the hook may be broken on laptops.
+
+**Not changed.** No settings change: `main` protection and ruleset 29399737 already require exactly `["all green"]`. No release: CI-only, no `workflow_call` contract change. No backport: `release/v3`'s `ci.yml` has no macOS leg. Consequence to remember: a red `CI` run can sit beside a mergeable PR; read `all green` or `gh pr checks --required`, never the run's colour.
+
+**Proven live (PR #263, control PR #264, closed unmerged).**
+- **The real PR, run 49332120445:** `all green` succeeded at 16:17:35Z while the macOS job ran until 16:19:19Z, so it no longer waits for macOS.
+- **macOS red does not block, run 49332346739:** the macOS job failed on a wrong shellcheck checksum, `all green` succeeded, and the merge state was `UNSTABLE`, which means mergeable.
+- **Linux red still blocks, run 49334916974:** the ubuntu job failed on a wrong checksum, `all green` failed, and the merge state was `BLOCKED`.
 
 ## 2026-12-14 — Public pre-push plan closed: negative control blocked, non-provider secret patterns unavailable
 

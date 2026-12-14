@@ -370,8 +370,12 @@ The pre-push hook runs `make prepush`: the fast publish checks (`PREPUSH_CHECKS`
 `LOCAL_CHECKS` (`names`, and `secrets`, a pinned gitleaks scan of only the commits being pushed).
 Why: this repo is public, so a pushed branch is public at once; the hook keeps only the checks that
 guard publishing, and the suites run in GitHub CI, not on the laptop (owner rule 2026-12-14). CI runs
-every check and is the merge gate: one required "all green" job fails unless every other CI job
-passed. `ci.yml` calls the same make targets as the hook, so the two cannot drift
+every check and is the merge gate: one required "all green" job fails unless every job it needs
+passed. It needs every job except those named in `NON_GATING` in `tests/run_ci_make_tests.py`,
+today only the macOS run of the preflight suite (`preflight-suite-macos`). That job still runs on
+every PR and push and still shows red, but it does not block a merge or a release, because hosted
+macOS runner availability was blocking merges; the same suite gates on ubuntu-latest. A red macOS
+check is still a bug to fix. `ci.yml` calls the same make targets as the hook, so the two cannot drift
 (`tests/run_ci_make_tests.py` fails if they do). To reproduce one CI job, run `make <target>`.
 `make ci` is retired: it exits non-zero and names `make prepush`.
 
@@ -391,10 +395,10 @@ passed. `ci.yml` calls the same make targets as the hook, so the two cannot drif
   laptop-only `names` and `secrets` (below).
 - `make preflight-suite` (CI only, not in `make prepush`, so the pre-push hook never runs it): the
   vendored workflow-preflight test suites (`scripts/test_workflow_preflight.py`,
-  `test_command_calls.py`, `test_hookaudit.py`), about 20 minutes. CI runs them as the
-  `preflight-suite` job on ubuntu-latest and macos-latest, with the pinned shellcheck and actionlint
-  installed from checksummed releases. Run it locally on demand with `make preflight-suite`
-  (needs the pinned tools, see `make tools`). Its `.workflow-preflight.json` entry is a `ci-only`
+  `test_command_calls.py`, `test_hookaudit.py`), about 20 minutes. CI runs them as two
+  jobs: `preflight-suite` (ubuntu-latest, gating) and `preflight-suite-macos` (macos-latest, not
+  gating), with the pinned shellcheck and actionlint installed from checksummed releases. Run it locally on demand with `make preflight-suite`
+  (needs the pinned tools, see `make tools`). Each job's `.workflow-preflight.json` entry is a `ci-only`
   waiver, and `tests/run_ci_make_tests.py` requires every `CI_ONLY_CHECKS` target to have one.
 - `make names` (laptop only, not in CI): this repo is public and names no consumer (pseudonyms
   "consumer A-D" only). The check reads a list of forbidden patterns that is NOT in the repo (the
