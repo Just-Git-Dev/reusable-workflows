@@ -11,7 +11,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # release/v*: a release commit lands there by a merge, and release.yml refuses to tag a commit
+    # whose `all green` check is not green, so that commit needs its own CI run.
+    branches: [main, 'release/v*']
     # Release tags run CI too, so `version-sweep` can assert the tag being cut
     # matches what the tree is stamped with (see that job).
     tags: ['v*.*.*']
