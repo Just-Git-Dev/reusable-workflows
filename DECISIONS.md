@@ -2,8 +2,9 @@
 
 ## Index
 
-199 entries total — 65 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+200 entries total — 66 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-14` — [release.yml refuses to tag a commit whose "all green" check is not green](#2026-12-14--releaseyml-refuses-to-tag-a-commit-whose-all-green-check-is-not-green)
 - `2026-12-14` — [Public pre-push keeps only fast publish checks; suites run in CI; all-green aggregator; secret scan](#2026-12-14--public-pre-push-keeps-only-fast-publish-checks-suites-run-in-ci-all-green-aggregator-secret-scan)
 - `2026-12-14` — [preflight-suite CI: pin Python 3.12 and run in .venv](#2026-12-14--preflight-suite-ci-pin-python-312-and-run-in-venv)
 - `2026-12-14` — [Preflight re-vendored: calls run inside lint, CI preflight step holds no GH_TOKEN](#2026-12-14--preflight-re-vendored-calls-run-inside-lint-ci-preflight-step-holds-no-gh_token)
@@ -203,6 +204,27 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-14 — release.yml refuses to tag a commit whose "all green" check is not green
+
+**What:** `release.yml` refuses to tag a commit whose `all green` CI check is not green. A new step, just before "Create and push the tag", runs `make release-green` with the checkout's HEAD, which is the commit about to be tagged. `scripts/check_release_green.py` reads that commit's check-runs and lets the newest one named `all green` decide. It passes only on completed + success. It fails on everything else:
+- the check is missing;
+- the check is still running at the deadline;
+- the check has any other conclusion;
+- the fetch errors;
+- the SHA is not 40-hex.
+
+A failed conclusion fails at once, without waiting out the deadline. Every outcome prints how many check-runs it examined. No path skips the check when it is absent.
+
+**Why:** owner answer Q3 (i), 2026-12-14. Pre-push no longer runs the suites, so CI is the only place they run, and a release must not tag a commit CI has not passed. The aggregator was backported to `release/v3` first, so a v3 release does not refuse forever on a check its branch never runs.
+
+**Deadline:** 900 s, polling every 15 s. Main's slowest CI job took 269 s, and the margin covers a queued runner or a re-run. The job's `timeout-minutes` goes from 10 to 25, and a test keeps it at least deadline + 10 min.
+
+**Permission:** the job gains `checks: read`, which the check-runs-for-a-ref API needs. It does not gain `actions: read`, because the runs API is not used.
+
+**Tests:** `tests/release_flow_workflows/test_release_green.py` holds 17 tests: 12 for the checker with an injected fetch, and 5 for release.yml's shape. Red first (the module was missing), now green; `make release-flow` runs it. Live controls, read-only, from the laptop:
+- on `d124694` it examined 24 check-runs, `all green` succeeded, rc 0;
+- on `a08dc20`, which predates the aggregator, it found no `all green` and refused at the deadline, rc 1.
 
 ## 2026-12-14 — Public pre-push keeps only fast publish checks; suites run in CI; all-green aggregator; secret scan
 
