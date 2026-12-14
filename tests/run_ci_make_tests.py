@@ -313,6 +313,18 @@ def test_aggregator_job_needs_every_other_job_and_runs_make_needs_green():
         f"{AGGREGATOR} must pass NEEDS_JSON: ${{{{ toJSON(needs) }}}} through env: {run[0].get('env')}"
 
 
+def test_ci_runs_on_pushes_to_release_branches_so_a_release_commit_has_all_green():
+    # release.yml refuses to tag a commit whose `all green` check is not green. A release commit lands on
+    # release/v<N> by a merge, so CI must run on pushes there, or that commit never gets the check. A new
+    # release line is cut from main, so main's ci.yml must carry the trigger too.
+    with open(CI_YML, encoding="utf-8") as fh:
+        wf = yaml.safe_load(fh)
+    on = wf.get("on", wf.get(True)) or {}  # PyYAML reads the bare key `on` as True
+    branches = (on.get("push") or {}).get("branches") or []
+    assert "main" in branches, f"ci.yml push.branches lost main: {branches}"
+    assert "release/v*" in branches, f"ci.yml push.branches must include 'release/v*': {branches}"
+
+
 def test_needs_green_is_ci_only_with_a_waived_parity_entry():
     assert "needs-green" in ci_only(), "needs-green is not in CI_ONLY_CHECKS"
     assert "needs-green" not in prepush_checks() + local_checks(), "needs-green is reachable from the hook"

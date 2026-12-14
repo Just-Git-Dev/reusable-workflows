@@ -62,9 +62,10 @@ jobs:
   release:
     permissions:
       contents: write
+      checks: read # GET commits/{sha}/check-runs, for the all-green gate before the tag
     name: sweep-gate, then tag + publish
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25 # the all-green wait is up to 15 min (scripts/check_release_green.py), plus the rest
     defaults:
       run:
         shell: bash
@@ -139,6 +140,16 @@ jobs:
             echo "::error::read-back examined 0 stamped SHAs; the commit to tag should carry at least one, so this is a broken scan or an unstamped tree (a tag-form release/v<N> branch cannot be released yet)"
             exit 1
           fi
+
+      # Tags are immutable, so refuse to tag a commit CI has not passed: the `all green` check-run
+      # (ci.yml's aggregator) on this exact commit must be completed and successful. It waits up to
+      # 15 min for a still-running CI; no such check, a timeout or any other result fails. No `if:`:
+      # no path skips it. The commit is the checkout's HEAD, i.e. the branch tip.
+      - name: CI gate — the commit to tag must have a green "all green" check-run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: make release-green REPO="$REPO" SHA="$(git rev-parse HEAD)"
 
       # The checkout persists no credentials (zizmor artipacked), so the push carries the job
       # token itself, for this one command only. Without it: "could not read Username" (v4.0.0

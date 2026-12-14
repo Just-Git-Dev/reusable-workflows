@@ -234,6 +234,13 @@ refresh-api-spec: venv
 release-flow: venv
 	$(PY) tests/run_release_flow_tests.py
 
+# release.yml's pre-tag gate: waits for the `all green` check-run of the commit being tagged and
+# fails unless it succeeded (scripts/check_release_green.py; its tests run under release-flow).
+# Not a CHECK: it needs a token and a pushed commit, so release.yml calls it, not ci.yml.
+# Usage: GH_TOKEN=... make release-green REPO=owner/name SHA=<40-hex>
+release-green:
+	$(PYBIN) scripts/check_release_green.py --repo "$(REPO)" --sha "$(SHA)"
+
 # actions/image-identity/identity.py against a stubbed docker and hand-built tarballs (both image-store
 # layouts); no Docker needed. The real two-store round trip is the ci.yml image-identity-* jobs.
 image-identity: venv
