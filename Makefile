@@ -276,7 +276,7 @@ names:
 	NAMES_RANGE="$(NAMES_RANGE)" $(PYBIN) scripts/check_names.py --root .
 
 # The vendored workflow-preflight test suites, about 20 minutes. CI-only (ci.yml job
-# preflight-suite, ubuntu and macos); not in PREPUSH_CHECKS, so the pre-push hook never runs it. This
+# preflight-suite on ubuntu, gating, and preflight-suite-macos, not gating); not in PREPUSH_CHECKS, so the pre-push hook never runs it. This
 # target is the on-demand local run. Needs the pinned shellcheck and actionlint on PATH (`make tools`).
 # Runs in .venv: the suite needs PyYAML, and a bare python3 (macOS CI: Homebrew's) may not have it.
 preflight-suite: venv
@@ -331,6 +331,7 @@ tools-gitleaks:
 secrets-selftest:
 	$(PYBIN) scripts/test_check_secrets.py
 
-# ci.yml's all-green aggregator: fails unless every other job succeeded.
+# ci.yml's all-green aggregator: fails unless every job it needs succeeded (every job but the
+# NON_GATING ones in tests/run_ci_make_tests.py).
 needs-green:
 	$(PYBIN) scripts/check_needs_green.py

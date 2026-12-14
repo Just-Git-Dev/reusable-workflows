@@ -8,7 +8,8 @@ definition per check: a make target. So every `run:` step in ci.yml must be `mak
 exception), every such target must be listed in the Makefile's `CHECKS` (= PREPUSH_CHECKS +
 CI_ONLY_CHECKS, derived), and every CHECK must be called by ci.yml. The pre-push hook runs only
 the fast checks (`make prepush` = PREPUSH_CHECKS then LOCAL_CHECKS); the suites run in CI. The
-`all-green` aggregator job and the local secret scanner are pinned here too. The pinned tool
+`all-green` aggregator job and the local secret scanner are pinned here too; the aggregator needs
+every job except the few named in `NON_GATING`, each of which has a gating twin. The pinned tool
 versions in the installer steps must equal the Makefile's, because `make tools` refuses a local
 tool of a different version.
 
@@ -40,6 +41,16 @@ ALLOWED_SELFTESTS = {
     "tests/run_pinned_actions_tests.py": {"pinned"},
     "tests/run_zizmor_excessive_permissions_tests.py": {"zizmor"},
     "scripts/test_check_names.py": {"names"},
+}
+# Jobs `all-green` deliberately does not need. An entry may drop a PLATFORM, never a CHECK: its twin
+# is a gating job that runs the same make targets. Lives here, not in .workflow-preflight.json,
+# because the parity config rejects unknown keys.
+NON_GATING = {
+    "preflight-suite-macos": {
+        "twin": "preflight-suite",
+        "reason": "owner decision 2026-12-14, option B: hosted macOS runners were not assigned "
+                  "twice in one hour and blocked a merge; the same suite gates on ubuntu-latest",
+    },
 }
 SUITE_REF = re.compile(r"(?<![\w./-])(tests/[\w./-]+|scripts/test_[\w./-]+)")
 
@@ -107,6 +118,68 @@ def ci_jobs():
 def job_make_targets(job):
     return [m.group(1) for s in job.get("steps", []) if "run" in s
             for m in [MAKE_STEP.fullmatch(s["run"].strip())] if m]
+
+
+def _needs_list(job):
+    needs = job.get("needs")
+    return [needs] if isinstance(needs, str) else list(needs or [])
+
+
+def aggregator_problems(jobs, non_gating, aggregator=AGGREGATOR):
+    """One line per problem, each naming the job, for the rule "the aggregator needs every job but
+    the named non-gating ones, and each of those has a gating twin" (empty list = the rule holds)."""
+    problems = []
+    agg = jobs.get(aggregator)
+    if not agg:
+        return [f"ci.yml has no job `{aggregator}`"]
+    for name in non_gating:
+        if name == aggregator:
+            problems.append(f"{name}: the aggregator itself is on the non-gating list")
+        elif name not in jobs:
+            problems.append(f"{name}: non-gating entry is not a job id in ci.yml (stale entry)")
+    needs = _needs_list(agg)
+    dupes = sorted({n for n in needs if needs.count(n) > 1})
+    if dupes:
+        problems.append(f"{aggregator}.needs lists {dupes} more than once")
+    expected = {j for j in jobs if j != aggregator and j not in non_gating}
+    for j in sorted(expected - set(needs)):
+        problems.append(f"{j}: missing from {aggregator}.needs and not on the non-gating list")
+    for j in sorted(set(needs) - expected):
+        problems.append(f"{j}: in {aggregator}.needs but non-gating or unknown (extra)")
+    for name, entry in non_gating.items():
+        job = jobs.get(name)
+        if job is None:
+            continue
+        reason = entry.get("reason", "")
+        if len(reason) < 20 or not re.search(r"\d{4}-\d{2}-\d{2}", reason):
+            problems.append(f"{name}: reason needs 20+ characters and a YYYY-MM-DD date: {reason!r}")
+        twin = entry.get("twin")
+        targets = job_make_targets(job)
+        if not targets:
+            problems.append(f"{name}: non-gating job runs no make target")
+        if twin not in jobs:
+            problems.append(f"{name}: twin {twin!r} is not a job")
+        elif twin in non_gating:
+            problems.append(f"{name}: twin {twin!r} is itself non-gating")
+        else:
+            if twin not in needs:
+                problems.append(f"{name}: twin {twin!r} is not in {aggregator}.needs")
+            missing = sorted(set(targets) - set(job_make_targets(jobs[twin])))
+            if missing:
+                problems.append(f"{name}: twin {twin!r} does not run make {missing}")
+        for key in ("continue-on-error", "if"):
+            if key in job:
+                problems.append(f"{name}: non-gating job has job-level `{key}` (red must stay red)")
+            for i, step in enumerate(job.get("steps", [])):
+                if key in step:
+                    problems.append(f"{name}: step {i + 1} has `{key}` (red must stay red)")
+    for j, job in jobs.items():
+        if j == aggregator or j in non_gating:
+            continue
+        for n in _needs_list(job):
+            if n in non_gating:
+                problems.append(f"{j}: needs non-gating job {n}, so {aggregator} waits for it")
+    return problems
 
 
 def targets_called():
@@ -286,16 +359,14 @@ def test_parity_local_gate_is_make_prepush():
     assert gate == "make prepush", f".workflow-preflight.json local_gate is {gate!r}"
 
 
-def test_aggregator_job_needs_every_other_job_and_runs_make_needs_green():
+def test_aggregator_needs_every_job_but_the_named_non_gating_ones_and_runs_make_needs_green():
     jobs = ci_jobs()
     agg = jobs.get(AGGREGATOR)
     assert agg, f"ci.yml has no job `{AGGREGATOR}`"
-    others = {j for j in jobs if j != AGGREGATOR}
-    needs = agg.get("needs")
-    needs = [needs] if isinstance(needs, str) else (needs or [])
-    assert set(needs) == others and len(needs) == len(others), \
-        f"{AGGREGATOR}.needs differs from the other jobs: missing {sorted(others - set(needs))}, " \
-        f"extra {sorted(set(needs) - others)}"
+    problems = aggregator_problems(jobs, NON_GATING)
+    assert not problems, f"{AGGREGATOR} gate: " + "; ".join(problems)
+    print(f"  examined {len(jobs)} jobs: {len(_needs_list(agg))} needed, {len(NON_GATING)} non-gating, "
+          f"1 aggregator")
     assert str(agg.get("if", "")).strip().strip("${} ") == "always()", \
         f"{AGGREGATOR} needs `if: always()` (a skipped aggregator reads green): {agg.get('if')!r}"
     steps = agg["steps"]
@@ -311,6 +382,98 @@ def test_aggregator_job_needs_every_other_job_and_runs_make_needs_green():
     assert run[0]["run"].strip() == "make needs-green", f"{AGGREGATOR} runs {run[0]['run']!r}"
     assert (run[0].get("env") or {}).get("NEEDS_JSON") == "${{ toJSON(needs) }}", \
         f"{AGGREGATOR} must pass NEEDS_JSON: ${{{{ toJSON(needs) }}}} through env: {run[0].get('env')}"
+
+
+def _toy_jobs():
+    return {
+        "lint": {"steps": [{"run": "make lint"}]},
+        "suite": {"steps": [{"run": "make suite"}]},
+        "suite-mac": {"steps": [{"run": "make suite"}]},
+        AGGREGATOR: {"needs": ["lint", "suite"]},
+    }
+
+
+_TOY_NG = {"suite-mac": {"twin": "suite", "reason": "owner decision 2026-12-14, runner capacity"}}
+
+
+def test_aggregator_check_catches_a_job_left_out_and_a_bad_allowlist_entry():
+    """Self-test of `aggregator_problems`: each made-up break must be reported, naming the job."""
+    import copy
+    assert aggregator_problems(_toy_jobs(), _TOY_NG) == [], "the clean made-up case reported problems"
+
+    def broken(label, mutate_jobs=None, mutate_ng=None, names=None):
+        jobs, ng = _toy_jobs(), copy.deepcopy(_TOY_NG)
+        if mutate_jobs:
+            mutate_jobs(jobs)
+        if mutate_ng:
+            mutate_ng(ng)
+        found = aggregator_problems(jobs, ng)
+        assert found, f"{label}: no problem reported"
+        assert any(names in line for line in found), f"{label}: no problem names {names!r}: {found}"
+        return 1
+
+    n = 0
+    n += broken("job left out of needs", lambda j: j[AGGREGATOR].update(needs=["lint"]), names="suite")
+    n += broken("new job added, not needed", lambda j: j.update({"zz-new-job": {"steps": []}}),
+                names="zz-new-job")
+    n += broken("non-gating job in needs", lambda j: j[AGGREGATOR].update(needs=["lint", "suite", "suite-mac"]),
+                names="suite-mac")
+    n += broken("duplicate need", lambda j: j[AGGREGATOR].update(needs=["lint", "suite", "suite"]),
+                names="suite")
+    n += broken("stale allowlist entry", mutate_ng=lambda g: g.update({"gone": dict(g["suite-mac"])}),
+                names="gone")
+    n += broken("aggregator on the allowlist", mutate_ng=lambda g: g.update({AGGREGATOR: dict(g["suite-mac"])}),
+                names=AGGREGATOR)
+    n += broken("short reason", mutate_ng=lambda g: g["suite-mac"].update(reason="2026-12-14"),
+                names="suite-mac")
+    n += broken("reason without a date", mutate_ng=lambda g: g["suite-mac"].update(reason="a long reason with no date"),
+                names="suite-mac")
+    n += broken("missing twin", mutate_ng=lambda g: g["suite-mac"].update(twin="nope"), names="suite-mac")
+    n += broken("twin is non-gating", mutate_ng=lambda g: g.update({"lint": {"twin": "suite", "reason": g["suite-mac"]["reason"]}}),
+                names="lint")
+    n += broken("twin not needed", lambda j: j[AGGREGATOR].update(needs=["lint"]), names="twin")
+    n += broken("twin lacks the make target", lambda j: j["suite"].update(steps=[{"run": "make other"}]),
+                names="suite-mac")
+    n += broken("non-gating runs no make target", lambda j: j["suite-mac"].update(steps=[{"run": "echo hi"}]),
+                names="suite-mac")
+    n += broken("job-level continue-on-error", lambda j: j["suite-mac"].update({"continue-on-error": True}),
+                names="continue-on-error")
+    n += broken("job-level if", lambda j: j["suite-mac"].update({"if": "false"}), names="`if`")
+    n += broken("step-level continue-on-error",
+                lambda j: j["suite-mac"].update(steps=[{"run": "make suite", "continue-on-error": True}]),
+                names="continue-on-error")
+    n += broken("step-level if",
+                lambda j: j["suite-mac"].update(steps=[{"run": "make suite", "if": "runner.os != 'macOS'"}]),
+                names="`if`")
+    n += broken("gating job needs a non-gating one", lambda j: j["lint"].update(needs=["suite-mac"]),
+                names="lint")
+    # The real job list: a job added, and a real id dropped from a copy of the real needs.
+    real = ci_jobs()
+    added = dict(real)
+    added["zz-new-job"] = {"steps": [{"run": "make zz"}]}
+    assert any("zz-new-job" in line for line in aggregator_problems(added, NON_GATING)), \
+        "a job added to the real ci.yml was not reported missing"
+    n += 1
+    dropped = copy.deepcopy(real)
+    victim = _needs_list(dropped[AGGREGATOR])[0]
+    dropped[AGGREGATOR]["needs"] = _needs_list(dropped[AGGREGATOR])[1:]
+    assert any(victim in line for line in aggregator_problems(dropped, NON_GATING)), \
+        f"real job {victim} dropped from needs was not reported"
+    n += 1
+    print(f"  ran {n} mutations, each reported")
+
+
+def test_macos_preflight_job_is_the_linux_job_on_another_runner():
+    jobs = ci_jobs()
+    lin, mac = jobs.get("preflight-suite"), jobs.get("preflight-suite-macos")
+    assert lin and mac, f"ci.yml needs both preflight-suite and preflight-suite-macos: {sorted(jobs)}"
+    for key in ("name", "runs-on", "timeout-minutes", "permissions", "steps"):
+        assert lin.get(key) == mac.get(key), f"preflight jobs differ in `{key}`"
+    assert lin["runs-on"] == "${{ matrix.os }}", f"runs-on is {lin['runs-on']!r}"
+    for job, os_name in ((lin, "ubuntu-latest"), (mac, "macos-latest")):
+        include = job["strategy"]["matrix"]["include"]
+        assert len(include) == 1 and include[0]["os"] == os_name, \
+            f"{os_name} job must have a one-entry matrix for it: {include}"
 
 
 def test_ci_runs_on_pushes_to_release_branches_so_a_release_commit_has_all_green():

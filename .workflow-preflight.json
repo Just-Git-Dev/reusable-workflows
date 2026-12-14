@@ -94,6 +94,10 @@
       "waiver": "ci-only",
       "reason": "About 20 minutes, and the owner rule of 2026-12-14 is that a public repo runs its test suites in GitHub CI, not on the laptop, so it stays out of the pre-push hook; run it on demand with `make preflight-suite`."
     },
+    "ci.yml:preflight-suite-macos": {
+      "waiver": "ci-only",
+      "reason": "The same `make preflight-suite` on macos-latest, CI only for the same reason as preflight-suite. It does not gate: all-green does not need it (NON_GATING in tests/run_ci_make_tests.py)."
+    },
     "ci.yml:secrets-selftest": {
       "waiver": "ci-only",
       "reason": "Tests the vendored scanner, a suite, so it runs in GitHub CI only (owner rule 2026-12-14); run it on demand with `make secrets-selftest`."
