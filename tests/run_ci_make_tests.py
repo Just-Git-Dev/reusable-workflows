@@ -629,6 +629,12 @@ def test_held_marker_counts_held_red_and_fails_green_and_expired():
     assert held_marker.summary_suffix([]) == "", "no held: the summary stays byte for byte"
 
 
+def test_negative_control_must_fail_and_never_merge():
+    # Step-6 checklist item 14: a deliberate red. The pre-push hook must let it through (suites run only
+    # in CI); CI must fail it, `all green` must go red, and branch protection must block the merge.
+    assert False, "negative control: this PR is closed unmerged by design"
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     assert tests, "no tests collected"
