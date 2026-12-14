@@ -3,12 +3,13 @@
 
 Every test builds a throwaway git repo. Every fake secret is assembled at run time from
 fragments, so no committed file contains a literal key or PEM block: this file is vendored into
-PUBLIC repos and must not trip the scanner it tests. check_secrets.py and gitleaks.toml are
-siblings of this file, so the same file works in the skill and vendored under <repo>/scripts/.
-D defaults to <git toplevel of cwd>/.tools/bin and is filled by `check_secrets.py --install`
-on first use.
+PUBLIC repos and must not trip the scanner it tests. check_secrets.py is a sibling of this
+file, so the same file works in the skill and vendored under <repo>/scripts/. D defaults to
+<git toplevel of cwd>/.tools/bin and is filled (the gitleaks binary and its pinned default
+config) by `check_secrets.py --install` on first use.
 """
 import base64
+import hashlib
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "check_secrets.py")
+CONFIG_NAME = "gitleaks-default.toml"  # the pinned default config, stored beside the binary
 TOOL_DIR = None  # set by main() from --tool-dir, else resolved lazily
 
 
@@ -52,7 +54,8 @@ def tool_dir():
     global TOOL_DIR
     if TOOL_DIR is None:
         TOOL_DIR = default_tool_dir()
-    if not os.path.exists(os.path.join(TOOL_DIR, "gitleaks")):
+    if not (os.path.exists(os.path.join(TOOL_DIR, "gitleaks"))
+            and os.path.exists(os.path.join(TOOL_DIR, CONFIG_NAME))):
         r = subprocess.run([sys.executable, SCRIPT, "--install", "--tool-dir", TOOL_DIR],
                            capture_output=True, text=True, env=clean_env())
         if r.returncode != 0:
@@ -319,6 +322,11 @@ class InstallTests(unittest.TestCase):
                     tf.add(member, arcname="gitleaks")
                 pins["sha256"][asset] = "0" * 64  # wrong on purpose
             pins["url"] = "file://" + dl + "/gitleaks_{version}_{asset}.tar.gz"
+            cfg = os.path.join(dl, "config.toml")
+            with open(cfg, "w") as f:
+                f.write("title = 'x'\n")
+            pins["config_url"] = "file://" + cfg
+            pins["config_sha256"] = hashlib.sha256(b"title = 'x'\n").hexdigest()
             with open(pins_path, "w") as f:
                 json.dump(pins, f)
             dest = os.path.join(t, "bin")
@@ -329,6 +337,99 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(r.returncode, 2, o)
             self.assertRegex(o.lower(), r"sha256|checksum")
             self.assertFalse(os.path.exists(os.path.join(dest, "gitleaks")), o)
+
+
+class ConfigTests(Base):
+    def private_tool(self, config=True):
+        """A tool dir with the real binary (symlinked) and, optionally, a copy of the real config."""
+        real = tool_dir()
+        d = os.path.join(self.tmp.name, "tool-%s" % config)
+        os.makedirs(d)
+        os.symlink(os.path.join(real, "gitleaks"), os.path.join(d, "gitleaks"))
+        if config:
+            shutil.copy(os.path.join(real, CONFIG_NAME), os.path.join(d, CONFIG_NAME))
+        return d
+
+    def test_18_missing_config_fails_closed(self):
+        self.write("a.txt", "x\n")
+        self.commit("c1")
+        r = self.scan(self.span(), tool=self.private_tool(config=False))
+        self.assertEqual(r.returncode, 2, self.out(r))
+        self.assertIn("make tools-gitleaks", self.out(r))
+        self.assertNotIn("secrets: OK", self.out(r))
+
+    def test_19_tampered_config_fails_closed(self):
+        self.write("a.txt", "x\n")
+        self.commit("c1")
+        d = self.private_tool()
+        with open(os.path.join(d, CONFIG_NAME), "a") as f:
+            f.write("\n# tampered\n")
+        r = self.scan(self.span(), tool=d)
+        self.assertEqual(r.returncode, 2, self.out(r))
+        self.assertRegex(self.out(r).lower(), r"sha256|checksum")
+
+    def test_20_global_path_allowlist_is_removed_in_memory(self):
+        sys.path.insert(0, HERE)
+        import check_secrets as cs
+        text = ("title = 'x'\n[allowlist]\ndescription = 'g'\npaths = [\n    'gp1',\n]\n"
+                "regexes = ['rx']\n[[rules]]\nid = 'r1'\n[[rules.allowlists]]\npaths = [\n    'keep',\n]\n")
+        out = cs.strip_global_paths(text)
+        self.assertNotIn("gp1", out)
+        self.assertIn("regexes = ['rx']", out)
+        self.assertIn("'keep'", out)  # a rule's own allowlist paths stay
+        with self.assertRaises(cs.CannotRun):
+            cs.strip_global_paths("title = 'x'\n[[rules]]\nid = 'r1'\n")  # no block to remove
+
+    def test_21_real_config_loses_its_global_paths(self):
+        sys.path.insert(0, HERE)
+        import check_secrets as cs
+        with open(os.path.join(tool_dir(), CONFIG_NAME)) as f:
+            text = f.read()
+        out = cs.strip_global_paths(text)
+        self.assertIn("go\\.(?:mod|sum", text)
+        self.assertNotIn("go\\.(?:mod|sum", out)
+        self.assertEqual(out.count("[[rules]]"), text.count("[[rules]]"))
+
+    def test_22_no_gitleaks_toml_ships_with_the_scripts(self):
+        found = [os.path.join(d, n) for d, _, ns in os.walk(HERE) for n in ns if n == "gitleaks.toml"]
+        self.assertEqual(found, [])
+
+    def test_23_install_refuses_a_config_mismatch_and_leaves_nothing(self):
+        with tempfile.TemporaryDirectory() as t:
+            scripts = os.path.join(t, "scripts")
+            shutil.copytree(HERE, scripts, ignore=shutil.ignore_patterns(
+                "__pycache__", "test_*", ".tools"))
+            pins_path = os.path.join(scripts, "secret_scan_pins.json")
+            with open(pins_path) as f:
+                pins = json.load(f)
+            dl = os.path.join(t, "dl")
+            os.makedirs(dl)
+            member = os.path.join(t, "gitleaks")
+            with open(member, "w") as f:
+                f.write("#!/bin/sh\necho %s\n" % pins["version"])
+            os.chmod(member, 0o755)
+            for asset in pins["sha256"]:  # the tarball sha is RIGHT; only the config is wrong
+                name = "gitleaks_%s_%s.tar.gz" % (pins["version"], asset)
+                with tarfile.open(os.path.join(dl, name), "w:gz") as tf:
+                    tf.add(member, arcname="gitleaks")
+                with open(os.path.join(dl, name), "rb") as f:
+                    pins["sha256"][asset] = hashlib.sha256(f.read()).hexdigest()
+            pins["url"] = "file://" + dl + "/gitleaks_{version}_{asset}.tar.gz"
+            cfg = os.path.join(dl, "config.toml")
+            with open(cfg, "w") as f:
+                f.write("title = 'x'\n")
+            pins["config_url"] = "file://" + cfg
+            pins["config_sha256"] = "0" * 64
+            with open(pins_path, "w") as f:
+                json.dump(pins, f)
+            dest = os.path.join(t, "bin")
+            r = subprocess.run([sys.executable, os.path.join(scripts, "check_secrets.py"),
+                                "--install", "--tool-dir", dest],
+                               capture_output=True, text=True, env=clean_env(), timeout=120)
+            o = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 2, o)
+            self.assertRegex(o.lower(), r"sha256|checksum")
+            self.assertEqual(os.listdir(dest) if os.path.isdir(dest) else [], [], o)
 
 
 class CaChoiceTests(unittest.TestCase):

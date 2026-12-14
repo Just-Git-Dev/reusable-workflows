@@ -4,6 +4,10 @@
 > working plan that concern no file in this repo: §4.7 (a machine tripwire, wave WT), the
 > answer to that side item in §5, and §9 (a hand-off note to other repos). References to them
 > below are left as they are.
+>
+> **Build amendment (owner, 2026-12-14):** `gitleaks.toml` is not vendored. §4.5's
+> `scripts/gitleaks.toml` is replaced by a download at install time (pinned by sha256 in
+> `secret_scan_pins.json`), edited in memory per scan; see `DECISIONS.md` 2026-12-14 ruling (4).
 
 Scope: `reusable-workflows/` (RW) and `infra-provisioning-template/` (template). Design only.
 Controlling documents, in order: (1) owner rule 2026-12-14 (`~/.claude/DECISIONS.md:219-231`,

@@ -5,7 +5,8 @@
   check_secrets.py --install [--tool-dir D]                       fetch the pinned gitleaks, verify sha256
   check_secrets.py --root REPO --audit-waivers                    list waivers matching nothing (warnings)
 
-Stdlib only. Config is always the gitleaks.toml next to this file. The secret value is never
+Stdlib only. Config: the pinned release's default config (sha256-checked, kept beside the binary),
+with only its global path allowlist removed in memory; no config file is vendored. The secret value is never
 printed: the JSON report is unredacted (a waiver fingerprint hashes the Secret), lives in a private
 temporary file and is deleted. Fails closed: any doubt is exit 2 naming the fix.
 """
@@ -26,7 +27,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG = os.path.join(HERE, "gitleaks.toml")
+CONFIG_NAME = "gitleaks-default.toml"
 PINS = os.path.join(HERE, "secret_scan_pins.json")
 TIMEOUT = 60
 MIN_REASON = 20
@@ -127,18 +128,10 @@ def ssl_context():
         raise CannotRun("cannot load CA certificates from %s: %s" % (path, e))
 
 
-def install(tool_dir):
-    pins = load_pins()
-    version = pins["version"]
-    binary = os.path.join(tool_dir, "gitleaks")
-    if tool_version_ok(binary, version):
-        print("gitleaks %s already installed in %s" % (version, tool_dir))
-        return
-    asset = asset_name()
-    want = pins["sha256"].get(asset)
+def fetch_verified(url, want):
+    """Download url and return its bytes only if their sha256 equals want."""
     if not want:
-        raise CannotRun("no sha256 pinned for %s" % asset)
-    url = pins["url"].format(version=version, asset=asset)
+        raise CannotRun("no sha256 pinned for %s" % url)
     ctx = ssl_context() if url.lower().startswith("https:") else None
     try:
         with urllib.request.urlopen(url, timeout=TIMEOUT, context=ctx) as resp:
@@ -149,7 +142,42 @@ def install(tool_dir):
     if got != want:
         raise CannotRun("sha256 checksum mismatch for %s: expected %s, got %s; nothing installed"
                         % (url, want, got))
+    return data
+
+
+def config_ok(tool_dir, want):
+    try:
+        with open(os.path.join(tool_dir, CONFIG_NAME), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest() == want
+    except OSError:
+        return False
+
+
+def install(tool_dir):
+    pins = load_pins()
+    version = pins["version"]
+    binary = os.path.join(tool_dir, "gitleaks")
+    have_bin = tool_version_ok(binary, version)
+    have_cfg = config_ok(tool_dir, pins.get("config_sha256"))
+    if have_bin and have_cfg:
+        print("gitleaks %s and its config already installed in %s" % (version, tool_dir))
+        return
+    # Download and verify everything first, so a failed check leaves nothing behind.
+    data = cfg = None
+    if not have_bin:
+        asset = asset_name()
+        data = fetch_verified(pins["url"].format(version=version, asset=asset), pins["sha256"].get(asset))
+    if not have_cfg:
+        cfg = fetch_verified(pins["config_url"].format(version=version), pins.get("config_sha256"))
     os.makedirs(tool_dir, exist_ok=True)
+    if cfg is not None:
+        with tempfile.NamedTemporaryFile(dir=tool_dir, delete=False) as f:
+            f.write(cfg)
+        os.replace(f.name, os.path.join(tool_dir, CONFIG_NAME))
+    if data is None:
+        print("installed gitleaks config into %s" % tool_dir)
+        return
+    url = pins["url"].format(version=version, asset=asset)
     with tempfile.TemporaryDirectory(dir=tool_dir) as t:
         tgz = os.path.join(t, "pkg.tar.gz")
         with open(tgz, "wb") as f:
@@ -178,6 +206,59 @@ def require_tool(tool_dir):
     if not tool_version_ok(binary, version):
         raise CannotRun("gitleaks %s not found or wrong version at %s" % (version, binary))
     return binary
+
+
+def strip_global_paths(text):
+    """Drop ONLY the global [allowlist] `paths = [...]` array (it hides lockfiles and vendored
+    code, and the config's own file name). Exactly one such block, else CannotRun."""
+    out, section, skipping, removed = [], "", False, 0
+    for line in text.split("\n"):
+        if not skipping and line.startswith("["):
+            section = line.strip()
+        if not skipping and section == "[allowlist]" and line.startswith("paths = ["):
+            removed += 1
+            skipping = line.strip() != "paths = []" and not line.rstrip().endswith("]")
+            continue
+        if skipping:
+            skipping = line.strip() != "]"
+            continue
+        out.append(line)
+    if removed != 1:
+        raise CannotRun("expected exactly one global [allowlist] paths array in the gitleaks config, "
+                        "found %d" % removed)
+    return "\n".join(out)
+
+
+def load_config(tool_dir):
+    """Read the pinned default config from the tool dir, verify its sha256, return the stripped text."""
+    path = os.path.join(tool_dir, CONFIG_NAME)
+    want = load_pins().get("config_sha256")
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise CannotRun("gitleaks config not found at %s: %s" % (path, e))
+    got = hashlib.sha256(data).hexdigest()
+    if got != want:
+        raise CannotRun("sha256 checksum mismatch for %s: expected %s, got %s" % (path, want, got))
+    return strip_global_paths(data.decode("utf-8"))
+
+
+def make_config(tool_dir):
+    """Write the verified, stripped config to a private temp file (0600) and return its path."""
+    text = load_config(tool_dir)
+    fd, path = tempfile.mkstemp(prefix="secret-scan-", suffix=".toml")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    return path
+
+
+def discard(*paths):
+    for p in paths:
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------- waivers
@@ -212,9 +293,9 @@ def fingerprint(f, path):
     return "%s:%s:%s" % (f.get("RuleID", "unknown"), path, h)
 
 
-def gitleaks(binary, args, report, cwd, inp=None, deadline=None):
+def gitleaks(binary, config, args, report, cwd, inp=None, deadline=None):
     """Run gitleaks; return the parsed JSON report. rc=1 means findings OR failure, so the report decides."""
-    base = [binary] + args + ["-c", CONFIG, "--ignore-gitleaks-allow", "--no-banner", "-f", "json", "-r", report]
+    base = [binary] + args + ["-c", config, "--ignore-gitleaks-allow", "--no-banner", "-f", "json", "-r", report]
     open(report, "w").close()
     r = run(base, cwd=cwd, inp=inp, deadline=deadline)
     if r.returncode not in (0, 1):
@@ -250,14 +331,14 @@ def commits_of(root, rng, deadline):
     return r.stdout.split()
 
 
-def scan_one_message(binary, root, c, deadline):
+def scan_one_message(binary, config, root, c, deadline):
     msg = run(["git", "log", "-1", "--format=%B", c], cwd=root, deadline=deadline).stdout
     if not msg.strip():
         return c, []
     fd, rep = tempfile.mkstemp(prefix="secret-scan-", suffix=".json")
     os.close(fd)
     try:
-        return c, gitleaks(binary, ["stdin"], rep, root, inp=msg, deadline=deadline)
+        return c, gitleaks(binary, config, ["stdin"], rep, root, inp=msg, deadline=deadline)
     finally:
         try:
             os.unlink(rep)
@@ -265,10 +346,10 @@ def scan_one_message(binary, root, c, deadline):
             pass
 
 
-def scan_messages(binary, root, commits, deadline):
+def scan_messages(binary, config, root, commits, deadline):
     """One gitleaks run per commit message (so findings are attributed), a few at a time."""
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as ex:
-        return list(ex.map(lambda c: scan_one_message(binary, root, c, deadline), commits))
+        return list(ex.map(lambda c: scan_one_message(binary, config, root, c, deadline), commits))
 
 
 def scan(root, ranges_file, tool_dir):
@@ -279,7 +360,12 @@ def scan(root, ranges_file, tool_dir):
                         "delete it and use .secret-scan-waivers.json" % root)
     waivers = load_waivers(root)
     binary = require_tool(tool_dir)
-    ranges = read_ranges(ranges_file)
+    config = make_config(tool_dir)
+    try:
+        ranges = read_ranges(ranges_file)
+    except CannotRun:
+        discard(config)
+        raise
 
     commits = {}
     found = {}  # fingerprint -> finding dict (first seen)
@@ -292,19 +378,16 @@ def scan(root, ranges_file, tool_dir):
                 commits.setdefault(c, rng)
             if not cs:
                 continue
-            for f in gitleaks(binary, ["git", root, "--log-opts=--diff-merges=first-parent " + rng],
+            for f in gitleaks(binary, config, ["git", root, "--log-opts=--diff-merges=first-parent " + rng],
                               report, root, deadline=deadline):
                 path = f.get("File") or ""
                 found.setdefault(fingerprint(f, path), dict(f, _path=path, _msg=False))
-        for c, hits in scan_messages(binary, root, list(commits), deadline):
+        for c, hits in scan_messages(binary, config, root, list(commits), deadline):
             for f in hits:
                 found.setdefault(fingerprint(f, ":commit-message"),
                                  dict(f, _path=":commit-message", _msg=True, Commit=c, StartLine=0))
     finally:
-        try:
-            os.unlink(report)
-        except OSError:
-            pass
+        discard(report, config)
 
     live = {fp: f for fp, f in found.items() if fp not in waivers}
     n, secs = len(commits), time.monotonic() - start
@@ -334,15 +417,13 @@ def audit_waivers(root, tool_dir):
         print("secrets: audit: no waivers")
         return 0
     binary = require_tool(tool_dir)
+    config = make_config(tool_dir)
     fd, report = tempfile.mkstemp(prefix="secret-scan-", suffix=".json")
     os.close(fd)
     try:
-        data = gitleaks(binary, ["dir", root], report, root, deadline=time.monotonic() + TIMEOUT)
+        data = gitleaks(binary, config, ["dir", root], report, root, deadline=time.monotonic() + TIMEOUT)
     finally:
-        try:
-            os.unlink(report)
-        except OSError:
-            pass
+        discard(report, config)
     live = {fingerprint(f, os.path.relpath(f.get("File") or "", root) if os.path.isabs(f.get("File") or "") else f.get("File") or "")
             for f in data}
     stale = [fp for fp in waivers if fp not in live]
