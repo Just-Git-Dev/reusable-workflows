@@ -11,6 +11,7 @@ must equal the Makefile's, because `make tools` refuses a local tool of a differ
 
 Usage:  python3 tests/run_ci_make_tests.py     (PyYAML needed)
 """
+import json
 import os
 import re
 import subprocess
@@ -24,6 +25,8 @@ CI_YML = os.path.join(ROOT, ".github", "workflows", "ci.yml")
 MAKEFILE = os.path.join(ROOT, "Makefile")
 PLUMBING_PREFIX = "install pinned "
 MAKE_STEP = re.compile(r"make ([\w-]+)")
+NEEDS_GREEN = os.path.join(ROOT, "scripts", "check_needs_green.py")
+AGGREGATOR = "all-green"
 
 
 def run_steps():
@@ -52,6 +55,18 @@ def checks(text):
     return m.group(1).replace("\\\n", " ").split()
 
 
+def ci_only(text):
+    """Targets only ci.yml calls (`make ci` must not run them: they need CI's environment)."""
+    m = re.search(r"^CI_ONLY_CHECKS\s*:?=\s*((?:.*\\\n)*.*)$", text, re.M)
+    assert m, "Makefile has no CI_ONLY_CHECKS list (targets only ci.yml calls)"
+    return m.group(1).replace("\\\n", " ").split()
+
+
+def ci_jobs():
+    with open(CI_YML, encoding="utf-8") as fh:
+        return yaml.safe_load(fh)["jobs"]
+
+
 def targets_called():
     called = []
     for step in run_steps():
@@ -70,7 +85,7 @@ def targets_called():
 
 def test_every_check_step_is_a_make_target_listed_in_make_ci():
     text = makefile_text()
-    listed = checks(text)
+    listed = checks(text) + ci_only(text)
     called = targets_called()
     assert called, "no make steps found in ci.yml"
     missing = [t for t in called if t not in listed]
@@ -82,6 +97,65 @@ def test_every_check_step_is_a_make_target_listed_in_make_ci():
 def test_make_ci_runs_nothing_ci_does_not():
     extra = [t for t in checks(makefile_text()) if t not in targets_called()]
     assert not extra, f"`make ci` runs {extra}, which ci.yml never calls"
+
+
+def test_aggregator_job_needs_every_other_job_and_runs_make_needs_green():
+    jobs = ci_jobs()
+    agg = jobs.get(AGGREGATOR)
+    assert agg, f"ci.yml has no job `{AGGREGATOR}`"
+    others = {j for j in jobs if j != AGGREGATOR}
+    needs = agg.get("needs")
+    needs = [needs] if isinstance(needs, str) else (needs or [])
+    assert set(needs) == others and len(needs) == len(others), \
+        f"{AGGREGATOR}.needs differs from the other jobs: missing {sorted(others - set(needs))}, " \
+        f"extra {sorted(set(needs) - others)}"
+    assert str(agg.get("if", "")).strip().strip("${} ") == "always()", \
+        f"{AGGREGATOR} needs `if: always()` (a skipped aggregator reads green): {agg.get('if')!r}"
+    steps = agg["steps"]
+    assert len(steps) == 2, f"{AGGREGATOR} must have exactly two steps (checkout, make needs-green): {len(steps)}"
+    pin = re.search(r"uses:\s*(actions/checkout@[0-9a-f]{40})\b", open(CI_YML, encoding="utf-8").read())
+    assert pin, "ci.yml has no SHA-pinned actions/checkout"
+    assert steps[0].get("uses") == pin.group(1), \
+        f"{AGGREGATOR} step 1 must be {pin.group(1)} (full SHA): {steps[0].get('uses')!r}"
+    assert (steps[0].get("with") or {}).get("persist-credentials") is False, \
+        f"{AGGREGATOR} checkout needs `persist-credentials: false`: {steps[0].get('with')}"
+    run = [s for s in steps[1:] if "run" in s]
+    assert len(run) == 1, f"{AGGREGATOR} step 2 must be a run"
+    assert run[0]["run"].strip() == "make needs-green", f"{AGGREGATOR} runs {run[0]['run']!r}"
+    assert (run[0].get("env") or {}).get("NEEDS_JSON") == "${{ toJSON(needs) }}", \
+        f"{AGGREGATOR} must pass NEEDS_JSON: ${{{{ toJSON(needs) }}}} through env: {run[0].get('env')}"
+
+
+def test_needs_green_is_ci_only_and_make_ci_does_not_run_it():
+    text = makefile_text()
+    assert "needs-green" in ci_only(text), "needs-green is not in CI_ONLY_CHECKS"
+    assert "needs-green" not in checks(text), "`make ci` would run needs-green (no NEEDS_JSON locally)"
+
+
+def run_needs_green(needs_json):
+    assert os.path.exists(NEEDS_GREEN), "scripts/check_needs_green.py does not exist"
+    env = {k: v for k, v in os.environ.items() if k != "NEEDS_JSON"}
+    if needs_json is not None:
+        env["NEEDS_JSON"] = needs_json
+    r = subprocess.run([sys.executable, NEEDS_GREEN], capture_output=True, text=True, env=env)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_needs_green_checker_fails_closed_and_names_the_job():
+    rc, out = run_needs_green(None)
+    assert rc == 1, f"no NEEDS_JSON must exit 1, got {rc}: {out[:200]}"
+    rc, out = run_needs_green("not json")
+    assert rc == 1, f"unparseable NEEDS_JSON must exit 1, got {rc}: {out[:200]}"
+    rc, out = run_needs_green("{}")
+    assert rc == 1 and "examined 0 jobs" in out, f"`{{}}` must exit 1 'examined 0 jobs': {rc} {out[:200]}"
+    for bad in ("failure", "cancelled", "skipped"):
+        rc, out = run_needs_green(json.dumps({"a": {"result": "success"}, "b-job": {"result": bad}}))
+        assert rc == 1, f"result {bad!r} must exit 1, got {rc}"
+        assert "b-job" in out and bad in out, f"output must name the job and its result {bad!r}: {out[:200]}"
+        assert not re.search(r"\ba\b.*(failure|cancelled|skipped)", out), f"the green job was blamed: {out[:200]}"
+    rc, out = run_needs_green(json.dumps({"a": {"result": "success"}, "b": {"result": "success"},
+                                          "c": {"result": "success"}}))
+    assert rc == 0 and "all green: 3 of 3 jobs succeeded" in out, f"all success must pass: {rc} {out[:200]}"
 
 
 def test_pinned_tool_versions_match_the_makefile():

@@ -2,8 +2,9 @@
 
 ## Index
 
-110 entries total — 100 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+111 entries total — 101 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-14` — [v3 backport: "all green" CI aggregator](#2026-12-14--v3-backport-all-green-ci-aggregator)
 - `2026-12-10` — [v3.8.2 backport: check-release-gate stale-status fix, gate pinned by release tag](#2026-12-10--v382-backport-check-release-gate-stale-status-fix-gate-pinned-by-release-tag)
 - `2026-10-20` — [cleanup-secret-versions: pass etag verbatim (quotes kept) and fail when no mutation succeeded](#2026-10-20--cleanup-secret-versions-pass-etag-verbatim-quotes-kept-and-fail-when-no-mutation-succeeded)
 - `2026-10-20` — [sync-bundle-key: value-safety guards and an opt-in strict_values mode](#2026-10-20--sync-bundle-key-value-safety-guards-and-an-opt-in-strict_values-mode)
@@ -114,6 +115,16 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-14 — v3 backport: "all green" CI aggregator
+
+**What:** `release/v3`'s `ci.yml` gains the `all green` aggregator job, backported from `main`. The job runs with `if: always()` and `needs:` on every other v3 job (14 of them). It runs `make needs-green`, which calls `scripts/check_needs_green.py`, copied unchanged from `main`. That script fails closed when its input is missing, invalid or empty, and on any job result other than success.
+
+**Why:** the repo's ruleset can then require one stable check name, `all green`, on both lines. Without it, every job name has to be listed, and that list drifts as jobs change. A required check that a branch never runs never reports, which is why the aggregator has to exist on `release/v3` before the ruleset is switched to it. `if: always()` matters: without it the job is skipped when a needed job fails, and a skipped check does not block a merge.
+
+**How it differs from `main`:** `needs-green` sits in a new `CI_ONLY_CHECKS` list, not in `CHECKS`. v3's pre-push hook still runs `make ci`, which runs every `CHECKS` entry, and `needs-green` needs `NEEDS_JSON`, which only exists in CI. The pre-push split, `make prepush` and the local secret scanner (owner rule 2026-12-14) are NOT backported: v3 keeps its old hook until the line retires.
+
+**Tests:** `tests/run_ci_make_tests.py` gains checks that the job exists, has `if: always()`, needs every other job, that its target is in `CI_ONLY_CHECKS`, and that the checker script exists. They failed first (9 of 13) and pass after the change (13 of 13).
 
 ## 2026-12-10 — v3.8.2 backport: check-release-gate stale-status fix, gate pinned by release tag
 

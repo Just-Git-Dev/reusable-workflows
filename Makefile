@@ -21,6 +21,10 @@ CHECKS := tools actionlint canary shellcheck \
   step-bodies release-gate refresh-api-spec release-flow compile-actions \
   tools-promtool alertgen alert-catalog pinned ci-gate-tests
 
+# Targets only ci.yml calls: `make ci` must not run them. needs-green reads the aggregator job's
+# NEEDS_JSON, which exists only in CI.
+CI_ONLY_CHECKS := needs-green
+
 # CI runs python3.12; prefer it, then 3.13 (the laptop's python3 may be newer).
 PYBIN := $(shell command -v python3.12 || command -v python3.13 || command -v python3)
 VENV := .venv
@@ -28,7 +32,7 @@ PY := $(VENV)/bin/python
 # Set EXPECT=vX.Y.Z (ci.yml does, on a tag push) to also assert the tree agrees with that tag.
 EXPECT ?=
 
-.PHONY: ci hooks $(CHECKS)
+.PHONY: ci hooks $(CHECKS) $(CI_ONLY_CHECKS)
 
 ci:
 	@if [ "$$(git config core.hooksPath 2>/dev/null)" != ".githooks" ]; then \
@@ -195,6 +199,10 @@ alert-catalog: venv
 pinned: venv
 	$(PY) scripts/check_pinned_actions.py .github/workflows actions
 	$(PY) tests/run_pinned_actions_tests.py
+
+# ci.yml's all-green aggregator: fails unless every other job succeeded (needs NEEDS_JSON).
+needs-green:
+	$(PYBIN) scripts/check_needs_green.py
 
 # The gate's own tests: ci.yml == make ci, and the pre-push hook guards.
 ci-gate-tests: venv
