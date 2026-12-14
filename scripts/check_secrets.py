@@ -16,6 +16,7 @@ import os
 import platform
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -87,6 +88,45 @@ def asset_name():
     return "%s_%s" % (sysname, arch)
 
 
+CA_CANDIDATES = ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt",
+                 "/etc/pki/tls/certs/ca-bundle.crt"]
+
+
+def choose_ca(env=None, default_paths=None, candidates=None):
+    """Pick the CA source for HTTPS: ("cafile"|"capath", path), else CannotRun.
+
+    python.org's macOS python has default verify paths that do not exist, so verification
+    would fail; it is never disabled, a system bundle is found instead."""
+    env = os.environ if env is None else env
+    if default_paths is None:
+        d = ssl.get_default_verify_paths()
+        default_paths = (d.cafile, d.capath)
+    candidates = CA_CANDIDATES if candidates is None else candidates
+    if env.get("SSL_CERT_FILE"):
+        return ("cafile", env["SSL_CERT_FILE"])
+    if env.get("SSL_CERT_DIR"):
+        return ("capath", env["SSL_CERT_DIR"])
+    cafile, capath = default_paths
+    if cafile and os.path.isfile(cafile):
+        return ("cafile", cafile)
+    if capath and os.path.isdir(capath):
+        return ("capath", capath)
+    for c in candidates:
+        if os.path.isfile(c):
+            return ("cafile", c)
+    raise CannotRun("no CA certificate bundle found (looked at SSL_CERT_FILE/SSL_CERT_DIR, "
+                    "python's default verify paths, %s); set SSL_CERT_FILE to one. "
+                    "TLS verification is never disabled" % ", ".join(candidates))
+
+
+def ssl_context():
+    kind, path = choose_ca()
+    try:
+        return ssl.create_default_context(**{kind: path})
+    except (OSError, ssl.SSLError) as e:
+        raise CannotRun("cannot load CA certificates from %s: %s" % (path, e))
+
+
 def install(tool_dir):
     pins = load_pins()
     version = pins["version"]
@@ -99,8 +139,9 @@ def install(tool_dir):
     if not want:
         raise CannotRun("no sha256 pinned for %s" % asset)
     url = pins["url"].format(version=version, asset=asset)
+    ctx = ssl_context() if url.lower().startswith("https:") else None
     try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT) as resp:
+        with urllib.request.urlopen(url, timeout=TIMEOUT, context=ctx) as resp:
             data = resp.read()
     except (OSError, ValueError) as e:
         raise CannotRun("download of %s failed: %s" % (url, e))

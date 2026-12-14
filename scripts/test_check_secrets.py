@@ -331,6 +331,41 @@ class InstallTests(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(dest, "gitleaks")), o)
 
 
+class CaChoiceTests(unittest.TestCase):
+    """choose_ca(env, default_paths, candidates) -> ("cafile"|"capath", path); raises CannotRun."""
+
+    def setUp(self):
+        sys.path.insert(0, HERE)
+        import check_secrets
+        self.cs = check_secrets
+
+    def test_15_ca_falls_back_when_default_paths_are_missing(self):
+        with tempfile.TemporaryDirectory() as t:
+            ca = os.path.join(t, "cert.pem")
+            open(ca, "w").close()
+            missing = (os.path.join(t, "nope.pem"), os.path.join(t, "nodir"))
+            got = self.cs.choose_ca({}, missing, [os.path.join(t, "absent.pem"), ca])
+            self.assertEqual(got, ("cafile", ca))
+
+    def test_16_ca_env_and_default_paths_win_in_order(self):
+        with tempfile.TemporaryDirectory() as t:
+            envca = os.path.join(t, "env.pem")
+            defca = os.path.join(t, "def.pem")
+            fb = os.path.join(t, "fb.pem")
+            for p in (envca, defca, fb):
+                open(p, "w").close()
+            self.assertEqual(self.cs.choose_ca({"SSL_CERT_FILE": envca}, (defca, None), [fb]),
+                             ("cafile", envca))
+            self.assertEqual(self.cs.choose_ca({}, (defca, None), [fb]), ("cafile", defca))
+
+    def test_17_ca_none_found_is_an_error_never_unverified(self):
+        with tempfile.TemporaryDirectory() as t:
+            with self.assertRaises(self.cs.CannotRun) as cm:
+                self.cs.choose_ca({}, (os.path.join(t, "a"), os.path.join(t, "b")),
+                                  [os.path.join(t, "c")])
+            self.assertIn("CA", str(cm.exception))
+
+
 class CountingResult(unittest.TextTestResult):
     pass
 
