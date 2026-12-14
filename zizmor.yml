@@ -1,5 +1,5 @@
-# zizmor (workflow security audit) policy. Run by `make zizmor`, which `make ci` and the ci.yml
-# `lint` job both call. Default persona (not pedantic), offline so no token is needed.
+# zizmor (workflow security audit) policy. Run by `make zizmor`, which `make prepush` and CI
+# (the ci.yml `lint` job) both call. Default persona (not pedantic), offline so no token is needed.
 # Why this exists and what is ignored: DECISIONS.md 2026-10-21 "workflow-preflight + zizmor".
 #
 # Every ignore below is per rule AND per file with a reason; there is no blanket ignore. These

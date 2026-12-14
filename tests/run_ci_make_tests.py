@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""`ci.yml` and `make ci` must be the same set of checks, by construction.
+"""`ci.yml` and the Makefile's check lists must agree, by construction (owner rule 2026-12-14).
 
 Local checks used to be retyped by hand and drifted from `ci.yml` (in the sibling provisioning
 repo four PR runs went red on 2026-10-19 for checks the local run skipped). The fix is one
 definition per check: a make target. So every `run:` step in ci.yml must be `make <target>`
 (CI-only plumbing, the pinned tool installers named `install pinned ...`, is the one named
-exception), every such target must be listed in the Makefile's `CHECKS` (exactly what `make ci`
-runs), and every CHECK must be called by ci.yml. The pinned tool versions in the installer steps
-must equal the Makefile's, because `make tools` refuses a local tool of a different version.
+exception), every such target must be listed in the Makefile's `CHECKS` (= PREPUSH_CHECKS +
+CI_ONLY_CHECKS, derived), and every CHECK must be called by ci.yml. The pre-push hook runs only
+the fast checks (`make prepush` = PREPUSH_CHECKS then LOCAL_CHECKS); the suites run in CI. The
+`all-green` aggregator job and the local secret scanner are pinned here too. The pinned tool
+versions in the installer steps must equal the Makefile's, because `make tools` refuses a local
+tool of a different version.
 
 Usage:  python3 tests/run_ci_make_tests.py     (PyYAML needed)
 """
+import json
 import os
 import re
 import subprocess
@@ -22,11 +26,22 @@ import yaml
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import held as held_marker  # noqa: E402
 
-ROOT =os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 CI_YML = os.path.join(ROOT, ".github", "workflows", "ci.yml")
 MAKEFILE = os.path.join(ROOT, "Makefile")
+PARITY = os.path.join(ROOT, ".workflow-preflight.json")
+PINS = os.path.join(ROOT, "scripts", "secret_scan_pins.json")
+NEEDS_GREEN = os.path.join(ROOT, "scripts", "check_needs_green.py")
 PLUMBING_PREFIX = "install pinned "
 MAKE_STEP = re.compile(r"make ([\w-]+)")
+AGGREGATOR = "all-green"
+# Checker self-tests the hook may reach, each only through its own checker's recipe (§4.3 item 4).
+ALLOWED_SELFTESTS = {
+    "tests/run_pinned_actions_tests.py": {"pinned"},
+    "tests/run_zizmor_excessive_permissions_tests.py": {"zizmor"},
+    "scripts/test_check_names.py": {"names"},
+}
+SUITE_REF = re.compile(r"(?<![\w./-])(tests/[\w./-]+|scripts/test_[\w./-]+)")
 
 
 def run_steps():
@@ -38,28 +53,60 @@ def run_steps():
 
 
 def makefile_text():
-    assert os.path.exists(MAKEFILE), "no Makefile: `make ci` does not exist yet"
+    assert os.path.exists(MAKEFILE), "no Makefile"
     with open(MAKEFILE, encoding="utf-8") as fh:
         return fh.read()
 
 
 def make_var(text, name):
+    """A scalar pin (a version). Lists come from make_list(), never from this."""
     m = re.search(rf"^{name}\s*[:?]?=\s*(\S+)", text, re.M)
     assert m, f"Makefile does not define {name}"
     return m.group(1)
 
 
-def checks(text):
-    m = re.search(r"^CHECKS\s*:?=\s*((?:.*\\\n)*.*)$", text, re.M)
-    assert m, "Makefile has no CHECKS list (the targets `make ci` runs)"
-    return m.group(1).replace("\\\n", " ").split()
+def make_list(name, root=ROOT):
+    """The words of a Makefile variable, as make itself expands them (no regex on the text)."""
+    cmd = ["make", "-s", "-C", root, "--eval", "print-%: ; @echo $($*)", f"print-{name}"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    ver = subprocess.run(["make", "--version"], capture_output=True, text=True).stdout.splitlines()
+    ver = ver[0] if ver else "`make --version` printed nothing"
+    assert r.returncode == 0, (f"`make --eval ... print-{name}` failed (rc {r.returncode}); this "
+                               f"helper needs a make with --eval ({ver}): {r.stderr.strip()[:200]}")
+    words = r.stdout.split()
+    assert words, f"Makefile variable {name} is undefined or empty (make said {r.stderr.strip()[:200]!r})"
+    return words
 
 
-def ci_only(text):
-    """CI_ONLY_CHECKS: targets ci.yml calls that `make ci` deliberately does not (owner rule
-    2026-12-14: a public repo runs its test suites in GitHub CI, not on the laptop)."""
-    m = re.search(r"^CI_ONLY_CHECKS\s*:?=\s*(.*)$", text, re.M)
-    return m.group(1).split() if m else []
+def checks():
+    return make_list("CHECKS")
+
+
+def ci_only():
+    return make_list("CI_ONLY_CHECKS")
+
+
+def prepush_checks():
+    return make_list("PREPUSH_CHECKS")
+
+
+def local_checks():
+    return make_list("LOCAL_CHECKS")
+
+
+def parity_jobs():
+    with open(PARITY, encoding="utf-8") as fh:
+        return json.load(fh)["jobs"]
+
+
+def ci_jobs():
+    with open(CI_YML, encoding="utf-8") as fh:
+        return yaml.safe_load(fh)["jobs"]
+
+
+def job_make_targets(job):
+    return [m.group(1) for s in job.get("steps", []) if "run" in s
+            for m in [MAKE_STEP.fullmatch(s["run"].strip())] if m]
 
 
 def targets_called():
@@ -78,46 +125,58 @@ def targets_called():
     return called
 
 
-def test_every_check_step_is_a_make_target_listed_in_make_ci():
+def has_target(text, t):
+    return re.search(rf"^{re.escape(t)}\s*:(?!=)", text, re.M) is not None
+
+
+def test_every_check_step_is_a_make_target_listed_in_checks():
     text = makefile_text()
-    listed = checks(text)
+    listed = checks()
     called = targets_called()
     assert called, "no make steps found in ci.yml"
-    missing = [t for t in called if t not in listed and t not in ci_only(text)]
-    assert not missing, (f"ci.yml calls {missing}, which `make ci` does not run (CHECKS={listed}) "
-                         f"and which are not declared in CI_ONLY_CHECKS={ci_only(text)}")
+    missing = [t for t in called if t not in listed]
+    assert not missing, (f"ci.yml calls {missing}, which are not in CHECKS={listed} "
+                         "(PREPUSH_CHECKS + CI_ONLY_CHECKS)")
     for t in called:
-        assert re.search(rf"^{re.escape(t)}\s*:", text, re.M), f"no Makefile target {t!r}"
+        assert has_target(text, t), f"no Makefile target {t!r}"
 
 
-def test_make_ci_runs_nothing_ci_does_not():
-    extra = [t for t in checks(makefile_text()) if t not in targets_called()]
-    assert not extra, f"`make ci` runs {extra}, which ci.yml never calls"
+def test_checks_runs_nothing_ci_does_not():
+    extra = [t for t in checks() if t not in targets_called()]
+    assert not extra, f"CHECKS lists {extra}, which ci.yml never calls"
 
 
-def test_ci_only_targets_are_called_by_ci_waived_and_kept_out_of_make_ci():
-    """A CI-only target is the one way a ci.yml job may stay out of `make ci`, and only whole:
-    ci.yml calls it, it is not in ALL_CHECKS (the pre-push hook runs those), and the preflight
-    config waives its job as `ci-only` with a reason naming `make <target>` as the local run."""
-    import json
+def test_the_three_lists_are_disjoint_and_checks_is_their_union():
+    pre, ci, loc, chk = prepush_checks(), ci_only(), local_checks(), checks()
+    print(f"  lists: PREPUSH_CHECKS={len(pre)} CI_ONLY_CHECKS={len(ci)} LOCAL_CHECKS={len(loc)} "
+          f"CHECKS={len(chk)}")
+    for a, b, an, bn in ((pre, ci, "PREPUSH_CHECKS", "CI_ONLY_CHECKS"),
+                         (pre, loc, "PREPUSH_CHECKS", "LOCAL_CHECKS"),
+                         (ci, loc, "CI_ONLY_CHECKS", "LOCAL_CHECKS")):
+        assert not set(a) & set(b), f"{an} and {bn} share {sorted(set(a) & set(b))}"
+    for name, lst in (("PREPUSH_CHECKS", pre), ("CI_ONLY_CHECKS", ci), ("LOCAL_CHECKS", loc)):
+        assert len(lst) == len(set(lst)), f"{name} repeats a target"
+    assert len(chk) == len(pre) + len(ci), (len(chk), len(pre), len(ci))
+    assert set(chk) == set(pre) | set(ci), "CHECKS is not PREPUSH_CHECKS + CI_ONLY_CHECKS"
+    assert not set(loc) & set(chk), "LOCAL_CHECKS is laptop-only and must stay out of CHECKS"
+
+
+def test_ci_only_targets_are_called_by_ci_waived_and_kept_out_of_the_hook():
+    """A CI-only target is the one way a ci.yml job may stay out of the hook, and only whole:
+    ci.yml calls it, it is not in PREPUSH_CHECKS or LOCAL_CHECKS (`make prepush` runs those), and
+    the preflight config waives its job as `ci-only` with a reason naming `make <target>` as the
+    on-demand local run."""
     text = makefile_text()
-    only = ci_only(text)
-    all_checks = checks(text) + make_var(text, "LOCAL_CHECKS").split()
-    with open(CI_YML, encoding="utf-8") as fh:
-        wf = yaml.safe_load(fh)
-    with open(os.path.join(ROOT, ".workflow-preflight.json"), encoding="utf-8") as fh:
-        jobs = json.load(fh)["jobs"]
+    only = ci_only()
+    hook = prepush_checks() + local_checks()
+    wf = {"jobs": ci_jobs()}
+    jobs = parity_jobs()
     assert only, "CI_ONLY_CHECKS is empty or missing: nothing to examine"
     for t in only:
-        assert t not in all_checks, f"CI-only target {t!r} is also in `make ci`; drop one"
+        assert t not in hook, f"CI-only target {t!r} is also run by the hook; drop one"
         assert t in targets_called(), f"CI_ONLY_CHECKS lists {t!r}, which ci.yml never calls"
-        assert re.search(rf"^{re.escape(t)}\s*:", text, re.M), f"no Makefile target {t!r}"
-        job_ids = []
-        for jid, job in wf["jobs"].items():
-            for s in job["steps"]:
-                m = MAKE_STEP.fullmatch(s.get("run", "").strip())
-                if m and m.group(1) == t:
-                    job_ids.append(jid)
+        assert has_target(text, t), f"no Makefile target {t!r}"
+        job_ids = [jid for jid, job in wf["jobs"].items() if t in job_make_targets(job)]
         assert job_ids, f"no ci.yml job runs `make {t}`"
         for jid in job_ids:
             e = jobs.get(f"ci.yml:{jid}")
@@ -125,6 +184,198 @@ def test_ci_only_targets_are_called_by_ci_waived_and_kept_out_of_make_ci():
                 f"ci.yml:{jid} (runs `make {t}`) needs a `waiver: ci-only` in .workflow-preflight.json"
             assert f"make {t}" in e.get("reason", ""), \
                 f"the waiver for ci.yml:{jid} must name `make {t}` as the on-demand local run"
+
+
+def test_hook_set_is_exactly_the_jobs_the_parity_config_marks_local():
+    """The hook's set has no second hand-typed list: PREPUSH_CHECKS == the make targets of the ci.yml
+    jobs whose parity entry is `local`; every other job is waived `ci-only` with a reason (>= 20
+    chars) naming its `make` target(s); no job mixes the two kinds."""
+    pre = set(prepush_checks())
+    jobs, parity = ci_jobs(), parity_jobs()
+    local_targets, n_local, n_waived = set(), 0, 0
+    for jid, job in jobs.items():
+        e = parity.get(f"ci.yml:{jid}")
+        assert e, f".workflow-preflight.json has no entry for ci.yml:{jid}"
+        targets = set(job_make_targets(job))
+        if "local" in e:
+            n_local += 1
+            assert targets <= pre, f"local job {jid} runs {sorted(targets - pre)}, not in PREPUSH_CHECKS"
+            local_targets |= targets
+        else:
+            n_waived += 1
+            assert e.get("waiver") == "ci-only", f"ci.yml:{jid} is neither local nor waived ci-only: {e}"
+            reason = e.get("reason", "")
+            assert len(reason) >= 20, f"ci.yml:{jid} waiver reason is shorter than 20 chars"
+            assert targets, f"waived job {jid} runs no make target"
+            assert not targets & pre, f"waived job {jid} runs a hook check: {sorted(targets & pre)}"
+            for t in targets:
+                assert f"make {t}" in reason, f"the waiver for ci.yml:{jid} must name `make {t}`"
+    print(f"  parity: {len(jobs)} jobs, {n_local} local, {n_waived} waived ci-only")
+    assert local_targets == pre, (f"PREPUSH_CHECKS differs from the local jobs' targets: "
+                                  f"only in list {sorted(pre - local_targets)}, "
+                                  f"only in jobs {sorted(local_targets - pre)}")
+
+
+def make_db_prereqs():
+    """Prerequisite graph from make's own database (`make -pqRr`): target -> set of prerequisites."""
+    r = subprocess.run(["make", "-s", "-C", ROOT, "-pqRr"], capture_output=True, text=True)
+    graph = {}
+    for line in r.stdout.splitlines():
+        m = re.match(r"^([\w][\w.-]*)\s*:(?!=)\s*(.*)$", line)
+        if m:
+            deps = m.group(2).split("|")[0].split()
+            graph.setdefault(m.group(1), set()).update(deps)
+    assert graph, f"`make -pqRr` listed no rules (rc {r.returncode}): {r.stderr[:200]}"
+    return graph
+
+
+def test_nothing_the_hook_can_reach_runs_a_suite():
+    """Method: reachability comes from make's own rule database (`make -pqRr`) plus `$(MAKE) x` calls
+    inside recipes; the recipe text a root runs comes from `make -n -B <root>` (make expands the
+    variables and lists the prerequisites' recipes, nothing executes). Roots: PREPUSH_CHECKS,
+    LOCAL_CHECKS and the target named by `self_callee.verifier`."""
+    text = makefile_text()
+    with open(PARITY, encoding="utf-8") as fh:
+        verifier = json.load(fh)["self_callee"]["verifier"].split()[-1]
+    roots = prepush_checks() + local_checks() + [verifier]
+    graph = make_db_prereqs()
+    for root in roots:
+        assert root in graph or has_target(text, root), f"no Makefile target {root!r}"
+    seen, stack = set(), list(roots)
+    while stack:
+        t = stack.pop()
+        if t in seen:
+            continue
+        seen.add(t)
+        stack.extend(graph.get(t, ()))
+        if has_target(text, t):
+            body = re.search(rf"^{re.escape(t)}\s*:[^\n]*\n((?:\t[^\n]*\n|[ \t]*\n)*)", text, re.M).group(1)
+            stack.extend(m for m in re.findall(r"\$\(MAKE\)(?:\s+-\S+)*\s+([a-z][\w-]*)", body))
+    for root in roots:
+        r = subprocess.run(["make", "-n", "-B", "-C", ROOT, root], capture_output=True, text=True)
+        assert r.returncode == 0, f"`make -n -B {root}` failed: {r.stderr.strip()[:200]}"
+        for ref in sorted(set(SUITE_REF.findall(r.stdout))):
+            assert ref in ALLOWED_SELFTESTS, \
+                f"the hook reaches {ref} through `make {root}`: a suite must not run in the pre-push hook"
+            assert root in ALLOWED_SELFTESTS[ref], \
+                f"{ref} may only run from its own checker's recipe {sorted(ALLOWED_SELFTESTS[ref])}, not `make {root}`"
+    extra = (seen & set(ci_only())) - {verifier}
+    assert not extra, f"the hook reaches CI-only targets {sorted(extra)}; only the verifier {verifier!r} may be"
+    print(f"  walked {len(seen)} targets reachable from {len(roots)} roots (verifier {verifier})")
+
+
+def test_prepush_runs_both_lists_and_make_ci_is_a_stub_naming_it():
+    text = makefile_text()
+    m = re.search(r"^prepush\s*:[^\n]*\n((?:\t[^\n]*\n|[ \t]*\n)*)", text, re.M)
+    assert m, "no Makefile target 'prepush'"
+    assert "$(PREPUSH_CHECKS) $(LOCAL_CHECKS)" in m.group(1), \
+        "the prepush recipe must iterate `$(PREPUSH_CHECKS) $(LOCAL_CHECKS)`"
+    dry = subprocess.run(["make", "-n", "-C", ROOT, "ci"], capture_output=True, text=True)
+    assert "make prepush" in dry.stdout and "$(MAKE)" not in m.group(1) + dry.stdout and \
+        "ALL_CHECKS" not in dry.stdout, f"`make ci` is not the retired stub yet: {dry.stdout[:200]!r}"
+    r = subprocess.run(["make", "-C", ROOT, "ci"], capture_output=True, text=True)
+    assert r.returncode != 0, "`make ci` must exit non-zero (retired)"
+    assert "make prepush" in r.stdout + r.stderr, "the `make ci` message must name `make prepush`"
+
+
+def test_parity_local_gate_is_make_prepush():
+    with open(PARITY, encoding="utf-8") as fh:
+        gate = json.load(fh).get("local_gate")
+    assert gate == "make prepush", f".workflow-preflight.json local_gate is {gate!r}"
+
+
+def test_aggregator_job_needs_every_other_job_and_runs_make_needs_green():
+    jobs = ci_jobs()
+    agg = jobs.get(AGGREGATOR)
+    assert agg, f"ci.yml has no job `{AGGREGATOR}`"
+    others = {j for j in jobs if j != AGGREGATOR}
+    needs = agg.get("needs")
+    needs = [needs] if isinstance(needs, str) else (needs or [])
+    assert set(needs) == others and len(needs) == len(others), \
+        f"{AGGREGATOR}.needs differs from the other jobs: missing {sorted(others - set(needs))}, " \
+        f"extra {sorted(set(needs) - others)}"
+    assert str(agg.get("if", "")).strip().strip("${} ") == "always()", \
+        f"{AGGREGATOR} needs `if: always()` (a skipped aggregator reads green): {agg.get('if')!r}"
+    run = [s for s in agg["steps"] if "run" in s]
+    assert len(agg["steps"]) == 1 and len(run) == 1, f"{AGGREGATOR} must have exactly one step, a run"
+    assert run[0]["run"].strip() == "make needs-green", f"{AGGREGATOR} runs {run[0]['run']!r}"
+    assert (run[0].get("env") or {}).get("NEEDS_JSON") == "${{ toJSON(needs) }}", \
+        f"{AGGREGATOR} must pass NEEDS_JSON: ${{{{ toJSON(needs) }}}} through env: {run[0].get('env')}"
+
+
+def test_needs_green_is_ci_only_with_a_waived_parity_entry():
+    assert "needs-green" in ci_only(), "needs-green is not in CI_ONLY_CHECKS"
+    assert "needs-green" not in prepush_checks() + local_checks(), "needs-green is reachable from the hook"
+    e = parity_jobs().get(f"ci.yml:{AGGREGATOR}")
+    assert e and e.get("waiver") == "ci-only" and "make needs-green" in e.get("reason", ""), \
+        f"ci.yml:{AGGREGATOR} needs a ci-only waiver naming `make needs-green`: {e}"
+
+
+def run_needs_green(needs_json):
+    assert os.path.exists(NEEDS_GREEN), "scripts/check_needs_green.py does not exist"
+    env = {k: v for k, v in os.environ.items() if k != "NEEDS_JSON"}
+    if needs_json is not None:
+        env["NEEDS_JSON"] = needs_json
+    r = subprocess.run([sys.executable, NEEDS_GREEN], capture_output=True, text=True, env=env)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_needs_green_checker_fails_closed_and_names_the_job():
+    rc, out = run_needs_green(None)
+    assert rc == 1, f"no NEEDS_JSON must exit 1, got {rc}: {out[:200]}"
+    rc, out = run_needs_green("not json")
+    assert rc == 1, f"unparseable NEEDS_JSON must exit 1, got {rc}: {out[:200]}"
+    rc, out = run_needs_green("{}")
+    assert rc == 1 and "examined 0 jobs" in out, f"`{{}}` must exit 1 'examined 0 jobs': {rc} {out[:200]}"
+    for bad in ("failure", "cancelled", "skipped"):
+        rc, out = run_needs_green(json.dumps({"a": {"result": "success"}, "b-job": {"result": bad}}))
+        assert rc == 1, f"result {bad!r} must exit 1, got {rc}"
+        assert "b-job" in out and bad in out, f"output must name the job and its result {bad!r}: {out[:200]}"
+        assert not re.search(r"\ba\b.*(failure|cancelled|skipped)", out), f"the green job was blamed: {out[:200]}"
+    rc, out = run_needs_green(json.dumps({"a": {"result": "success"}, "b": {"result": "success"},
+                                          "c": {"result": "success"}}))
+    assert rc == 0 and "all green: 3 of 3 jobs succeeded" in out, f"all success must pass: {rc} {out[:200]}"
+
+
+def test_secrets_is_laptop_only_and_runs_the_vendored_scanner_not_a_suite():
+    assert "secrets" in local_checks(), "secrets is not in LOCAL_CHECKS"
+    assert "secrets" not in prepush_checks() + ci_only(), "secrets is also in another list"
+    text = makefile_text()
+    m = re.search(r"^secrets\s*:([^\n]*)\n((?:\t[^\n]*\n|[ \t]*\n)*)", text, re.M)
+    assert m, "no Makefile target 'secrets'"
+    assert "tools-gitleaks" in m.group(1).split(), "`secrets` needs the prerequisite tools-gitleaks"
+    assert "scripts/check_secrets.py" in m.group(2), "the secrets recipe does not run scripts/check_secrets.py"
+    assert not SUITE_REF.findall(m.group(2).replace("scripts/check_secrets.py", "")), \
+        "the secrets recipe runs a test file"
+    assert has_target(text, "tools-gitleaks"), "no Makefile target 'tools-gitleaks'"
+
+
+def test_gitleaks_pin_in_ci_equals_the_vendored_pins_file():
+    assert os.path.exists(PINS), "scripts/secret_scan_pins.json does not exist"
+    with open(PINS, encoding="utf-8") as fh:
+        pins = json.load(fh)
+    job = ci_jobs().get("secrets-selftest")
+    assert job, "ci.yml has no job `secrets-selftest`"
+    step = [s for s in job["steps"] if s.get("name") == "install pinned gitleaks"]
+    assert len(step) == 1, "secrets-selftest needs exactly one step named `install pinned gitleaks`"
+    env = step[0].get("env") or {}
+    assert env.get("GITLEAKS_VERSION") == pins["version"], \
+        f"ci.yml GITLEAKS_VERSION {env.get('GITLEAKS_VERSION')!r} != pins {pins['version']!r}"
+    assert env.get("GITLEAKS_SHA256") == pins["sha256"]["linux_x64"], \
+        "ci.yml GITLEAKS_SHA256 differs from the pins file linux_x64"
+
+
+def test_secrets_selftest_is_ci_only_runs_the_scanner_tests_and_stays_off_the_hook():
+    assert "secrets-selftest" in ci_only(), "secrets-selftest is not in CI_ONLY_CHECKS"
+    e = parity_jobs().get("ci.yml:secrets-selftest")
+    assert e and e.get("waiver") == "ci-only" and "make secrets-selftest" in e.get("reason", ""), \
+        f"ci.yml:secrets-selftest needs a ci-only waiver naming `make secrets-selftest`: {e}"
+    job = ci_jobs().get("secrets-selftest")
+    assert job and "secrets-selftest" in job_make_targets(job), "the job does not run `make secrets-selftest`"
+    text = makefile_text()
+    m = re.search(r"^secrets-selftest\s*:[^\n]*\n((?:\t[^\n]*\n|[ \t]*\n)*)", text, re.M)
+    assert m and "scripts/test_check_secrets.py" in m.group(1), \
+        "the secrets-selftest recipe does not run scripts/test_check_secrets.py"
 
 
 def test_pinned_tool_versions_match_the_makefile():
@@ -223,9 +474,20 @@ def test_pinned_check_fails_on_a_missing_path():
 
 
 def test_checker_catches_a_retyped_step():
-    """Self-test: a raw command step is not a make step, and CHECKS parses continuations."""
+    """Self-test: a raw command step is not a make step, and the list helper expands through make
+    (a continuation line, a derived list) and refuses an undefined or empty variable."""
     assert MAKE_STEP.fullmatch("python3 -m pytest tests/ -q") is None
-    assert checks("CHECKS := a b \\\n  c\nfoo:\n") == ["a", "b", "c"]
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "Makefile"), "w", encoding="utf-8") as fh:
+            fh.write("A := a b \\\n  c\nB := x\nC := $(A) $(B)\nE :=\nfoo:\n\t@true\n")
+        assert make_list("A", d) == ["a", "b", "c"]
+        assert make_list("C", d) == ["a", "b", "c", "x"]
+        for name in ("E", "NOPE"):
+            try:
+                make_list(name, d)
+            except AssertionError:
+                continue
+            raise AssertionError(f"make_list accepted the empty or undefined variable {name}")
 
 
 def test_pinned_check_flags_a_mutable_ref_and_a_sha_passes():
@@ -254,10 +516,10 @@ def target_recipe(text, target):
     return m.group(1)
 
 
-def make_ci_runs_file(path):
+def checks_run_file(path):
     """True when a target listed in CHECKS runs `path` (the file's name appears in its recipe)."""
     text = makefile_text()
-    return any(path in target_recipe(text, t) for t in checks(text))
+    return any(path in target_recipe(text, t) for t in checks())
 
 
 def workflow_make_calls(path):
@@ -267,33 +529,33 @@ def workflow_make_calls(path):
             for m in MAKE_STEP.finditer(s["run"])]
 
 
-def test_make_ci_and_ci_yml_run_catalog_pin():
-    """Pin, green today (R5): `catalog` is a target of `make ci`, and ci.yml runs it."""
-    assert "catalog" in checks(makefile_text()), "`make ci` does not run catalog"
+def test_checks_and_ci_yml_run_catalog_pin():
+    """Pin, green today (R5): `catalog` is a target of CHECKS, and ci.yml runs it."""
+    assert "catalog" in checks(), "CHECKS does not list catalog"
     assert "catalog" in targets_called(), "ci.yml does not run `make catalog`"
 
 
-def test_preconditions_tests_run_under_a_target_of_make_ci():
+def test_preconditions_tests_run_under_a_target_of_checks():
     """R5, unheld (C9, 1): red until PR-5's Makefile line, green with it."""
-    assert make_ci_runs_file("tests/run_preconditions_tests.py"), \
-        "no target of `make ci` runs tests/run_preconditions_tests.py"
+    assert checks_run_file("tests/run_preconditions_tests.py"), \
+        "no target of CHECKS runs tests/run_preconditions_tests.py"
 
 
 @held_marker.held("I4")
-def test_make_ci_ci_yml_and_release_yml_each_run_catalog_and_contract_drift():
+def test_checks_ci_yml_and_release_yml_each_run_catalog_and_contract_drift():
     """R5, held until I4: contract-drift exists nowhere yet and release.yml runs neither target."""
-    ci = checks(makefile_text())
+    ci = checks()
     for t in ("catalog", "contract-drift"):
-        assert t in ci, f"`make ci` does not run {t}"
+        assert t in ci, f"CHECKS does not list {t}"
         assert t in targets_called(), f"ci.yml does not run `make {t}`"
         assert t in workflow_make_calls(RELEASE_YML), f"release.yml does not run `make {t}`"
 
 
 @held_marker.held("I4")
-def test_contract_drift_tests_are_in_make_ci():
+def test_contract_drift_tests_are_in_checks():
     """R5, held until I4: the drift test file comes with R3 (C1)."""
-    assert make_ci_runs_file("tests/run_contract_drift_tests.py"), \
-        "no target of `make ci` runs tests/run_contract_drift_tests.py"
+    assert checks_run_file("tests/run_contract_drift_tests.py"), \
+        "no target of CHECKS runs tests/run_contract_drift_tests.py"
 
 
 @held_marker.held("I4")
