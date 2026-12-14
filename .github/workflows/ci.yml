@@ -4,8 +4,8 @@ name: CI
 # bad expression ships straight into a consumer's production ops run. Lint on
 # the way in. actionlint also runs shellcheck over every `run:` body.
 #
-# Every check below is a make target (Makefile), and `make ci` runs exactly that set: one
-# definition per check, so the laptop gate and CI cannot drift. tests/run_ci_make_tests.py
+# Every check below is a make target (Makefile): one definition per check, so the hook's `make prepush`
+# and CI cannot drift. tests/run_ci_make_tests.py
 # fails if a `run:` step here is not `make <target>` (pinned-tool installers excepted) or if
 # a step and the Makefile's CHECKS list disagree. Each target's rationale is in the Makefile.
 
@@ -61,7 +61,7 @@ jobs:
           echo "$RUNNER_TEMP/shellcheck-${SC_VERSION}" >> "$GITHUB_PATH"
 
       # Pinned and checksummed. This replaces raven-actions/actionlint, which installed AND ran
-      # actionlint; the run is now `make actionlint`, the same command `make ci` runs.
+      # actionlint; the run is now `make actionlint`, the same command `make prepush` runs.
       - name: install pinned actionlint
         shell: bash
         env:
@@ -129,7 +129,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # The venv is built from requirements-ci.txt, the same file `make ci` uses locally.
+      # The venv is built from requirements-ci.txt, the same file `make venv` uses on a laptop.
       - name: Python venv from requirements-ci.txt
         run: make venv
 
@@ -531,13 +531,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # `make ci` must run exactly the checks above, and the pre-push hook must gate the commit
+      # The Makefile lists and this file must agree, and the pre-push hook must gate the commit
       # being pushed (see README "Local gate").
-      - name: ci.yml and make ci agree; pre-push hook guards
+      - name: ci.yml and the Makefile agree; pre-push hook guards
         run: make ci-gate-tests
 
   # The vendored workflow-preflight test suite (about 20 minutes on a laptop). CI only: it is not
-  # in `make ci` (owner rule 2026-12-14: a public repo runs its test suites in GitHub CI, not on
+  # in `make prepush` (owner rule 2026-12-14: a public repo runs its test suites in GitHub CI, not on
   # the laptop); `make preflight-suite` runs it on demand. The suite is hermetic (stubs, temp
   # repos, no network, no token) but it drives the REAL pinned actionlint and shellcheck, so both
   # are installed per OS from checksummed releases. Not from brew: brew ships the latest version
@@ -607,3 +607,51 @@ jobs:
 
       - name: preflight test suite
         run: make preflight-suite
+
+  # The local secret scanner's own tests (scripts/test_check_secrets.py); the hook runs the scanner
+  # itself as `make secrets`. gitleaks is pinned and checksummed here, not taken from a package
+  # manager that ships the latest; the pin must equal scripts/secret_scan_pins.json (a test asserts it).
+  secrets-selftest:
+    name: secret scanner self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: install pinned gitleaks
+        shell: bash
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          mkdir -p .tools/bin
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C .tools/bin gitleaks
+          .tools/bin/gitleaks version | grep -qx "${GITLEAKS_VERSION}"
+
+      - name: scanner self-test
+        run: make secrets-selftest
+
+  # One required check for branch protection: it fails unless every other job above succeeded
+  # (a skipped or cancelled job counts as a failure). `if: always()` so it still runs, and fails,
+  # when a needed job failed.
+  all-green:
+    name: all green
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      [lint, catalog, docs-coverage, version-sweep, v1-alias-frozen, doc-examples, plan-fixtures,
+       secret-plan-fixtures, repos-plan-fixtures, concurrency-groups, step-bodies,
+       image-identity-record-classic, image-identity-verify-containerd,
+       image-identity-record-containerd, image-identity-verify-classic, alertgen,
+       pinned-actions, ci-gate, preflight-suite, secrets-selftest]
+    steps:
+      - name: every job succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: make needs-green
