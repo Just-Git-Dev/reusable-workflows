@@ -112,12 +112,9 @@ jobs:
       # workflow-preflight (vendored scripts/workflow_preflight.py): pinned lint, SHA pins,
       # CI-vs-laptop job parity, reusable-call contracts, static secret/var refs. Its parity
       # check reads this file, so a CI job with no local equivalent fails here.
-      # GH_TOKEN (read-only, `contents: read` above): the calls check asks GitHub whether a
-      # self-callee's NEXT-version tag exists yet (self_callee rule); without a token in CI it
-      # cannot ask and reports CANNOT-VERIFY. The laptop has gh logged in, so only CI needs it.
+      # No token: lint's call check reads public callees, and this repo's own next-version tag,
+      # with anonymous git (ls-remote, shallow fetch). In CI an unreadable callee fails the step.
       - name: workflow-preflight
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: make preflight
 
       - name: zizmor
@@ -538,3 +535,67 @@ jobs:
       # being pushed (see README "Local gate").
       - name: ci.yml and make ci agree; pre-push hook guards
         run: make ci-gate-tests
+
+  # The vendored workflow-preflight test suite (about 20 minutes on a laptop). CI only: it is not
+  # in `make ci` (owner rule 2026-12-14: a public repo runs its test suites in GitHub CI, not on
+  # the laptop); `make preflight-suite` runs it on demand. The suite is hermetic (stubs, temp
+  # repos, no network, no token) but it drives the REAL pinned actionlint and shellcheck, so both
+  # are installed per OS from checksummed releases. Not from brew: brew ships the latest version
+  # and the suite refuses any version but the pin.
+  preflight-suite:
+    name: preflight test suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            sc_asset: linux.x86_64
+            sc_sha256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+            al_asset: linux_amd64
+            al_sha256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          # macos-latest is arm64. All four checksums match GitHub's release-asset digests, and the
+          # actionlint ones also match its published actionlint_1.7.12_checksums.txt.
+          - os: macos-latest
+            sc_asset: darwin.aarch64
+            sc_sha256: 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79
+            al_asset: darwin_arm64
+            al_sha256: aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history and tags, like the lint job: the own-pin verifier is CANNOT-VERIFY on a
+          # shallow clone.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: install pinned shellcheck and actionlint
+        shell: bash
+        env:
+          SC_VERSION: v0.11.0
+          AL_VERSION: 1.7.12
+          SC_ASSET: ${{ matrix.sc_asset }}
+          SC_SHA256: ${{ matrix.sc_sha256 }}
+          AL_ASSET: ${{ matrix.al_asset }}
+          AL_SHA256: ${{ matrix.al_sha256 }}
+        run: |
+          bin="$RUNNER_TEMP/pinned-tools"
+          mkdir -p "$bin"
+          curl -sSfL -o "$RUNNER_TEMP/sc.tar.xz" \
+            "https://github.com/koalaman/shellcheck/releases/download/${SC_VERSION}/shellcheck-${SC_VERSION}.${SC_ASSET}.tar.xz"
+          echo "${SC_SHA256}  $RUNNER_TEMP/sc.tar.xz" | shasum -a 256 -c -
+          tar -xJf "$RUNNER_TEMP/sc.tar.xz" -C "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/shellcheck-${SC_VERSION}/shellcheck" "$bin/shellcheck"
+          curl -sSfL -o "$RUNNER_TEMP/al.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${AL_VERSION}/actionlint_${AL_VERSION}_${AL_ASSET}.tar.gz"
+          echo "${AL_SHA256}  $RUNNER_TEMP/al.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/al.tar.gz" -C "$bin" actionlint
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/shellcheck" --version | grep -qx "version: ${SC_VERSION#v}"
+          "$bin/actionlint" --version | sed -n 1p | grep -qx "${AL_VERSION}"
+
+      - name: preflight test suite
+        run: make preflight-suite

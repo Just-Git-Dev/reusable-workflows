@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# VENDORED from claude-config skills/workflow-preflight @ dbf8d25c418d — edit canonical, not this copy
+# VENDORED from claude-config skills/workflow-preflight @ 2051c4e4f388 — edit canonical, not this copy
 """Tests for workflow_preflight.py (W1: lint + parity) — stdlib + PyYAML, no runner to install.
 
 Fixtures are synthetic repos built in temp dirs (no checked-in tree, so the vendored copy of
@@ -14,6 +14,7 @@ whatever version is installed, and stub binaries for the refusal / canary cases.
 """
 import contextlib
 import datetime
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -63,7 +64,27 @@ jobs:
 
 class Base(unittest.TestCase):
     def setUp(self):
+        env = unittest.mock.patch.dict(os.environ)  # a CI runner's own variables must not change a verdict
+        env.start()
+        self.addCleanup(env.stop)
+        for var in ("GITHUB_ACTIONS", "CI"):
+            os.environ.pop(var, None)
         self.m = load()
+        # The seam defaults (calls-by-default plan, W2 part 1): no test reaches the network by accident. A class
+        # that wants a network function installs its own after super().setUp(); the tool's real ones are kept.
+        self.real_net = {n: getattr(self.m, n, None) for n in ("resolve_ref", "fetch_callee_text", "remote_tag_sha", "read_callees", "read_org_tags")}
+        self.net_used = []
+
+        def unexpected(name):
+            def f(*a, **k):
+                self.net_used.append(name)
+                raise AssertionError(f"unexpected network use: {name}{a!r}")
+            return f
+        self.m.read_org_tags = lambda tags=(): {"status": "refused", "why": "test default", "tags": {}, "refs": set(tags)}
+        self.m.read_callees = lambda repo, tags=(), shas=(): {"status": "refused", "why": "test default", "tags": {}, "missing": []}
+        for n in ("resolve_ref", "fetch_callee_text", "remote_tag_sha"):
+            setattr(self.m, n, unexpected(n))
+        self.addCleanup(lambda: self.assertEqual(self.net_used, [], "a test used a network function it did not stub"))
         self.tree = Path(tempfile.mkdtemp(prefix="workflow-preflight-"))
         self.addCleanup(shutil.rmtree, self.tree, ignore_errors=True)
         (self.tree / ".github" / "workflows").mkdir(parents=True)
@@ -141,6 +162,9 @@ class LintTests(Base):
                 "  loc:\n    uses: ./.github/workflows/y.yml\n")
         self.wf("y.yml", "on: workflow_call\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n")
         self.cfg(tools=self.pins())
+        # the remote call is read by the calls stage (W3) through the gh path: answered from stubs, unused today
+        self.m.resolve_ref = lambda gh, repo, ref: SHA
+        self.m.fetch_callee_text = lambda gh, repo, path, sha: "on: workflow_call\njobs:\n  j:\n    runs-on: x\n    steps:\n      - run: echo hi\n"
         rc, out = self.run_cli("lint")
         self.assertNotIn("UNPINNED", out)
 
@@ -504,6 +528,7 @@ class ParityTests(Base):
 
 ORG = "Just-Git-Dev/reusable-workflows"
 TAGSHA = "c" * 40
+NO_INPUT_CALLEE = "on: workflow_call\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
 
 
 class ScratchIgnoreTests(Base):
@@ -702,6 +727,10 @@ class OrgTagPinTests(Base):
             self.calls.append(tag)
             return self.online.get(tag)
         self.m.remote_tag_sha = fake
+        # `lint` also runs the calls stage once W3 lands: the one remote workflow call here (test_exact_tag...) is
+        # read through the gh path, answered from a stub; unused on a tool that has no such stage.
+        self.m.resolve_ref = lambda gh, repo, ref: TAGSHA
+        self.m.fetch_callee_text = lambda gh, repo, path, sha: NO_INPUT_CALLEE
 
     def lint(self, uses_line):
         self.wf("ci.yml", CI_GOOD + f"      - uses: {uses_line}\n")
@@ -1359,6 +1388,8 @@ class GhFacingCallsTests(Base):
 
     def setUp(self):
         super().setUp()
+        self.m.resolve_ref = self.real_net["resolve_ref"]  # this class drives the REAL gh path against a gh stub
+        self.m.fetch_callee_text = self.real_net["fetch_callee_text"]
         self.m.remote_tag_sha = lambda tag: {"v1.2.3": SHA_E}.get(tag)
         self.dir = self.tree / "stub"
         self.dir.mkdir()
@@ -1461,6 +1492,19 @@ class GhFacingCallsTests(Base):
         rc, out = self.call(SHA_D)
         self.assertEqual(rc, 2, out)
         self.assertIn("CANNOT-VERIFY", out)
+
+    def test_gh_fallback_resolves_once_per_repo_ref(self):
+        """The private-repo path: 5 calls to one repo@tag are resolved with one tag lookup (2 requests: ref, tag object)."""
+        self.put(f"repos/{ORG}/git/ref/tags/v1.2.3", f"tag {SHA_D}\n")
+        self.put(f"repos/{ORG}/git/tags/{SHA_D}", f"commit {SHA_E}\n")
+        self.put(f"{self.WF}?ref={SHA_E}", CALLEE)
+        job = f"    uses: {ORG}/.github/workflows/x.yml@v1.2.3\n    with: {{env_name: s}}\n    secrets: {{TOKEN: x}}\n"
+        self.wf("c.yml", "on: workflow_dispatch\njobs:\n" + "".join(f"  j{i}:\n{job}" for i in range(5)))
+        (self.dir / "routes.json").write_text(json.dumps(self.routes))
+        rc, out = self.run_cli("calls", "--repo", "my-org/r", "--gh", self.gh)
+        refs = [a for r in self.requests() for a in r if "git/ref/tags/" in a or "git/tags/" in a]
+        self.assertEqual(len(refs), 2, f"{len(refs)} ref requests for 5 calls to one repo@tag, expected 2")
+        self.assertEqual(rc, 0, out)
 
     def test_an_unexpected_request_fails_the_stub(self):
         rc, out = self.call("v1.2.3")  # no routes at all
@@ -3965,6 +4009,23 @@ class SelfPinVerifierTests(Base):
             self.assertIn("1 own SHA pin(s) into", out)
             self.assertIn("make version-sweep", out)
 
+    def test_lint_runs_verifier_once(self):
+        """Option R: lint's own pin check runs the verifier; the calls stage reuses that result (note: `not re-run`)."""
+        self.setcfg()
+        (self.tree / "Makefile").write_text(
+            "ci: version-sweep other\nversion-sweep:\n\t@echo run >> counter.txt; "
+            f"echo own-pins-examined: $$(cat .github/workflows/*.yml | grep -c '@{self.PIN}')\nother:\n\t@true\n")
+        ci = CI_GOOD.replace("on: [push, pull_request]\n", "on:\n  push:\n  pull_request:\n  workflow_call:\n")
+        self.wf("ci.yml", ci + f"      - uses: {self.OWN}/actions/deploy@{self.PIN}  # v7.1.1\n")
+        self.wf("c.yml", f"on:\n  workflow_dispatch:\n  workflow_call:\njobs:\n  call:\n    uses: {self.OWN}/.github/workflows/x.yml@{self.PIN}  # v7.1.1\n"
+                         "    with:\n      env_name: stage\n    secrets:\n      TOKEN: x\n")
+        rc, out = self.run_cli("lint", "--repo", "my-org/r")
+        self.assertEqual((self.tree / "counter.txt").read_text().split(), ["run"], f"verifier runs: {out}")
+        notes = [ln for ln in out.splitlines() if "not tag-checked here" in ln]
+        self.assertEqual(sum(1 for ln in notes if re.search(r"\(\d+\.\ds\)$", ln)), 1, out)
+        self.assertEqual(sum(1 for ln in notes if ln.endswith("(the run above, not re-run)")), 1, out)
+        self.assertEqual(rc, 0, out)
+
     def test_1b_deferred_pin_still_needs_a_tag_comment(self):
         self.setcfg()
         rc, out = self.lint(f"{self.OWN}/actions/deploy@{self.PIN}")
@@ -5284,6 +5345,864 @@ class VerifierCorpusTests(Base):
                     examined += 1
         print(f"examined {len(corpus.ROWS)} rows x {len(makes)} makes ({examined} row-runs)")
         self.assertGreater(examined, 0)
+
+
+# A `git` that logs every call, and refuses (exit 128) a network verb that has no file:// argument; anything else runs the
+# real git. Used by H1 (a whole-suite run) and by the part-2 reader tests, which count git operations from its log.
+GIT_SHIM = r'''#!/bin/sh
+printf '%s\n' "$*" >> "$SHIM_GIT_LOG"
+if [ -n "$SHIM_ENV_LOG" ]; then
+  { echo "== $*"; env | LC_ALL=C sort; } >> "$SHIM_ENV_LOG"
+fi
+# SHIM_LOCK_PATH: log "yes|no <args>" to SHIM_LOCK_LOG, whether this git was handed a descriptor of that (lock) file
+if [ -n "$SHIM_LOCK_PATH" ]; then
+  held=no
+  ino=$(ls -i "$SHIM_LOCK_PATH" | awk '{print $1}')  # `-ef` does not see through /dev/fd on macOS: compare inodes
+  for f in /dev/fd/*; do [ "$(ls -i "$f" 2>/dev/null | awk '{print $1}')" = "$ino" ] && held=yes; done
+  printf '%s %s\n' "$held" "$*" >> "$SHIM_LOCK_LOG"
+fi
+verb=; skip=; dir=.; remote_net=; seen_url=
+for a in "$@"; do
+  if [ -n "$skip" ]; then [ "$skip" = C ] && dir=$a; skip=; continue; fi
+  if [ -z "$verb" ]; then
+    case "$a" in -C) skip=C; continue;; -c|--git-dir|--work-tree|--namespace|--exec-path) skip=x; continue;; -*) continue;; esac
+    verb=$a; continue
+  fi
+  case "$a" in -*) continue;; esac
+  # a remote is network unless its URL is a local path or file://: an argument with :// is a URL, any other one may be a remote name
+  case "$a" in *://*) u=$a;; *) u=$("$SHIM_REAL_GIT" -C "$dir" config --get "remote.$a.url" 2>/dev/null);; esac
+  [ -z "$u" ] && continue
+  seen_url=1
+  case "$u" in file://*|/*|./*|../*) ;; *) remote_net=1;; esac
+done
+if [ -z "$seen_url" ]; then  # no remote named: git's default remote
+  u=$("$SHIM_REAL_GIT" -C "$dir" config --get remote.origin.url 2>/dev/null)
+  case "$u" in ""|file://*|/*|./*|../*) ;; *) remote_net=1;; esac
+fi
+net=
+case "$verb" in ls-remote|fetch|clone|pull|push|submodule) net=1;; esac
+case " $* " in *" remote update "*) net=1;; esac
+if [ -n "$net" ]; then
+  printf '%s\n' "$*" >> "$SHIM_NET_LOG"
+  if [ -n "$remote_net" ]; then
+    echo "git shim: refused a network verb whose remote is not a local path or file://: $*" >&2
+    printf '%s\n' "$*" >> "$SHIM_REFUSED_LOG"
+    exit 128
+  fi
+  # SHIM_NET_FAIL (set, even empty): fail every network verb (or only SHIM_NET_FAIL_VERB) with that text on stderr
+  if [ -n "${SHIM_NET_FAIL+x}" ] && { [ -z "$SHIM_NET_FAIL_VERB" ] || [ "$verb" = "$SHIM_NET_FAIL_VERB" ]; }; then
+    [ -n "$SHIM_NET_FAIL" ] && printf '%s\n' "$SHIM_NET_FAIL" >&2
+    exit 128
+  fi
+  # SHIM_FETCH_NOOP_ONCE=<marker file>: the first fetch does nothing and exits 0 (objects stay missing); later ones run
+  if [ -n "$SHIM_FETCH_NOOP_ONCE" ] && [ "$verb" = fetch ] && [ ! -e "$SHIM_FETCH_NOOP_ONCE" ]; then
+    : > "$SHIM_FETCH_NOOP_ONCE"
+    exit 0
+  fi
+  # SHIM_SLEEP: a network verb that never answers; it logs its pid, and logs TERM when it is sent
+  if [ -n "$SHIM_SLEEP" ]; then
+    printf '%s\n' "$$" >> "$SHIM_SLEEP_PIDS"
+    trap 'echo TERM >> "$SHIM_SLEEP_LOG"; exit 143' TERM
+    sleep 60 &
+    wait $!
+    exit 128
+  fi
+fi
+exec "$SHIM_REAL_GIT" "$@"
+'''
+GH_SHIM = '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$SHIM_GH_LOG"\necho "gh shim: no gh in a test" >&2\nexit 1\n'
+
+
+def install_shims(dirpath):
+    """Write the git and gh shims into dirpath; return (env additions, logs dict). The real git is looked up first."""
+    d = Path(dirpath)
+    d.mkdir(parents=True, exist_ok=True)
+    real = os.environ.get("SHIM_REAL_GIT") or shutil.which("git")  # inside H1, the real git, not H1's shim
+    for name, body in (("git", GIT_SHIM), ("gh", GH_SHIM)):
+        (d / name).write_text(body)
+        (d / name).chmod(0o755)
+    logs = {k: d / f"{k}.log" for k in ("git", "net", "refused", "gh", "env")}
+    for p in logs.values():
+        p.write_text("")
+    env = {"PATH": f"{d}{os.pathsep}{os.environ.get('PATH', '')}", "SHIM_REAL_GIT": real,
+           "SHIM_GIT_LOG": str(logs["git"]), "SHIM_NET_LOG": str(logs["net"]), "SHIM_REFUSED_LOG": str(logs["refused"]),
+           "SHIM_GH_LOG": str(logs["gh"]), "WORKFLOW_PREFLIGHT_GH": str(d / "gh")}
+    return env, logs
+
+
+@unittest.skipUnless((HERE / "vendor.sh").is_file(),
+                     "SKIPPED: vendor.sh is not beside this test (a vendored copy); "
+                     "the whole-suite network check runs only from the canonical skill checkout")
+@unittest.skipIf(os.environ.get("WORKFLOW_PREFLIGHT_H1_INNER"), "the inner run of the whole-suite network check")
+class HermeticSuiteTests(unittest.TestCase):
+    def test_suite_makes_no_network_attempt(self):
+        """H1: the suite, run once more in a subprocess behind a git shim and a gh shim, makes no network attempt: the
+        shim log holds no refused network verb and the gh log is empty. A failed ls-remote in the tag-comment check is
+        only a WARNING, so a leaking test would still pass; the log catches the attempt itself."""
+        work = Path(tempfile.mkdtemp(prefix="workflow-preflight-h1-"))
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        env_add, logs = install_shims(work / "shims")
+        env = dict(os.environ, **env_add, WORKFLOW_PREFLIGHT_H1_INNER="1", TMPDIR=str(work))
+        p = subprocess.run([sys.executable, str(Path(__file__).resolve())], capture_output=True, text=True, env=env)
+        refused = [ln for ln in logs["refused"].read_text().splitlines() if ln]
+        gh_used = [ln for ln in logs["gh"].read_text().splitlines() if ln]
+        self.assertEqual(refused, [], f"the suite tried the network through git ({len(refused)} refused lines)")
+        self.assertEqual(gh_used, [], "the suite ran gh")
+        # The inner suite must have RUN to its end, and green: a test that fails only behind the shims leaks somewhere.
+        self.assertRegex(p.stderr, r"Ran \d+ tests", p.stderr[-3000:])
+        self.assertEqual(p.returncode, 0, p.stderr[-3000:])
+
+
+# ---------------------------------------------------------------- calls by default (plan 2026-12-13, W2 part 2)
+# Red tests first: each installs gh-path stubs that RECORD and answer "cannot" (or a contract where it needs one), sets
+# CALLEE_BASE_URL by plain assignment, and counts git operations from the PATH shim's log, never by wrapping a function
+# that does not exist yet, so on a tool without the reader it fails on its own assertion.
+
+DRIVER = '''import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("workflow_preflight", os.environ["DRIVER_TOOL"])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+for k, v in json.loads(os.environ.get("DRIVER_SET", "{}")).items():
+    setattr(m, k, v)
+sys.exit(m.main(sys.argv[1:]))
+'''
+CALLEE_NEWREQ = CALLEE.replace("retries: {type: number, required: false}",
+                               "retries: {type: number, required: false}\n      newreq: {type: string, required: true}")
+LAPTOP_FIX = "fix: check the network (git must reach https://github.com); for a private callee: gh auth status"
+
+
+def gitlines(path, verb):
+    return [ln for ln in Path(path).read_text().splitlines() if re.search(rf"(^|\s){verb}(\s|$)", ln)]
+
+
+class PinsMixin:
+    def pins(self):
+        return {"actionlint": tool_version("actionlint", "-version"),
+                "shellcheck": tool_version("shellcheck", "--version", "version")}
+
+    def jobs(self, *refs, repo=ORG, with_=None, secrets=None):
+        """One c.yml with one remote call per ref; `with_`/`secrets` apply to every call (defaults pass the CALLEE contract)."""
+        w = with_ if with_ is not None else {"env_name": "s"}
+        s = secrets if secrets is not None else {"TOKEN": "x"}
+        text = "on: workflow_dispatch\njobs:\n"
+        for i, ref in enumerate(refs):
+            text += f"  j{i}:\n    uses: {repo}/.github/workflows/x.yml@{ref}\n"
+            if w:
+                text += "    with:\n" + "".join(f"      {k}: {v}\n" for k, v in w.items())
+            if s == "inherit":
+                text += "    secrets: inherit\n"
+            elif s:
+                text += "    secrets:\n" + "".join(f"      {k}: {v}\n" for k, v in s.items())
+        self.wf("c.yml", text)
+
+    def lint_fixture(self, *refs, **kw):
+        self.wf("ci.yml", CI_GOOD)
+        self.jobs(*refs, **kw)
+        self.cfg(tools=self.pins())
+
+    def install_shims(self):
+        self.aux = Path(tempfile.mkdtemp(prefix="workflow-preflight-aux-"))
+        self.addCleanup(shutil.rmtree, self.aux, ignore_errors=True)
+        env_add, self.logs = install_shims(self.aux / "shims")
+        os.environ.update(env_add)  # Base restores os.environ after each test
+
+    def net(self, verb):
+        return len(gitlines(self.logs["net"], verb))
+
+
+class LintCallsStageTests(PinsMixin, CallsTests):
+    """`lint` runs the calls stage; the per-context rule of plan 5.2; one read per repo (T1-T8, T10, T18)."""
+
+    def setUp(self):
+        super().setUp()
+        self.install_shims()
+        self.m.CALLEE_BASE_URL = "file://" + str(self.aux / "nowhere")  # a source that is not there: "cannot connect"
+        # CallsTests keeps its "gh cannot answer" switch in `self.fail`, which hides TestCase.fail: a failed assertion
+        # would then ERROR instead of FAIL. Here the switch is `self.cannot`; a test that still sets `self.fail` works.
+        del self.fail
+        self.cannot = None
+
+        def resolve(gh, repo, ref):
+            self.resolved.append((repo, ref))
+            down = self.__dict__.get("fail") or self.cannot
+            if down:
+                raise self.m.CalleeUnavailable(*down)
+            if re.fullmatch(r"[0-9a-f]{40}", ref):
+                return ref
+            if ref not in self.remote:
+                raise self.m.CalleeUnavailable("bad_ref", f"{ref} does not exist in {repo}")
+            return self.remote[ref]
+        self.m.resolve_ref = resolve
+
+    def unreachable(self):
+        self.cannot = ("cannot", "no route to github.com")
+
+    def test_calls_output_is_unchanged(self):
+        """G1 (guard, green before and after): `calls` on a clean fixture prints exactly this, byte for byte."""
+        self.caller(secrets={"TOKEN": "${{ secrets.T }}"})
+        rc, out = self.calls()
+        self.assertEqual((rc, out), (0, "examined 1 calls (1 remote checked, 0 local left to actionlint), 1 callee contracts\n"
+                                        "ok: 0 finding(s), 0 warning(s)\n"))
+
+    def test_lint_runs_calls_stage(self):
+        self.lint_fixture("v1.2.3")
+        rc, out = self.run_cli("lint", "--repo", "my-org/r")
+        self.assertEqual(out.count("examined 1 calls (1 remote checked"), 1, out)
+        self.assertEqual(rc, 0, out)
+
+    def test_lint_fails_on_remote_unknown_input(self):
+        self.lint_fixture("v1.2.3", with_={"env_name": "s", "bogus": "1"})
+        rc, out = self.run_cli("lint", "--repo", "my-org/r")
+        self.assertIn("UNKNOWN_INPUT", out)
+        self.assertEqual(rc, 1, out)
+
+    def test_lint_zero_calls_no_network(self):
+        self.wf("ci.yml", CI_GOOD)
+        self.cfg(tools=self.pins())
+        rc, out = self.run_cli("lint", "--repo", "my-org/r")
+        self.assertIn("examined 0 calls", out)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.resolved, self.fetched, self.net("ls-remote"), self.net("fetch")), ([], [], 0, 0))
+
+    def test_cannot_verify_laptop_message(self):
+        self.caller(secrets={"TOKEN": "x"})
+        self.unreachable()
+        rc, out = self.calls()
+        self.assertIn("calls: 1 of 1 remote call(s) could not be verified: ", out)
+        self.assertIn("  " + LAPTOP_FIX, out)
+        self.assertIn("  by hand, to see what can be checked without the network: workflow_preflight.py lint --offline", out)
+        self.assertIn("  there is no bypass: this push waits until GitHub can be read", out)
+        self.assertEqual(rc, 2, out)
+        self.assertNotIn("not a skip", out)
+
+    def test_cannot_verify_ci_message(self):
+        self.caller(secrets={"TOKEN": "x"})
+        self.unreachable()
+        for only in ("GITHUB_ACTIONS", "CI"):
+            with self.subTest(only=only), unittest.mock.patch.dict(os.environ, {only: "true"}):
+                rc, out = self.calls()
+                self.assertIn("calls: 1 of 1 remote call(s) could not be verified in CI (", out)
+                self.assertIn("This is a failure, not a skip.", out)
+                self.assertEqual(rc, 2, out)
+
+    def test_offline_refused_in_ci(self):
+        self.wf("ci.yml", CI_GOOD)  # no remote call: nothing but the refusal can fail these runs
+        self.cfg(tools=self.pins())
+        with unittest.mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            for argv in (("lint", "--offline"), ("calls", "--offline")):
+                with self.subTest(argv=argv):
+                    rc, out = self.run_cli(*argv, "--repo", "my-org/r")
+                    self.assertEqual(rc, 2, out)
+                    self.assertIn("error: --offline is not allowed in CI", out)
+
+    def test_offline_by_hand(self):
+        self.lint_fixture("v1.2.3", "v1.2.4")
+        rc, out = self.run_cli("lint", "--offline", "--repo", "my-org/r")
+        self.assertEqual(out.count("WARNING: call NOT verified (offline) "), 2, out)
+        self.assertIn("calls: 2 of 2 remote call(s) NOT verified (offline)", out)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.resolved, self.fetched, self.net("ls-remote"), self.net("fetch")), ([], [], 0, 0))
+
+    def test_unreachable_repo_asked_once(self):
+        self.unreachable()
+        self.jobs("v1.2.1", "v1.2.2", "v1.2.3", "v1.2.4", "v1.2.5")
+        rc, out = self.calls()
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(sum(1 for ln in out.splitlines() if ln.startswith("CANNOT-VERIFY c.yml:")), 5, out)
+        attempts = len(self.resolved) + self.net("ls-remote")
+        self.assertEqual(attempts, 1, f"{attempts} attempt(s) to read one repo, expected 1 (resolve_ref {len(self.resolved)}, ls-remote {self.net('ls-remote')})")
+
+    def test_ci_unreachable_tag_comment_fails(self):
+        self.m.remote_tag_sha = self.real_net["remote_tag_sha"]  # the real ls-remote, refused by the shim (no file:// argument)
+        self.caller(ref="e" * 40 + "  # v1.2.3", secrets={"TOKEN": "x"})
+        rc, out = self.calls()
+        self.assertIn("tag/SHA NOT verified (offline)", out)  # laptop: a WARNING, exit unchanged
+        self.assertEqual(rc, 0, out)
+        shutil.rmtree(self.tree / ".scratch", ignore_errors=True)
+        with unittest.mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            rc, out = self.calls()
+        self.assertEqual(rc, 2, out)
+
+
+class BaseGuardTests(Base):
+    def test_remote_tag_sha_is_guarded_by_default(self):
+        """H1 no longer reaches remote_tag_sha through lint, so the Base default is pinned here."""
+        self.assertRaisesRegex(AssertionError, "unexpected network use", self.m.remote_tag_sha, "v1.2.3")
+        self.assertEqual(self.net_used, ["remote_tag_sha"])
+        self.net_used.clear()  # the guard fired as intended; the cleanup check must not count it
+
+
+class ReaderBase(PinsMixin, Base):
+    """A callee served from a local `file://` bare repo (CALLEE_BASE_URL), git and gh shims on PATH, and gh-path stubs
+    that record every use. gh_mode: "cannot" (every gh read fails) or "contract" (the gh stubs know the source)."""
+
+    def setUp(self):
+        super().setUp()
+        self.install_shims()
+        self.real_git = os.environ["SHIM_REAL_GIT"]
+        self.src = self.aux / "src"
+        self.m.CALLEE_BASE_URL = "file://" + str(self.src)
+        if self.real_net["read_callees"] is not None:
+            self.m.read_callees = self.real_net["read_callees"]
+            self.m.read_org_tags = self.real_net["read_org_tags"]
+        self.gh_uses, self.tag_uses, self.gh_mode = [], [], "cannot"
+        self.tags, self.blobs, self.n = {}, {}, 0
+
+        def resolve(gh, repo, ref):
+            self.gh_uses.append(("resolve_ref", repo, ref))
+            if self.gh_mode == "contract":
+                if re.fullmatch(r"[0-9a-f]{40}", ref):
+                    return ref
+                if (repo, ref) in self.tags:
+                    return self.tags[(repo, ref)]
+                raise self.m.CalleeUnavailable("bad_ref", f"{ref} does not exist in {repo}")
+            raise self.m.CalleeUnavailable("cannot", "test: gh cannot answer")
+
+        def fetch(gh, repo, path, sha):
+            self.gh_uses.append(("fetch_callee_text", repo, path, sha))
+            if self.gh_mode == "contract" and path in self.blobs.get((repo, sha), {}):
+                return self.blobs[(repo, sha)][path]
+            raise self.m.CalleeUnavailable("cannot", "test: gh cannot answer")
+
+        def tagsha(tag):
+            self.tag_uses.append(tag)
+            raise self.m.NetworkUnavailable("test: cannot")
+        self.m.resolve_ref, self.m.fetch_callee_text, self.m.remote_tag_sha = resolve, fetch, tagsha
+
+    def git(self, *a, cwd=None, check=True):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "SHIM_"))}
+        env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
+        p = subprocess.run([self.real_git, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                            "-c", "tag.gpgsign=false", *a], cwd=cwd, capture_output=True, text=True, env=env)
+        if check and p.returncode:
+            raise AssertionError(f"git {a}: {p.stderr}")
+        return p.stdout.strip()
+
+    def commit(self, files=None, tag=None, repo=ORG):
+        """A new commit (always a new sha) in the source repo `repo`, pushed to its bare repo; returns the sha."""
+        bare, work = self.src / repo, self.aux / "work" / repo.replace("/", "__")
+        if not bare.exists():
+            bare.parent.mkdir(parents=True, exist_ok=True)
+            self.git("init", "-q", "--bare", str(bare))
+            work.mkdir(parents=True)
+            self.git("init", "-q", cwd=work)
+        files = {".github/workflows/x.yml": CALLEE} if files is None else files
+        self.n += 1
+        files = dict(files, **{"n.txt": str(self.n)})
+        for rel, text in files.items():
+            (work / rel).parent.mkdir(parents=True, exist_ok=True)
+            (work / rel).write_text(text)
+        self.git("add", "-A", cwd=work)
+        self.git("commit", "-q", "-m", f"c{self.n}", cwd=work)
+        sha = self.git("rev-parse", "HEAD", cwd=work)
+        if tag:
+            self.git("tag", "-f", "-a", "-m", tag, tag, cwd=work)
+            self.tags[(repo, tag)] = sha
+        self.git("push", "-q", "-f", str(bare), "HEAD:refs/heads/main", "+refs/tags/*:refs/tags/*", cwd=work)
+        self.blobs[(repo, sha)] = dict(files)
+        return sha
+
+    def run_calls(self, *extra):
+        return self.run_cli("calls", "--repo", "my-org/r", *extra)
+
+    def store(self):
+        return self.tree / ".scratch" / "workflow-preflight" / "git"
+
+    def clear_logs(self):
+        for k in ("git", "net", "refused", "gh"):
+            self.logs[k].write_text("")
+
+
+class GitReaderTests(ReaderBase):
+    """The git reader (plan 5.3): one ls-remote and one fetch per callee repo, no gh, a store that survives (T12-T25)."""
+
+    def test_public_callee_needs_no_gh(self):
+        self.commit(tag="v1.2.3")
+        self.jobs("v1.2.3")
+        rc, out = self.run_calls()
+        self.assertEqual(self.gh_uses, [], f"{len(self.gh_uses)} gh use(s), expected 0")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("examined 1 calls (1 remote checked", out)
+
+    def test_one_ls_remote_and_one_fetch_per_repo(self):
+        for t in ("v1.0.0", "v1.1.0", "v1.2.0"):
+            self.commit(tag=t)
+        s1, s2 = self.commit(), self.commit()
+        self.jobs("v1.0.0", "v1.1.0", "v1.2.0", s1, s2)
+        self.run_calls()
+        self.assertEqual((self.net("ls-remote"), self.net("fetch")), (1, 1), "ls-remote / fetch lines, first run")
+        self.clear_logs()
+        self.run_calls()
+        self.assertEqual((self.net("ls-remote"), self.net("fetch")), (1, 0), "ls-remote / fetch lines, second run")
+
+    def test_missing_tag_and_missing_sha_are_bad_ref(self):
+        self.commit(tag="v1.2.3")
+        with self.subTest("a tag the repo does not have"):
+            self.jobs("v9.9.9")
+            rc, out = self.run_calls()
+            self.assertIn("BAD_REF", out)
+            self.assertNotIn("CANNOT-VERIFY", out)
+            self.assertEqual(rc, 1, out)
+        with self.subTest("one run: two good new commits among two the source lacks"):
+            a, b = self.commit(), self.commit()
+            self.jobs(a, "b" * 40, b, "d" * 40)
+            self.wf("c.yml", (self.tree / ".github/workflows/c.yml").read_text().replace(
+                f"@{a}\n    with:\n      env_name: s", f"@{a}\n    with:\n      env_name: s\n      bogus: 1", 1))
+            rc, out = self.run_calls()
+            self.assertEqual(out.count("BAD_REF"), 2, out)
+            self.assertEqual(out.count("UNKNOWN_INPUT"), 1, out)  # the good commits were checked, a finding in one is reported
+            self.assertNotIn("CANNOT-VERIFY", out)
+            self.assertEqual(rc, 1, out)
+
+    def test_refused_repo_falls_back_to_gh(self):
+        sha = self.commit(tag="v1.2.3")
+        self.gh_mode = "contract"
+        os.environ["SHIM_NET_FAIL"] = "fatal: Authentication failed for 'https://github.com/x/y/'"
+        self.jobs("v1.2.3")
+        rc, out = self.run_calls()
+        self.assertEqual(self.net("ls-remote"), 1, "the reader asks first: one ls-remote line")
+        self.assertTrue(self.gh_uses, "the gh stub was not asked")
+        self.assertEqual(rc, 0, out)
+
+    def test_moved_tag_is_seen_next_run(self):
+        self.gh_mode = "contract"
+        self.commit(tag="v1.2.3")
+        self.jobs("v1.2.3")
+        rc, out = self.run_calls()
+        self.assertEqual(self.gh_uses, [], f"{len(self.gh_uses)} gh use(s) for a public callee, expected 0")
+        self.assertEqual(rc, 0, out)
+        self.commit(files={".github/workflows/x.yml": CALLEE_NEWREQ}, tag="v1.2.3")
+        self.clear_logs()
+        rc, out = self.run_calls()
+        self.assertEqual(self.net("ls-remote"), 1, "the tag is asked for again on every run")
+        self.assertIn("MISSING_INPUT", out)
+        self.assertIn("newreq", out)
+        self.assertEqual(rc, 1, out)
+
+    def test_hook_variables_do_not_redirect_the_fetch(self):
+        self.git("init", "-q", cwd=self.tree)
+        (self.tree / "README").write_text("consumer\n")
+        self.git("add", "-A", cwd=self.tree)
+        self.git("commit", "-q", "-m", "consumer", cwd=self.tree)
+        before = self.git("count-objects", "-v", cwd=self.tree)
+        sha = self.commit()
+        self.jobs(sha)
+        with unittest.mock.patch.dict(os.environ, {"GIT_DIR": str(self.tree / ".git"), "GIT_INDEX_FILE": str(self.tree / ".git" / "index"),
+                                                    "GIT_OBJECT_DIRECTORY": str(self.tree / ".git" / "objects")}):
+            self.run_calls()
+        self.assertTrue(self.store().is_dir(), "no store under .scratch/workflow-preflight/git")
+        self.assertEqual(self.git("--git-dir", str(self.store()), "cat-file", "-t", sha), "commit")
+        self.assertEqual(self.git("count-objects", "-v", cwd=self.tree), before, "the consumer repo's objects changed")
+
+    def test_fetch_that_leaves_the_commit_unreadable_is_repeated_once(self):
+        """5.3: a commit the store cannot read after a fetch that exited 0 is fetched again, once: exit 0, two fetches."""
+        sha = self.commit()
+        self.jobs(sha)
+        os.environ["SHIM_FETCH_NOOP_ONCE"] = str(self.aux / "noop-once")
+        rc, out = self.run_calls()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("CANNOT-VERIFY", out)
+        self.assertEqual(self.net("fetch"), 2, "the first fetch did nothing; the second must bring the commit")
+        self.assertEqual(self.git("--git-dir", str(self.store()), "cat-file", "-t", sha), "commit")
+
+    def test_stale_lock_file_is_swept_before_the_fetch(self):
+        """5.3: stale *.lock files are deleted under the store lock BEFORE the fetch: one fetch, no failed fetch and rebuild."""
+        a = self.commit()
+        self.jobs(a)
+        self.run_calls()
+        b = self.commit()
+        self.jobs(b)
+        (self.store() / "shallow.lock").write_text("")
+        self.clear_logs()
+        rc, out = self.run_calls()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.net("fetch"), 1, "a stale shallow.lock cost a failed fetch and a store rebuild")
+        self.assertEqual(self.git("--git-dir", str(self.store()), "cat-file", "-t", a), "commit", "the store was rebuilt")
+
+    def test_store_lock_descriptor_reaches_every_git_under_the_lock(self):
+        """5.3 rule 2: every reader git run under the store lock (rev-parse, cat-file, fetch) is handed the lock descriptor,
+        so the lock outlives a killed reader while any of them lives. Only the first cat-file, run before the lock is
+        taken, is without it."""
+        a = self.commit()
+        self.jobs(a)
+        self.run_calls()
+        b = self.commit()
+        self.jobs(b)
+        lock_log = self.aux / "lock.log"
+        lock_log.write_text("")
+        os.environ.update(SHIM_LOCK_PATH=str(self.tree / ".scratch" / "workflow-preflight" / "git.lock"), SHIM_LOCK_LOG=str(lock_log))
+        rc, out = self.run_calls()
+        self.assertEqual(rc, 0, out)
+        rows = [ln.split(" ", 1) for ln in lock_log.read_text().splitlines() if "--git-dir" in ln]
+        checks = [held for held, ln in rows if "cat-file --batch-check" in ln]
+        self.assertGreaterEqual(len(checks), 2, rows)
+        self.assertEqual(checks[0], "no", "the cat-file before the lock is taken has no lock to hold")
+        self.assertEqual(checks[1:], ["yes"] * (len(checks) - 1), rows)
+        for verb in ("rev-parse", " fetch "):
+            held = [h for h, ln in rows if verb in ln]
+            self.assertTrue(held, f"no {verb.strip()} in the log: {rows}")
+            self.assertEqual(held, ["yes"] * len(held), f"`git {verb.strip()}` was not given the lock descriptor")
+
+    def test_lock_descriptor_reaches_the_fetch_git(self):
+        """5.3 rule 2: SIGKILL the reader while its fetch runs; the store lock stays held while that git lives."""
+        sha = self.commit()
+        self.jobs(sha)  # a plain SHA pin: no ls-remote, so the first network verb is the fetch, under the store lock
+        self.sleeper()
+        argv, env = self.driver({"READER_TIMEOUT": 30})
+        p = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            self.assertTrue(self.started(), "the reader never started a git")
+            p.kill()
+            p.wait(timeout=10)
+            with open(self.tree / ".scratch" / "workflow-preflight" / "git.lock", "w") as lf:
+                with self.assertRaises(OSError, msg="the store lock was free while the reader's git still lived"):
+                    fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            if p.poll() is None:
+                p.kill()
+            p.communicate()
+            for q in (self.aux / "pids").read_text().split():
+                with contextlib.suppress(OSError):
+                    os.killpg(int(q), signal.SIGKILL)
+                with contextlib.suppress(OSError):
+                    os.kill(int(q), signal.SIGKILL)
+
+    def test_reader_environment(self):
+        os.environ.update(GH_TOKEN="t1", GITHUB_TOKEN="t2", SSH_AUTH_SOCK="/nonexistent/agent")
+        os.environ["SHIM_ENV_LOG"] = str(self.logs["env"])
+        sha = self.commit(tag="v1.2.3")
+        self.jobs("v1.2.3", sha)
+        self.run_calls()
+        blocks = [b for b in self.logs["env"].read_text().split("== ")[1:] if re.match(r"(.* )?(ls-remote|fetch)( |$)", b.split("\n", 1)[0])]
+        self.assertTrue(blocks, "no reader git call in the shim log")
+        for b in blocks:
+            head, env = b.split("\n", 1)
+            for want in ("GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null"):
+                self.assertIn("\n" + want + "\n", "\n" + env, f"{want} missing for `git {head}`")
+            for want in ("GIT_ASKPASS=", "SSH_ASKPASS="):
+                self.assertRegex(env, rf"(?m)^{want}.+$")
+            for gone in ("GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK"):
+                self.assertNotRegex(env, rf"(?m)^{gone}=", f"{gone} reached `git {head}`")
+            self.assertIn("gc.auto=0", head)
+            self.assertIn("maintenance.auto=false", head)
+
+    def driver(self, sets=None):
+        d = self.aux / "driver.py"
+        d.write_text(DRIVER)
+        # The driver is a fresh interpreter, so this test module's patch of CALLEE_BASE_URL does not reach it: pass it in.
+        env = dict(os.environ, DRIVER_TOOL=str(HERE / "workflow_preflight.py"), DRIVER_SET=json.dumps(dict(sets or {}, CALLEE_BASE_URL=self.m.CALLEE_BASE_URL)))
+        return [sys.executable, str(d), "calls", "--root", str(self.tree), "--repo", "my-org/r"], env
+
+    def sleeper(self):
+        os.environ.update(SHIM_SLEEP="1", SHIM_SLEEP_PIDS=str(self.aux / "pids"), SHIM_SLEEP_LOG=str(self.aux / "sleep.log"))
+        (self.aux / "pids").write_text("")
+        (self.aux / "sleep.log").write_text("")
+
+    def started(self, secs=8.0):
+        end = time.time() + secs
+        while time.time() < end:
+            if (self.aux / "pids").read_text().split():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def gone(self, pids, secs=3.0):
+        end = time.time() + secs
+        while time.time() < end:
+            if not any(rv_alive(p) for p in pids):
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_reader_timeout_sends_term_and_is_unreachable(self):
+        self.commit(tag="v1.2.3")
+        self.jobs("v1.2.3")
+        self.sleeper()
+        argv, env = self.driver({"READER_TIMEOUT": 1, "STORE_LOCK_WAIT": 5})  # READER_TIMEOUT: the per-operation timeout, seconds
+        p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=40)
+        self.assertIn("TERM", (self.aux / "sleep.log").read_text(), "the reader never sent SIGTERM to the hung git")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("CANNOT-VERIFY", p.stdout)
+
+    def test_reader_signals_leave_no_git_and_no_lock(self):
+        self.commit(tag="v1.2.3")
+        self.jobs("v1.2.3")
+        for sig, ok in ((signal.SIGINT, (-2, 130)), (signal.SIGTERM, (143,)), (signal.SIGHUP, (129,))):
+            with self.subTest(sig=sig.name):
+                self.sleeper()
+                argv, env = self.driver({"READER_TIMEOUT": 30})
+                # A suite run in the background (heavy, CI) inherits SIGINT as ignored, and the tool keeps an inherited
+                # ignored SIGINT on purpose; this test is about a Ctrl-C in a terminal, so the child starts with it live.
+                p = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                     preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+                try:
+                    self.assertTrue(self.started(), "the reader never started a git")
+                    pids = [int(x) for x in (self.aux / "pids").read_text().split()]
+                    p.send_signal(sig)
+                    try:
+                        rc = p.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        self.fail(f"the reader did not end after {sig.name}")
+                    self.assertIn(rc, ok, f"{sig.name}: ended with {rc}")
+                    self.assertTrue(self.gone(pids), f"{sig.name}: the git it started is still alive")
+                    self.assertEqual(list(self.store().glob("**/*.lock")) if self.store().exists() else [], [], "a git lock file was left")
+                finally:
+                    if p.poll() is None:
+                        p.kill()
+                    p.communicate()
+                    for q in (self.aux / "pids").read_text().split():
+                        with contextlib.suppress(OSError):
+                            os.kill(int(q), signal.SIGKILL)
+
+    def test_classify_git_failure(self):
+        sha = self.commit()
+        rows = (  # (stderr of the failed git, verb it fails on, "gh asked" | "cannot" | "bad_ref")
+            ("fatal: Authentication failed for 'https://github.com/x/y/'", "", "gh"),  # guard: green today
+            ("fatal: could not read Username for 'https://github.com': terminal prompts disabled", "", "gh"),  # guard
+            ("fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com", "", "cannot"),
+            ("", "", "cannot"),
+            ("fatal: Unable to connect to github.com:", "", "cannot"),
+            (f"fatal: remote error: upload-pack: not our ref {sha}", "fetch", "bad_ref"))
+        for msg, verb, want in rows:
+            with self.subTest(msg=msg[:50], want=want):
+                self.gh_uses.clear()
+                shutil.rmtree(self.tree / ".scratch", ignore_errors=True)
+                os.environ["SHIM_NET_FAIL"], os.environ["SHIM_NET_FAIL_VERB"] = msg, verb
+                self.jobs(sha)
+                rc, out = self.run_calls()
+                if want == "gh":
+                    self.assertTrue(self.gh_uses, f"a refusal must go to the gh path: {out}")
+                elif want == "cannot":
+                    self.assertEqual(self.gh_uses, [], f"gh asked {len(self.gh_uses)} time(s) for an unreachable network")
+                    self.assertEqual(rc, 2, out)
+                    self.assertIn("CANNOT-VERIFY", out)
+                else:
+                    self.assertIn("BAD_REF", out)
+                    self.assertNotIn("CANNOT-VERIFY", out)
+                    self.assertEqual(rc, 1, out)
+
+    def test_store_lock_is_waited_for(self):
+        import fcntl
+        sha = self.commit()
+        self.jobs(sha)
+        lockdir = self.tree / ".scratch" / "workflow-preflight"
+        lockdir.mkdir(parents=True)
+        with open(lockdir / "git.lock", "w") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            argv, env = self.driver({"STORE_LOCK_WAIT": 60})
+            p = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                time.sleep(1)
+                self.assertIsNone(p.poll(), "the run did not wait for the store lock")
+                self.assertEqual(self.net("fetch"), 0, "fetched while the lock was held")
+                fcntl.flock(lf, fcntl.LOCK_UN)
+                out, err = p.communicate(timeout=30)
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.communicate()
+            self.assertEqual(p.returncode, 0, out + err)
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            argv, env = self.driver({"STORE_LOCK_WAIT": 1})
+            shutil.rmtree(self.store(), ignore_errors=True)
+            p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+        self.assertIn("store lock", p.stdout)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
+    def test_fetched_commit_survives_gc(self):
+        sha = self.commit()
+        self.jobs(sha)
+        self.run_calls()
+        self.assertTrue(self.store().is_dir(), "no store under .scratch/workflow-preflight/git")
+        self.git("--git-dir", str(self.store()), "gc", "-q", "--prune=now")
+        shutil.rmtree(self.src)
+        self.clear_logs()
+        rc, out = self.run_calls()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.net("ls-remote") + self.net("fetch"), 0, "network verbs on the second run")
+
+    def test_unreadable_store_is_rebuilt(self):
+        sha = self.commit()
+        self.jobs(sha)
+        rc, out = self.run_calls()
+        self.assertTrue(self.store().is_dir(), "no store under .scratch/workflow-preflight/git")
+        cases = {
+            "store replaced by a plain file": lambda: (shutil.rmtree(self.store()), self.store().write_text("not a repo")),
+            "pin ref deleted with its objects": lambda: (self.git("--git-dir", str(self.store()), "update-ref", "-d", f"refs/pins/{sha}"),
+                                                         self.git("--git-dir", str(self.store()), "gc", "-q", "--prune=now")),
+            "stale shallow.lock and config.lock": lambda: [(self.store() / n).write_text("") for n in ("shallow.lock", "config.lock")],
+        }
+        for name, damage in cases.items():
+            with self.subTest(name):
+                damage()
+                rc, out = self.run_calls()
+                self.assertEqual(rc, 0, out)
+                self.assertNotIn("CANNOT-VERIFY", out)
+        with self.subTest("a live helper holds the store lock"):
+            import fcntl
+            (self.store() / "shallow.lock").write_text("")
+            helper = subprocess.Popen([sys.executable, "-c", "import fcntl,sys,time\nf=open(sys.argv[1],'w')\nfcntl.flock(f,fcntl.LOCK_EX)\nprint('held',flush=True)\ntime.sleep(60)",
+                                       str(self.store().parent / "git.lock")], stdout=subprocess.PIPE, text=True)
+            try:
+                helper.stdout.readline()
+                for child in (self.store() / "objects").iterdir():  # the commit is gone: a fetch is needed
+                    shutil.rmtree(child, ignore_errors=True)
+                self.m.STORE_LOCK_WAIT = 1
+                rc, out = self.run_calls()
+                self.assertIn("store lock", out)
+                self.assertEqual(rc, 2, out)
+                self.assertTrue((self.store() / "shallow.lock").exists(), "a lock file was deleted under a live holder")
+                self.assertIsNone(helper.poll(), "the helper was killed")
+            finally:
+                helper.kill()
+                helper.communicate()
+
+    def own_repo_fixture(self, tag_in_tree="v6.6.0"):
+        """The consumer is a clone of the org repo itself, stamped at the next version."""
+        self.m.repo_slug = lambda root: ORG
+        os.environ.pop("GITHUB_REPOSITORY", None)
+        self.wf("stamp.yml", f"on: workflow_dispatch\nenv:\n  WORKFLOW_VERSION: {tag_in_tree}\n"
+                             "jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n")
+        self.wf("x.yml", CALLEE)
+        self.cfg(self_callee={"repo": ORG, "version_file": ".github/workflows/stamp.yml"})
+        self.git("init", "-q", cwd=self.tree)
+
+    def test_unpushed_own_sha_is_read_from_the_clone(self):
+        self.commit()  # the source has other commits, not the clone's
+        self.own_repo_fixture()
+        self.git("add", "-A", cwd=self.tree)
+        self.git("commit", "-q", "-m", "local only", cwd=self.tree)
+        sha = self.git("rev-parse", "HEAD", cwd=self.tree)
+        self.jobs(sha)
+        self.clear_logs()
+        rc, out = self.run_calls()
+        self.assertIn("1 read from the local clone", out)
+        self.assertNotIn("BAD_REF", out)
+        self.assertEqual(self.net("ls-remote") + self.net("fetch"), 0, "network verbs for a commit only the clone has")
+        self.assertEqual(self.gh_uses, [])
+        self.assertEqual(rc, 0, out)
+
+    def test_uncut_next_version_tag_reads_the_working_tree(self):
+        self.commit(tag="v6.5.1")  # the source has no v6.6.0
+        self.own_repo_fixture()
+        self.jobs("v6.6.0")
+        with self.subTest("tag not cut"):
+            rc, out = self.run_calls()
+            self.assertEqual(self.gh_uses, [], f"{len(self.gh_uses)} gh use(s), expected 0")
+            self.assertIn("NEXT-VERSION self-callee", out)
+            self.assertNotIn("BAD_REF", out)
+            self.assertEqual(rc, 0, out)
+        with self.subTest("tag cut: the tagged contract decides"):
+            self.commit(files={".github/workflows/x.yml": CALLEE_NEWREQ}, tag="v6.6.0")
+            self.gh_uses.clear()
+            rc, out = self.run_calls()
+            self.assertEqual(self.gh_uses, [], f"{len(self.gh_uses)} gh use(s), expected 0")
+            self.assertIn("MISSING_INPUT", out)
+            self.assertNotIn("NEXT-VERSION", out)
+        with self.subTest("source unreachable"):
+            shutil.rmtree(self.tree / ".scratch", ignore_errors=True)
+            self.m.CALLEE_BASE_URL = "file://" + str(self.aux / "nowhere")
+            rc, out = self.run_calls()
+            self.assertIn("CANNOT-VERIFY", out)
+            self.assertEqual(rc, 2, out)
+
+    def test_offline_keeps_real_findings(self):
+        """T8: the commits are in the local store (an online run first), then `lint --offline` keeps every real finding."""
+        self.gh_mode = "contract"
+        good, keyed = self.commit(tag="v1.0.1"), self.commit(files={".github/workflows/x.yml": COMPOSITE}, tag="v1.0.2")
+        good, keyed = good + "  # v1.0.1", keyed + "  # v1.0.2"  # a SHA pin names its tag (else lint adds NO_TAG_COMMENT)
+        self.wf("ci.yml", CI_GOOD)
+        self.cfg(tools=self.pins())
+        self.jobs(good)
+        self.run_calls()
+        self.jobs(keyed, with_={}, secrets={"APP_KEY": "${{ secrets.RELEASE_APP_KEY }}"})
+        self.cfg(tools=self.pins(), app_keys={"RELEASE_APP_KEY": {"environments": ["release"]}})
+        self.run_calls()
+        self.cfg(tools=self.pins())
+        with self.subTest("a stored contract and an undeclared input"):
+            self.jobs(good, with_={"env_name": "s", "bogus": "1"})
+            rc, out = self.run_cli("lint", "--offline", "--repo", "my-org/r")
+            self.assertIn("UNKNOWN_INPUT", out)
+            self.assertEqual(rc, 1, out)
+        with self.subTest("the raw-versus-parsed self-check (duplicate job ids)"):
+            job = f"    uses: {ORG}/.github/workflows/x.yml@{good}\n    with: {{env_name: s}}\n    secrets: {{TOKEN: x}}\n"
+            self.wf("c.yml", f"on: workflow_dispatch\njobs:\n  a:\n{job}  a:\n{job}")
+            rc, out = self.run_cli("lint", "--offline", "--repo", "my-org/r")
+            self.assertIn("2 uses: lines", out)
+            self.assertEqual(rc, 2, out)
+        with self.subTest("caller org unknown with secrets: inherit"):
+            self.m.repo_slug = lambda root: None
+            self.jobs(good, with_={"env_name": "s"}, secrets="inherit")
+            rc, out = self.run_cli("lint", "--offline")
+            self.assertIn("caller org unknown", out)
+            self.assertEqual(rc, 2, out)
+        with self.subTest("an app-key trace file that cannot be read"):
+            self.cfg(tools=self.pins(), app_keys={"RELEASE_APP_KEY": {"environments": ["release"]}})
+            self.jobs(keyed, with_={}, secrets={"APP_KEY": "${{ secrets.RELEASE_APP_KEY }}"})
+            rc, out = self.run_cli("lint", "--offline", "--repo", "my-org/r")
+            self.assertIn("CANNOT-VERIFY", out)
+            self.assertEqual(rc, 2, out)
+
+
+class LintTagCommentReaderTests(ReaderBase):
+    """W4 critic item 1: under `lint`, the `# vX.Y.Z` comment check shares the reader's ONE ls-remote per callee repo (plan 5.3)."""
+
+    def setUp(self):
+        super().setUp()
+        self.m.remote_tag_sha = self.real_net["remote_tag_sha"]  # the tool's own lookup, not the reader stub
+
+    def lint_pins(self, tags):
+        shas = [self.commit(tag=t) for t in tags]
+        self.wf("ci.yml", CI_GOOD)
+        text = "on: workflow_dispatch\njobs:\n"
+        for i, (t, s) in enumerate(zip(tags, shas)):
+            text += f"  j{i}:\n    uses: {ORG}/.github/workflows/x.yml@{s}  # {t}\n    with:\n      env_name: s\n    secrets:\n      TOKEN: x\n"
+        self.wf("c.yml", text)
+        self.cfg(tools=self.pins())
+        return shas
+
+    def test_lint_asks_one_ls_remote_with_the_reader_environment(self):
+        os.environ.update(GH_TOKEN="t1", GITHUB_TOKEN="t2", SSH_AUTH_SOCK="/nonexistent/agent")
+        os.environ["SHIM_ENV_LOG"] = str(self.logs["env"])
+        self.lint_pins(["v1.0.0", "v1.1.0", "v1.2.0"])
+        rc, out = self.run_cli("lint", "--repo", "my-org/r")
+        self.assertEqual(self.net("ls-remote"), 1, f"ls-remote lines under lint, expected 1 for one repo\n{out}")
+        blocks = [b for b in self.logs["env"].read_text().split("== ")[1:] if re.match(r"(.* )?ls-remote( |$)", b.split("\n", 1)[0])]
+        self.assertTrue(blocks, "no ls-remote in the shim log")
+        for b in blocks:
+            env = b.split("\n", 1)[1]
+            for want in ("GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null"):
+                self.assertIn("\n" + want + "\n", "\n" + env, f"{want} missing for an ls-remote")
+            self.assertNotRegex(env, r"(?m)^(GH_TOKEN|GITHUB_TOKEN|SSH_AUTH_SOCK)=")
+        self.assertNotIn("TAG_SHA_MISMATCH", out)
+        self.assertEqual(rc, 0, out)
+
+    def test_lint_and_its_calls_stage_share_one_ls_remote(self):
+        self.lint_pins(["v1.0.0", "v1.1.0"])
+        with open(self.tree / ".github/workflows/c.yml", "a") as f:
+            f.write(f"  jt:\n    uses: {ORG}/.github/workflows/x.yml@v1.1.0\n    with:\n      env_name: s\n    secrets:\n      TOKEN: x\n")
+        rc, out = self.run_cli("lint", "--repo", "my-org/r")
+        self.assertEqual(self.net("ls-remote"), 1, out)
+        self.assertEqual(rc, 0, out)
+
+    def test_lint_comment_naming_a_tag_that_points_elsewhere_is_reported(self):
+        s1, s2 = self.lint_pins(["v1.0.0", "v1.1.0"])
+        self.wf("c.yml", (self.tree / ".github/workflows/c.yml").read_text().replace(f"@{s2}  # v1.1.0", f"@{s2}  # v1.0.0"))
+        rc, out = self.run_cli("lint", "--repo", "my-org/r")
+        self.assertEqual(out.count("TAG_SHA_MISMATCH"), 1, out)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.net("ls-remote"), 1)
+
+    def test_lint_unreachable_comment_check_is_warning_on_laptop_exit_2_in_ci(self):
+        os.environ["SHIM_NET_FAIL"] = "fatal: unable to access"
+        self.lint_pins(["v1.0.0", "v1.1.0"])
+        rc, out = self.run_cli("lint", "--repo", "my-org/r")
+        self.assertIn("tag/SHA NOT verified (offline)", out)
+        self.assertNotIn("CANNOT-VERIFY tag/SHA", out)
+        shutil.rmtree(self.tree / ".scratch", ignore_errors=True)
+        with unittest.mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            rc, out = self.run_cli("lint", "--repo", "my-org/r")
+        self.assertEqual(rc, 2, out)
 
 
 if __name__ == "__main__":

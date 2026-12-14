@@ -377,6 +377,13 @@ the same make targets, so the two cannot drift (`tests/run_ci_make_tests.py` fai
   doc-example checks, the fixture and step-body test suites, `tools-promtool` (promtool must be the
   pinned 3.13.1, the alertgen oracle), `alertgen`, `pinned`, the gate's own tests, then the
   laptop-only `names` (below).
+- `make preflight-suite` (CI only, not in `make ci`, so the pre-push hook never runs it): the
+  vendored workflow-preflight test suites (`scripts/test_workflow_preflight.py`,
+  `test_command_calls.py`, `test_hookaudit.py`), about 20 minutes. CI runs them as the
+  `preflight-suite` job on ubuntu-latest and macos-latest, with the pinned shellcheck and actionlint
+  installed from checksummed releases. Run it locally on demand with `make preflight-suite`
+  (needs the pinned tools, see `make tools`). Its `.workflow-preflight.json` entry is a `ci-only`
+  waiver, and `tests/run_ci_make_tests.py` requires every `CI_ONLY_CHECKS` target to have one.
 - `make names` (laptop only, not in CI): this repo is public and names no consumer (pseudonyms
   "consumer A-D" only). The check reads a list of forbidden patterns that is NOT in the repo (the
   list would itself be a mention): `$NAME_DENYLIST_FILE`, else `~/.config/jgd/public-denylist.txt`.

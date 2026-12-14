@@ -77,6 +77,10 @@
     "ci.yml:image-identity-verify-classic": {
       "waiver": "ci-only",
       "reason": "Real round trip across the two Docker image stores needs the ubuntu-24.04 and ubuntu-latest runners; the unit half is make image-identity."
+    },
+    "ci.yml:preflight-suite": {
+      "waiver": "ci-only",
+      "reason": "About 20 minutes, and the owner rule of 2026-12-14 is that a public repo runs its test suites in GitHub CI, not on the laptop, so it stays out of make ci and the pre-push hook; run it on demand with make preflight-suite."
     }
   }
 }

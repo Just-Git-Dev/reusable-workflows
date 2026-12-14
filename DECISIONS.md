@@ -2,8 +2,9 @@
 
 ## Index
 
-196 entries total — 62 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+197 entries total — 63 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-14` — [Preflight re-vendored: calls run inside lint, CI preflight step holds no GH_TOKEN](#2026-12-14--preflight-re-vendored-calls-run-inside-lint-ci-preflight-step-holds-no-gh_token)
 - `2026-12-13` — [Release v7.2.0: first release with own inner calls and checkouts pinned by SHA (minor, Q9)](#2026-12-13--release-v720-first-release-with-own-inner-calls-and-checkouts-pinned-by-sha-minor-q9)
 - `2026-12-13` — [Preflight runs the own-pin verifier (Option R) and stamp --check prints own-pins-examined](#2026-12-13--preflight-runs-the-own-pin-verifier-option-r-and-stamp---check-prints-own-pins-examined)
 - `2026-12-13` — [release/v* branches get a ruleset mirroring main (PR only, merge commit only, no delete/force-push)](#2026-12-13--releasev-branches-get-a-ruleset-mirroring-main-pr-only-merge-commit-only-no-deleteforce-push)
@@ -200,6 +201,18 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-14 — Preflight re-vendored: calls run inside lint, CI preflight step holds no GH_TOKEN
+
+**What:** re-vendored workflow-preflight at the "calls by default" version. `lint` now runs the call-contract check itself, so the Makefile's separate `calls` line is gone, and the CI preflight step no longer holds `GH_TOKEN`.
+
+**Why:** the canonical tool reads public callees with anonymous `git` (one `ls-remote` per callee repo, a shallow fetch only for a pinned commit it has not stored yet), and answers this repo's own next-version tag question with the same `ls-remote`. The token existed only so `calls` could ask GitHub about that next-version tag (the removed comment said so); a step that needs no token should not hold one. In CI an unreadable callee now fails the step (exit 2) instead of passing with a warning.
+
+**Risk and how it is checked:** whether anything else `make preflight` runs reads `GH_TOKEN` was not proven beforehand. This PR's CI is the test: if a step fails for want of the token, the token goes back in this PR with a comment naming the command that needs it.
+
+No release: the workflows' input contract does not change.
+
+**Addendum, the vendored suite runs in CI (same day).** The vendored tool's own tests (`scripts/test_workflow_preflight.py`, `test_command_calls.py`, `test_hookaudit.py`, about 20 minutes) ran nowhere but on a laptop. New `ci.yml` job `preflight-suite` runs them on ubuntu-latest and macos-latest with `contents: read`, no token (the suite is hermetic) and a 45 minute timeout. The suite drives the real pinned actionlint and shellcheck and refuses any other version, so the job installs both from checksummed releases per OS instead of brew (brew ships the latest); the darwin checksums were computed from the release assets. It is `ci-only`: owner rule of 2026-12-14 is that a public repo runs its test suites in GitHub CI, not on the laptop, and the pre-push hook runs `make ci`, so the job is not in `ALL_CHECKS`. It is declared in a new Makefile list `CI_ONLY_CHECKS` and waived `ci-only` in `.workflow-preflight.json`, naming `make preflight-suite` as the on-demand local run. `tests/run_ci_make_tests.py` now accepts a ci.yml `make` target in `CHECKS` or `CI_ONLY_CHECKS`, and a new test requires each CI-only target to be called by ci.yml, absent from `make ci`, and waived with a reason naming its `make` target; nothing else was loosened.
 
 ## 2026-12-13 — Release v7.2.0: first release with own inner calls and checkouts pinned by SHA (minor, Q9)
 
