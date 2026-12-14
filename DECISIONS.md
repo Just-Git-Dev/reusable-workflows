@@ -2,8 +2,9 @@
 
 ## Index
 
-200 entries total — 66 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+201 entries total — 67 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-14` — [Public pre-push plan closed: negative control blocked, non-provider secret patterns unavailable](#2026-12-14--public-pre-push-plan-closed-negative-control-blocked-non-provider-secret-patterns-unavailable)
 - `2026-12-14` — [release.yml refuses to tag a commit whose "all green" check is not green](#2026-12-14--releaseyml-refuses-to-tag-a-commit-whose-all-green-check-is-not-green)
 - `2026-12-14` — [Public pre-push keeps only fast publish checks; suites run in CI; all-green aggregator; secret scan](#2026-12-14--public-pre-push-keeps-only-fast-publish-checks-suites-run-in-ci-all-green-aggregator-secret-scan)
 - `2026-12-14` — [preflight-suite CI: pin Python 3.12 and run in .venv](#2026-12-14--preflight-suite-ci-pin-python-312-and-run-in-venv)
@@ -204,6 +205,25 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-14 — Public pre-push plan closed: negative control blocked, non-provider secret patterns unavailable
+
+**What:** the last checks of the public pre-push plan (`plans/2026-12-14-public-prepush-fast-checks.md` §6) are run and recorded, and its checklist is closed. No code changes.
+
+**Negative control (item 14).** Draft PR #261 added one test that always fails, in `tests/run_ci_make_tests.py`. The fast pre-push hook let it through: "9 of 9 checks ran and passed", as designed, because the suites now run only in CI. In CI run 49309471181 the `local gate matches CI` job failed on that test. `all green` failed, and the PR's merge state read `BLOCKED`, because `main` requires only `all green`. The PR was closed unmerged and its branch deleted.
+
+**Settings read back (items 12, 13).** `main`'s branch protection requires exactly `["all green"]`. Ruleset 29399737 on `refs/heads/release/v*` requires exactly `["all green"]`.
+
+**Timing (item 7).** Real pushes printed "prepush: OK, 9 of 9" in 15 s and in 27 s. One took 132 s, while the laptop's shared heavy-job queue was busy. A push to the template printed "8 of 8" in 8 s.
+
+**Live probe of GitHub's non-provider patterns (item 11): not available.** A throwaway public repo in the same org was used:
+- the API accepted a PATCH that turned on secret scanning, push protection and non-provider patterns;
+- the read-back showed the first two `enabled` and `secret_scanning_non_provider_patterns` still `disabled`;
+- a freshly generated RSA private key was then pushed: the push was accepted, and no alert appeared in 15 minutes (the alerts query answered HTTP 200, so an empty list is a real "none").
+
+So this repo cannot rely on GitHub to catch a generic secret such as a private key. The setting was not switched on here or on the template, which would only have read back `disabled` too. The local scanner (`make secrets`, run by the pre-push hook and in CI) stays the only check for that class of secret.
+
+**Verdict, cancelled CI job in run 49309471181.** `preflight test suite (macos-latest)` was cancelled after 15 minutes, with no steps and no log. Its annotation reads "The job was not acquired by Runner of type hosted even after multiple attempts", with a notice about macOS arm64 capacity. So it is GitHub's runner capacity, not this repo's code; the job takes about 4.5 minutes on `main`. No change: a cancelled job fails `all green`, so a real PR hit by it needs a re-run of that job before it can merge.
 
 ## 2026-12-14 — release.yml refuses to tag a commit whose "all green" check is not green
 
