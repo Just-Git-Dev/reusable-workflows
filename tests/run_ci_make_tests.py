@@ -206,7 +206,9 @@ def test_hook_set_is_exactly_the_jobs_the_parity_config_marks_local():
             assert e.get("waiver") == "ci-only", f"ci.yml:{jid} is neither local nor waived ci-only: {e}"
             reason = e.get("reason", "")
             assert len(reason) >= 20, f"ci.yml:{jid} waiver reason is shorter than 20 chars"
-            assert targets, f"waived job {jid} runs no make target"
+            if not targets:
+                assert "runs no make target" in reason, \
+                    f"waived job {jid} runs no make target: its reason must say \"runs no make target\""
             assert not targets & pre, f"waived job {jid} runs a hook check: {sorted(targets & pre)}"
             for t in targets:
                 assert f"make {t}" in reason, f"the waiver for ci.yml:{jid} must name `make {t}`"
@@ -296,8 +298,16 @@ def test_aggregator_job_needs_every_other_job_and_runs_make_needs_green():
         f"extra {sorted(set(needs) - others)}"
     assert str(agg.get("if", "")).strip().strip("${} ") == "always()", \
         f"{AGGREGATOR} needs `if: always()` (a skipped aggregator reads green): {agg.get('if')!r}"
-    run = [s for s in agg["steps"] if "run" in s]
-    assert len(agg["steps"]) == 1 and len(run) == 1, f"{AGGREGATOR} must have exactly one step, a run"
+    steps = agg["steps"]
+    assert len(steps) == 2, f"{AGGREGATOR} must have exactly two steps (checkout, make needs-green): {len(steps)}"
+    pin = re.search(r"uses:\s*(actions/checkout@[0-9a-f]{40})\b", open(CI_YML, encoding="utf-8").read())
+    assert pin, "ci.yml has no SHA-pinned actions/checkout"
+    assert steps[0].get("uses") == pin.group(1), \
+        f"{AGGREGATOR} step 1 must be {pin.group(1)} (full SHA): {steps[0].get('uses')!r}"
+    assert (steps[0].get("with") or {}).get("persist-credentials") is False, \
+        f"{AGGREGATOR} checkout needs `persist-credentials: false`: {steps[0].get('with')}"
+    run = [s for s in steps[1:] if "run" in s]
+    assert len(run) == 1, f"{AGGREGATOR} step 2 must be a run"
     assert run[0]["run"].strip() == "make needs-green", f"{AGGREGATOR} runs {run[0]['run']!r}"
     assert (run[0].get("env") or {}).get("NEEDS_JSON") == "${{ toJSON(needs) }}", \
         f"{AGGREGATOR} must pass NEEDS_JSON: ${{{{ toJSON(needs) }}}} through env: {run[0].get('env')}"

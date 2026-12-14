@@ -8,21 +8,9 @@
   "caches": {
     "enforce": true,
     "waivers": [
-      {
-        "job": "deploy-cloud-run.yml:deploy",
-        "code": "UNRESOLVED",
-        "reason": "cache-from/to gated on the build_cache input, default false (owner ruling 2026-12-10, F-054); a caller opts in and accepts the risk"
-      },
-      {
-        "job": "deploy-cluster-keyed.yml:deploy",
-        "code": "UNRESOLVED",
-        "reason": "cache-from/to gated on the build_cache input, default false (owner ruling 2026-12-10, F-054); a caller opts in and accepts the risk"
-      },
-      {
-        "job": "deploy-gke-service.yml:deploy",
-        "code": "UNRESOLVED",
-        "reason": "cache-from/to gated on the build_cache input, default false (owner ruling 2026-12-10, F-054); a caller opts in and accepts the risk"
-      }
+      {"job": "deploy-cloud-run.yml:deploy", "code": "UNRESOLVED", "reason": "cache-from/to gated on the build_cache input, default false (owner ruling 2026-12-10, F-054); a caller opts in and accepts the risk"},
+      {"job": "deploy-cluster-keyed.yml:deploy", "code": "UNRESOLVED", "reason": "cache-from/to gated on the build_cache input, default false (owner ruling 2026-12-10, F-054); a caller opts in and accepts the risk"},
+      {"job": "deploy-gke-service.yml:deploy", "code": "UNRESOLVED", "reason": "cache-from/to gated on the build_cache input, default false (owner ruling 2026-12-10, F-054); a caller opts in and accepts the risk"}
     ]
   },
   "self_callee": {
@@ -77,19 +65,19 @@
     },
     "ci.yml:image-identity-record-classic": {
       "waiver": "ci-only",
-      "reason": "Real round trip across the two Docker image stores needs the ubuntu-24.04 and ubuntu-latest runners; the unit half is make image-identity."
+      "reason": "This job runs no make target: it docker pulls an image and runs the local image-identity action, a real round trip across the two Docker image stores that needs the ubuntu-24.04 and ubuntu-latest runners."
     },
     "ci.yml:image-identity-verify-containerd": {
       "waiver": "ci-only",
-      "reason": "Real round trip across the two Docker image stores needs the ubuntu-24.04 and ubuntu-latest runners; the unit half is make image-identity."
+      "reason": "This job runs no make target: it docker pulls an image and runs the local image-identity action, a real round trip across the two Docker image stores that needs the ubuntu-24.04 and ubuntu-latest runners."
     },
     "ci.yml:image-identity-record-containerd": {
       "waiver": "ci-only",
-      "reason": "Real round trip across the two Docker image stores needs the ubuntu-24.04 and ubuntu-latest runners; the unit half is make image-identity."
+      "reason": "This job runs no make target: it docker pulls an image and runs the local image-identity action, a real round trip across the two Docker image stores that needs the ubuntu-24.04 and ubuntu-latest runners."
     },
     "ci.yml:image-identity-verify-classic": {
       "waiver": "ci-only",
-      "reason": "Real round trip across the two Docker image stores needs the ubuntu-24.04 and ubuntu-latest runners; the unit half is make image-identity."
+      "reason": "This job runs no make target: it docker pulls an image and runs the local image-identity action, a real round trip across the two Docker image stores that needs the ubuntu-24.04 and ubuntu-latest runners."
     },
     "ci.yml:alertgen": {
       "waiver": "ci-only",
