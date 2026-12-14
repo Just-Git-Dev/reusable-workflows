@@ -365,19 +365,31 @@ tag-push CI run still fires as belt-and-braces.
 
 ### Local gate
 
-`make ci` runs exactly the checks `.github/workflows/ci.yml` runs, in CI's order; `ci.yml` calls
-the same make targets, so the two cannot drift (`tests/run_ci_make_tests.py` fails if they do).
+The pre-push hook runs `make prepush`: the fast publish checks (`PREPUSH_CHECKS`: `tools`,
+`actionlint`, `canary`, `shellcheck`, `preflight`, `zizmor`, `pinned`), then the laptop-only
+`LOCAL_CHECKS` (`names`, and `secrets`, a pinned gitleaks scan of only the commits being pushed).
+Why: this repo is public, so a pushed branch is public at once; the hook keeps only the checks that
+guard publishing, and the suites run in GitHub CI, not on the laptop (owner rule 2026-12-14). CI runs
+every check and is the merge gate: one required "all green" job fails unless every other CI job
+passed. `ci.yml` calls the same make targets as the hook, so the two cannot drift
+(`tests/run_ci_make_tests.py` fails if they do). To reproduce one CI job, run `make <target>`.
+`make ci` is retired: it exits non-zero and names `make prepush`.
 
 - `make hooks` once per clone: installs the committed pre-push hook (`core.hooksPath=.githooks`).
-- `make ci` before pushing (the hook runs it for you). It stops at the first failing check, names
-  the target, and prints how many checks ran (31 of 31 today).
-- What it runs: `tools` (local shellcheck and actionlint must equal CI's pinned versions, else it
+- `make prepush` is what the hook runs. It stops at the first failing check, names the target, and
+  prints how many checks ran (`prepush: OK, N of N checks ran and passed`).
+- `make secrets` (laptop only) scans only the commits being pushed with a pinned gitleaks
+  (`make tools-gitleaks` installs it, checksum-verified, into the gitignored `.tools/bin`). A real
+  finding blocks the push; the secret is removed from the commits and rotated, never waived. A false
+  positive can be listed in `.secret-scan-waivers.json` by fingerprint, with a reason of at least 20
+  characters. The scan fails closed when it cannot run.
+- What CI runs, each one a make target you can run on demand: `tools` (local shellcheck and actionlint must equal CI's pinned versions, else it
   prints the install hint), `actionlint`, `canary`, `shellcheck`, `preflight` (vendored workflow-preflight), `zizmor` (workflow security audit, policy `zizmor.yml`), `venv` (`.venv` built from
   `requirements-ci.txt`, the same file CI installs), the catalog, docs, version-sweep, v1-alias and
   doc-example checks, the fixture and step-body test suites, `tools-promtool` (promtool must be the
   pinned 3.13.1, the alertgen oracle), `alertgen`, `pinned`, the gate's own tests, then the
-  laptop-only `names` (below).
-- `make preflight-suite` (CI only, not in `make ci`, so the pre-push hook never runs it): the
+  laptop-only `names` and `secrets` (below).
+- `make preflight-suite` (CI only, not in `make prepush`, so the pre-push hook never runs it): the
   vendored workflow-preflight test suites (`scripts/test_workflow_preflight.py`,
   `test_command_calls.py`, `test_hookaudit.py`), about 20 minutes. CI runs them as the
   `preflight-suite` job on ubuntu-latest and macos-latest, with the pinned shellcheck and actionlint
@@ -390,7 +402,7 @@ the same make targets, so the two cannot drift (`tests/run_ci_make_tests.py` fai
   It scans tracked files and the messages of the commits being pushed (`NAMES_RANGE`, default
   `origin/main..HEAD`). It prints only `file:line: pattern #k`, never the matched text, and FAILS
   when no list is found. Not covered: PR titles and descriptions, web edits, and pushes from
-  another machine or with `--no-verify`. `scripts/check_names.py` is vendored: change the
+  another machine. `scripts/check_names.py` is vendored: change the
   canonical copy and re-vendor.
 - The hook checks the commit being pushed, not just the tree: it refuses a dirty tree, or a pushed
   ref whose sha is not `HEAD` (an annotated tag is peeled to its commit first), and says what to
@@ -403,9 +415,7 @@ the same make targets, so the two cannot drift (`tests/run_ci_make_tests.py` fai
 - Over ssh GitHub can drop the idle connection while the hook runs (rc 141/128); then push over
   HTTPS with the global git config skipped:
   `GIT_CONFIG_GLOBAL=/dev/null git push https://github.com/Just-Git-Dev/reusable-workflows.git <branch>`.
-- Emergency bypass only: `git push --no-verify`. CI still runs the same checks.
-
-Run `make ci` before pushing; it is what CI runs.
+The hook is the whole local gate and no bypass is offered; CI runs every check on the pull request.
 
 Changes here run in other people's production. Open a pull request, and record
 the reasoning in [DECISIONS.md](DECISIONS.md).

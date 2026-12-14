@@ -3,7 +3,7 @@
     "actionlint": "1.7.12",
     "shellcheck": "0.11.0"
   },
-  "local_gate": "make ci",
+  "local_gate": "make prepush",
   "adopted": "2026-10-21",
   "caches": {
     "enforce": true,
@@ -24,63 +24,83 @@
       "local": "make actionlint"
     },
     "ci.yml:catalog": {
-      "local": "make catalog"
+      "waiver": "ci-only",
+      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make venv`, `make catalog`."
     },
     "ci.yml:docs-coverage": {
-      "local": "make docs-coverage"
+      "waiver": "ci-only",
+      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make docs-coverage`, `make doc-anchors`."
     },
     "ci.yml:version-sweep": {
-      "local": "make version-sweep"
+      "waiver": "ci-only",
+      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make version-sweep`, `make stamp-tests`."
     },
     "ci.yml:v1-alias-frozen": {
-      "local": "make v1-frozen"
+      "waiver": "ci-only",
+      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make v1-frozen`, `make v1-selftest`."
     },
     "ci.yml:doc-examples": {
-      "local": "make doc-examples"
+      "waiver": "ci-only",
+      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make doc-examples`."
     },
     "ci.yml:plan-fixtures": {
-      "local": "make plan-fixtures"
+      "waiver": "ci-only",
+      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make plan-fixtures`."
     },
     "ci.yml:secret-plan-fixtures": {
-      "local": "make secret-plan-fixtures"
+      "waiver": "ci-only",
+      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make secret-plan-fixtures`."
     },
     "ci.yml:repos-plan-fixtures": {
-      "local": "make repos-plan-fixtures"
+      "waiver": "ci-only",
+      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make repos-plan-fixtures`."
     },
     "ci.yml:concurrency-groups": {
-      "local": "make concurrency-groups"
+      "waiver": "ci-only",
+      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make concurrency-groups`."
     },
     "ci.yml:step-bodies": {
-      "local": "make step-bodies"
+      "waiver": "ci-only",
+      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make step-bodies`, `make release-gate`, `make refresh-api-spec`, `make release-flow`, `make image-identity`, `make compile-actions`."
+    },
+    "ci.yml:image-identity-record-classic": {
+      "waiver": "ci-only",
+      "reason": "This job runs no make target: it docker pulls an image and runs the local image-identity action, a real round trip across the two Docker image stores that needs the ubuntu-24.04 and ubuntu-latest runners."
+    },
+    "ci.yml:image-identity-verify-containerd": {
+      "waiver": "ci-only",
+      "reason": "This job runs no make target: it docker pulls an image and runs the local image-identity action, a real round trip across the two Docker image stores that needs the ubuntu-24.04 and ubuntu-latest runners."
+    },
+    "ci.yml:image-identity-record-containerd": {
+      "waiver": "ci-only",
+      "reason": "This job runs no make target: it docker pulls an image and runs the local image-identity action, a real round trip across the two Docker image stores that needs the ubuntu-24.04 and ubuntu-latest runners."
+    },
+    "ci.yml:image-identity-verify-classic": {
+      "waiver": "ci-only",
+      "reason": "This job runs no make target: it docker pulls an image and runs the local image-identity action, a real round trip across the two Docker image stores that needs the ubuntu-24.04 and ubuntu-latest runners."
     },
     "ci.yml:alertgen": {
-      "local": "make alertgen"
+      "waiver": "ci-only",
+      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make tools-promtool`, `make alertgen`, `make alert-catalog`."
     },
     "ci.yml:pinned-actions": {
       "local": "make pinned"
     },
     "ci.yml:ci-gate": {
-      "local": "make ci-gate-tests"
-    },
-    "ci.yml:image-identity-record-classic": {
       "waiver": "ci-only",
-      "reason": "Real round trip across the two Docker image stores needs the ubuntu-24.04 and ubuntu-latest runners; the unit half is make image-identity."
-    },
-    "ci.yml:image-identity-verify-containerd": {
-      "waiver": "ci-only",
-      "reason": "Real round trip across the two Docker image stores needs the ubuntu-24.04 and ubuntu-latest runners; the unit half is make image-identity."
-    },
-    "ci.yml:image-identity-record-containerd": {
-      "waiver": "ci-only",
-      "reason": "Real round trip across the two Docker image stores needs the ubuntu-24.04 and ubuntu-latest runners; the unit half is make image-identity."
-    },
-    "ci.yml:image-identity-verify-classic": {
-      "waiver": "ci-only",
-      "reason": "Real round trip across the two Docker image stores needs the ubuntu-24.04 and ubuntu-latest runners; the unit half is make image-identity."
+      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make ci-gate-tests`."
     },
     "ci.yml:preflight-suite": {
       "waiver": "ci-only",
-      "reason": "About 20 minutes, and the owner rule of 2026-12-14 is that a public repo runs its test suites in GitHub CI, not on the laptop, so it stays out of make ci and the pre-push hook; run it on demand with make preflight-suite."
+      "reason": "About 20 minutes, and the owner rule of 2026-12-14 is that a public repo runs its test suites in GitHub CI, not on the laptop, so it stays out of the pre-push hook; run it on demand with `make preflight-suite`."
+    },
+    "ci.yml:secrets-selftest": {
+      "waiver": "ci-only",
+      "reason": "Tests the vendored scanner, a suite, so it runs in GitHub CI only (owner rule 2026-12-14); run it on demand with `make secrets-selftest`."
+    },
+    "ci.yml:all-green": {
+      "waiver": "ci-only",
+      "reason": "Aggregator over the other jobs: it only means something in GitHub CI, where it reads the needs context; the laptop runs the checker on demand with `make needs-green`."
     }
   }
 }

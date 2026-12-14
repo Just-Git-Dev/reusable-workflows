@@ -637,3 +637,4 @@ its original `TODO.md` section. Text is verbatim.
       `fromJSON(needs.plan.outputs.resolved).<ui>.ref` into its own smoke workflow, as the caller
       example does for `backend_ref`. Doc-only; no input-contract change. Size S.
   Closed 2026-12-08: docs/release-flow.md §Smoke states the rule.
+- [x] **`.githooks/pre-push` advertised `git push --no-verify`** — closed 2026-12-14 by step 6 (`plans/2026-12-14-public-prepush-fast-checks.md`): the hook runs `make prepush` and prints no bypass; `make hooks` and the README no longer mention one.

@@ -2,8 +2,9 @@
 
 ## Index
 
-198 entries total — 64 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+199 entries total — 65 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-14` — [Public pre-push keeps only fast publish checks; suites run in CI; all-green aggregator; secret scan](#2026-12-14--public-pre-push-keeps-only-fast-publish-checks-suites-run-in-ci-all-green-aggregator-secret-scan)
 - `2026-12-14` — [preflight-suite CI: pin Python 3.12 and run in .venv](#2026-12-14--preflight-suite-ci-pin-python-312-and-run-in-venv)
 - `2026-12-14` — [Preflight re-vendored: calls run inside lint, CI preflight step holds no GH_TOKEN](#2026-12-14--preflight-re-vendored-calls-run-inside-lint-ci-preflight-step-holds-no-gh_token)
 - `2026-12-13` — [Release v7.2.0: first release with own inner calls and checkouts pinned by SHA (minor, Q9)](#2026-12-13--release-v720-first-release-with-own-inner-calls-and-checkouts-pinned-by-sha-minor-q9)
@@ -202,6 +203,18 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-14 — Public pre-push keeps only fast publish checks; suites run in CI; all-green aggregator; secret scan
+
+**What:** the pre-push hook runs `make prepush`: the fast publish checks (`PREPUSH_CHECKS` = tools actionlint canary shellcheck preflight zizmor pinned), then the laptop-only `LOCAL_CHECKS` (`names`, and the new `secrets`). Every suite is in `CI_ONLY_CHECKS` and runs only in GitHub CI; `CHECKS` (what ci.yml must call) is derived from the two CI lists. `make ci` is retired to a stub that exits 2 and names `make prepush`. A new `all-green` job needs every other job and fails on any non-success; it is meant to become the single required check on `main`. `secrets` is a pinned gitleaks 8.30.1 scan of only the commits being pushed (diffs and commit messages), vendored from the fleet `public-secret-guard` skill, with its own CI job `secrets-selftest`. The `git push --no-verify` advice is gone from the hook, `make hooks` and the README. Plan: `plans/2026-12-14-public-prepush-fast-checks.md`.
+
+**Why:** owner rule 2026-12-14: a public repo runs its suites in GitHub CI, not on the laptop, and its pre-push keeps only fast publish checks, because a pushed branch of a public repo is public at once. Before this, the hook ran `make ci`, about 270 s of CI-runner step time including every suite; the fast set is about 21 s of the same measure (real laptop wall time is recorded in the PR). The ten required checks on `main` covered 10 of 20 contexts, so a red suite outside them could merge; the aggregator closes that for every job, present and future.
+
+**Supersedes in part** the 2026-10-19 "Local gate is CI" entry (archive): one make target per check and "ci.yml calls the targets" stay; "the hook runs `make ci`" and the `make ci` aggregate end. The reason behind that entry (checks retyped by hand locally went red in CI) cannot recur: the hook still runs the same make targets, never a retyped command. The 2026-12-14 `CI_ONLY_CHECKS` addendum is reused whole.
+
+**Rulings during the build:** (1) the four image-identity jobs run no make target; their `ci-only` waivers say "runs no make target" and why, rather than adding a make step to each. (2) `all-green` checks out the repo before `make needs-green`. (3) `pinned` and `version-sweep` run on the system Python (stdlib scripts) with no `venv` prerequisite, so the hook never reaches the CI-only `venv`. (4) gitleaks' config is NOT vendored: `make tools-gitleaks` downloads the pinned release's default config beside the binary, sha256-checked like the binary, and each scan removes only its global path allowlist in memory (so lockfiles and `node_modules/` are scanned). An earlier commit on this branch did vendor it; GitHub secret scanning then raised alert #1 on a Google API key in that file's own allowlist of published example keys (not ours; resolved as a false positive), and the file matched one of its own rules. Fetching it at install keeps key-shaped text out of this public repo and leaves `.secret-scan-waivers.json` empty.
+
+**Not yet done (separate steps):** `all-green` becomes required on `main` and four names join the release-branch ruleset (owner settings); `all-green` is backported to `release/v3` before `release.yml` is taught to wait for it; GitHub's non-provider secret patterns are switched on after a live probe.
 
 ## 2026-12-14 — preflight-suite CI: pin Python 3.12 and run in .venv
 

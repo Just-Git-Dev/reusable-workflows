@@ -1,5 +1,5 @@
-# Local gate == CI. `make ci` runs exactly the checks .github/workflows/ci.yml runs, in CI's
-# order; ci.yml calls the same targets, so the two cannot drift (tests/run_ci_make_tests.py
+# Fast publish checks: the pre-push hook AND ci.yml run them; the suites run in CI only (owner rule
+# 2026-12-14). ci.yml calls the same targets, so the two cannot drift (tests/run_ci_make_tests.py
 # fails if they do). Tool pins below must equal SC_VERSION / AL_VERSION / PROM_VERSION in ci.yml.
 SHELL := bash
 .SHELLFLAGS := -eo pipefail -c
@@ -15,20 +15,22 @@ PROMTOOL_SHA256_linux-amd64 := 962b812371aff838d152b6ff2d56fdb7a6396f5542f48ebf7
 # A fetched promtool (see tools-promtool) goes first on PATH for every target.
 export PATH := $(CURDIR)/.tools/bin:$(PATH)
 
-# Order = CI's order. Add a check by adding a target and listing it here AND in ci.yml.
-CHECKS := tools actionlint canary shellcheck preflight zizmor \
-  venv catalog docs-coverage doc-anchors version-sweep stamp-tests v1-frozen v1-selftest \
-  doc-examples plan-fixtures secret-plan-fixtures repos-plan-fixtures concurrency-groups \
-  step-bodies release-gate refresh-api-spec release-flow image-identity compile-actions \
-  tools-promtool alertgen alert-catalog pinned ci-gate-tests
-# Laptop-only, run by `make ci` after CHECKS: they need something CI does not have (the name list).
-LOCAL_CHECKS := names
-ALL_CHECKS := $(CHECKS) $(LOCAL_CHECKS)
-# CI-only: ci.yml calls these but `make ci` does NOT (owner rule 2026-12-14: a public repo runs
-# its test suites in GitHub CI, not on the laptop). Each has its own on-demand target and must
-# carry a `"waiver": "ci-only"` naming that target in .workflow-preflight.json
-# (tests/run_ci_make_tests.py asserts both).
-CI_ONLY_CHECKS := preflight-suite
+# Fast publish checks: the pre-push hook AND ci.yml run them (owner rule 2026-12-14); order here is
+# the hook's run order. Add a check by adding a target, listing it here and calling it in ci.yml.
+PREPUSH_CHECKS := tools actionlint canary shellcheck preflight zizmor pinned
+# Laptop-only, run by the hook after PREPUSH_CHECKS. secrets scans only the pushed commits.
+LOCAL_CHECKS := names secrets
+# ci.yml runs these; the laptop runs one on demand (make <target>), never as a set (owner rule
+# 2026-12-14: a public repo runs its test suites in GitHub CI). Each must carry a
+# `"waiver": "ci-only"` naming its target in .workflow-preflight.json (tests/run_ci_make_tests.py).
+# version-sweep is also reached from the hook, as preflight's configured verifier.
+CI_ONLY_CHECKS := venv catalog docs-coverage doc-anchors version-sweep stamp-tests v1-frozen \
+  v1-selftest doc-examples plan-fixtures secret-plan-fixtures repos-plan-fixtures \
+  concurrency-groups step-bodies release-gate refresh-api-spec release-flow image-identity \
+  compile-actions tools-promtool alertgen alert-catalog ci-gate-tests preflight-suite \
+  needs-green secrets-selftest
+# Everything ci.yml must call. Derived; no aggregate target runs it.
+CHECKS := $(PREPUSH_CHECKS) $(CI_ONLY_CHECKS)
 
 # Commits whose messages `make names` scans. The pre-push hook pins the tree to the pushed commit,
 # so origin/main..HEAD is exactly what is being pushed.
@@ -41,20 +43,25 @@ PY := $(VENV)/bin/python
 # Set EXPECT=vX.Y.Z (ci.yml does, on a tag push) to also assert the tree agrees with that tag.
 EXPECT ?=
 
-.PHONY: ci hooks $(ALL_CHECKS) $(CI_ONLY_CHECKS)
+.PHONY: prepush ci hooks $(CHECKS) $(LOCAL_CHECKS) tools-gitleaks
 
-ci:
+# The pre-push hook's gate: the fast publish checks only, in the lists' order.
+prepush:
 	@if [ "$$(git config core.hooksPath 2>/dev/null)" != ".githooks" ]; then \
-	  echo "ci: warning: pre-push hook not installed; run 'make hooks'"; fi
-	@n=0; for t in $(ALL_CHECKS); do \
-	  echo "== ci: $$t"; \
-	  $(MAKE) --no-print-directory $$t || { echo "ci: FAILED at target '$$t' ($$n of $(words $(ALL_CHECKS)) checks passed before it)"; exit 1; }; \
+	  echo "prepush: warning: pre-push hook not installed; run 'make hooks'"; fi
+	@start=$$(date +%s); n=0; for t in $(PREPUSH_CHECKS) $(LOCAL_CHECKS); do \
+	  echo "== prepush: $$t"; \
+	  make --no-print-directory $$t || { echo "prepush: FAILED at target '$$t' ($$n of $(words $(PREPUSH_CHECKS) $(LOCAL_CHECKS)) checks passed before it)"; exit 1; }; \
 	  n=$$((n+1)); \
-	done; echo "ci: OK, $$n of $(words $(ALL_CHECKS)) checks ran and passed ($(words $(LOCAL_CHECKS)) laptop-only: $(LOCAL_CHECKS))"
+	done; echo "prepush: OK, $$n of $(words $(PREPUSH_CHECKS) $(LOCAL_CHECKS)) checks ran and passed, $$(( $$(date +%s) - start ))s"
+
+# Retired: a stale "run make ci before pushing" must fail loudly, not run suites on the laptop.
+ci:
+	@echo "make ci is retired: the hook runs \`make prepush\`; the suites run in GitHub CI on the pull request; to reproduce one CI job run \`make <target>\`" >&2; exit 2
 
 hooks:
 	git config core.hooksPath .githooks
-	@echo "pre-push hook installed (core.hooksPath=.githooks); bypass: git push --no-verify"
+	@echo "pre-push hook installed (core.hooksPath=.githooks)"
 
 # Fails when a local linter differs from the version CI pins: another version is not the same gate.
 tools:
@@ -137,9 +144,9 @@ doc-anchors: venv
 	$(PY) scripts/check_doc_anchors.py
 
 # On a PR this only asserts the tree agrees with ITSELF; with EXPECT set (tag push) also with the tag.
-version-sweep: venv
+version-sweep:
 	@export EXPECT; \
-	$(PY) scripts/stamp_version.py --check $${EXPECT:+--expect "$$EXPECT"}
+	$(PYBIN) scripts/stamp_version.py --check $${EXPECT:+--expect "$$EXPECT"}
 
 # Stamp a release: one `stamp_version.py vN` round per pass with a commit between
 # (`release: stamp vN (round k)`), until a round reports "pending 0" (the stamp's own report line,
@@ -154,7 +161,7 @@ release-stamp: venv
 	  git diff --cached --quiet || git commit -q -m "release: stamp $(VERSION) (round $$k)"; \
 	  if grep -qiE 'pending[^0-9]{0,3}0([^0-9]|$$)|(^|[^0-9])0 pending' $$out; then \
 	    rm -f $$out; \
-	    exec $(PY) scripts/stamp_version.py --check --expect "$(VERSION)"; \
+	    exec $(PYBIN) scripts/stamp_version.py --check --expect "$(VERSION)"; \
 	  fi; \
 	  k=$$((k+1)); \
 	done; \
@@ -248,12 +255,12 @@ alert-catalog: venv
 
 # A moved tag on an action is a supply-chain event. Python, not `grep -P`: BSD grep has no -P, so
 # locally the grep errored and the step still passed.
-pinned: venv
-	$(PY) tests/run_pinned_actions_tests.py
-	$(PY) scripts/check_pinned_actions.py .github/workflows actions
+pinned:
+	$(PYBIN) tests/run_pinned_actions_tests.py
+	$(PYBIN) scripts/check_pinned_actions.py .github/workflows actions
 
 # This repo is public and names no consumer (pseudonyms "consumer A-D" only; DECISIONS 2026-11-23).
-# Laptop-only (LOCAL_CHECKS): the list is NOT in the repo, it is $$NAME_DENYLIST_FILE or
+# Laptop-only (LOCAL_CHECKS, run by `make prepush`): the list is NOT in the repo, it is $$NAME_DENYLIST_FILE or
 # ~/.config/jgd/public-denylist.txt; no list = FAIL. Prints file:line + pattern number, never the
 # text. Vendored from the fleet skill public-name-guard: never edit scripts/check_names.py here.
 # Self-test first (stdlib only, no venv), then the check.
@@ -262,7 +269,7 @@ names:
 	NAMES_RANGE="$(NAMES_RANGE)" $(PYBIN) scripts/check_names.py --root .
 
 # The vendored workflow-preflight test suites, about 20 minutes. CI-only (ci.yml job
-# preflight-suite, ubuntu and macos); NOT in `make ci`, so the pre-push hook never runs it. This
+# preflight-suite, ubuntu and macos); not in PREPUSH_CHECKS, so the pre-push hook never runs it. This
 # target is the on-demand local run. Needs the pinned shellcheck and actionlint on PATH (`make tools`).
 # Runs in .venv: the suite needs PyYAML, and a bare python3 (macOS CI: Homebrew's) may not have it.
 preflight-suite: venv
@@ -270,7 +277,7 @@ preflight-suite: venv
 	$(PY) scripts/test_command_calls.py
 	$(PY) scripts/test_hookaudit.py
 
-# The gate's own tests: ci.yml == make ci, and the pre-push hook guards.
+# The gate's own tests: ci.yml == the Makefile lists, and the pre-push hook guards.
 ci-gate-tests: venv
 	$(PY) tests/run_ci_make_tests.py
 	$(PY) tests/run_pre_push_hook_tests.py
@@ -302,3 +309,21 @@ zizmor:
 	python3 scripts/zizmor_excessive_permissions.py
 	python3 tests/run_zizmor_excessive_permissions_tests.py
 	@echo "zizmor: audited $$(ls .github/workflows/*.yml | wc -l | tr -d ' ') workflow files plus actions/"
+
+# The local secret scanner, vendored from the fleet skill public-secret-guard (never edit
+# scripts/check_secrets.py here). Scans only the commits being pushed (PUSH_RANGES_FILE, set by the
+# hook; unset means HEAD --not --remotes). Laptop-only (LOCAL_CHECKS).
+secrets: tools-gitleaks
+	$(PYBIN) scripts/check_secrets.py --root .
+
+# Fetch the pinned gitleaks into the gitignored .tools/bin (checksum verified; idempotent).
+tools-gitleaks:
+	$(PYBIN) scripts/check_secrets.py --install
+
+# The scanner's own tests (ci.yml job secrets-selftest).
+secrets-selftest:
+	$(PYBIN) scripts/test_check_secrets.py
+
+# ci.yml's all-green aggregator: fails unless every other job succeeded.
+needs-green:
+	$(PYBIN) scripts/check_needs_green.py
