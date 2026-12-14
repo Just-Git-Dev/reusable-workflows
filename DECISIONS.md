@@ -2,8 +2,9 @@
 
 ## Index
 
-111 entries total — 101 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+112 entries total — 102 here, 10 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-14` — [v3: CI runs on pushes to release/v* so a release commit gets "all green"](#2026-12-14--v3-ci-runs-on-pushes-to-releasev-so-a-release-commit-gets-all-green)
 - `2026-12-14` — [v3 backport: "all green" CI aggregator](#2026-12-14--v3-backport-all-green-ci-aggregator)
 - `2026-12-10` — [v3.8.2 backport: check-release-gate stale-status fix, gate pinned by release tag](#2026-12-10--v382-backport-check-release-gate-stale-status-fix-gate-pinned-by-release-tag)
 - `2026-10-20` — [cleanup-secret-versions: pass etag verbatim (quotes kept) and fail when no mutation succeeded](#2026-10-20--cleanup-secret-versions-pass-etag-verbatim-quotes-kept-and-fail-when-no-mutation-succeeded)
@@ -115,6 +116,16 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-14 — v3: CI runs on pushes to release/v* so a release commit gets "all green"
+
+**What:** `ci.yml` also runs on pushes to `release/v*`, not only on pushes to `main`.
+
+**Why:** a gap found while verifying the release check. `release.yml` now refuses to tag a commit whose `all green` check is not green. A v3 release commit lands on `release/v3` by a merge, and CI ran only on pushes to `main`. The merge of the `all green` backport, `0449897`, got no CI run at all (`gh run list -b release/v3` was empty), so a v3 release would have waited out the deadline and refused. PR runs do not count: they report on the PR's head and merge ref, not on the commit that lands on the branch.
+
+**Trade-off:** `concurrency: ci-${{ github.ref }}` with `cancel-in-progress` means that when two merges land close together, only the newer commit gets a completed `all green`. A release is cut from the latest commit, and `main` already works the same way.
+
+**Test:** `tests/run_ci_make_tests.py` gains a test that `push.branches` holds `main` and `release/v*`. Red first (13 of 14), green after (14 of 14).
 
 ## 2026-12-14 — v3 backport: "all green" CI aggregator
 
