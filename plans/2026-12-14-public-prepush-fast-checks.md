@@ -646,26 +646,24 @@ every suite on the laptop for minutes. Retire it and the command stops at once w
 
 ---
 
-## 6. Checklist (done = ticked with evidence)
+## 6. Checklist (done = ticked with evidence) — closed 2026-12-14
 
-1. [ ] RW: hook runs `make prepush`; no suite reachable from it (§4.3 item 4).
-2. [ ] RW: ci.yml still calls every target (item 2); lists read from make (items 0-1).
-3. [ ] RW: hook set == targets of `local` jobs (item 3); parity line as expected (§4.4).
-4. [ ] RW: `make ci` is a stub that exits non-zero and names `make prepush`; `--no-verify` text gone from hook, `make hooks`, README; TODO item
-   `TODO.md:"advertises \`git push --no-verify\`"` ticked.
-5. [ ] RW: docs, `DECISIONS.md` entry, workspace `CLAUDE.md:79-83`.
-6. [ ] RW: the "all green" aggregator job is in ci.yml and its gate test (§4.3 item 7) is green.
-7. [ ] RW: `make prepush` timing recorded; negative and positive controls recorded.
-8. [ ] Template: 1, 2, 4, 5, 7 repeated (item 3 structural; no aggregator and no release-check work).
-9. [ ] Scanner skill built: 13 red tests red then green; pins verified; `vendor.sh --check` clean (§4.5).
-10. [ ] Scanner vendored and wired into both hooks; `secrets` in `LOCAL_CHECKS`; fails closed shown.
-11. [ ] Live probe run and recorded; non-provider patterns read back `enabled` on both repos, or
-    the reason they cannot be (§4.6).
-12. [ ] "All green" job required on `main`; four names added to ruleset 29399737; both read back.
-13. [ ] "All green" backported to `release/v3`; ruleset switched; release check on (§7.1 WB).
-14. [ ] Draft-PR negative control on RW done, closed, branch deleted, recorded as by design.
-15. [ ] Tripwire side item written and the other session answered (§4.7).
-16. [ ] Hand-off note sent (§9).
+1-6. [x] RW, merged #257 d124694; re-checked 2026-12-14 on main 6f79e39:
+   - the gate test is 28/31 green; the 3 held red are another plan's "until I4" markers;
+   - `make ci` exits 2 and names `make prepush`;
+   - `no-verify` appears 0 times in the hook, the Makefile and the README, and the TODO item is gone;
+   - the workspace CLAUDE.md:79 names `make prepush`;
+   - main CI 49278885910 was 22/22, `all green` included.
+7. [x] RW timing and controls: real pushes printed "prepush: OK, 9 of 9 checks ran and passed" in 15 s and 27 s (132 s once, with the heavy-job queue busy). Positive control: those pushes. Negative control: item 14.
+8. [x] Template #50 29942c2. Red first (6 + 9 tests), then green 32/32; vendor 0 drift; a real push printed "prepush: OK, 8 of 8" in 8 s; main CI 49298810121 was 3/3. The `test` job log shows the gitleaks install and the scanner at 23/23.
+9. [x] Scanner skill public-secret-guard, 23/23.
+10. [x] Scanner vendored into both repos; `secrets` is in LOCAL_CHECKS; real pushes printed "secrets: OK, examined 1 commits". Fails-closed was shown in an earlier session (not re-run).
+11. [x] Live probe run 2026-12-14: non-provider patterns cannot be enabled here. The PATCH was accepted but read back `disabled`; a pushed private key was neither blocked nor alerted in 15 minutes. Not switched on for RW or the template. See the DECISIONS entry "Public pre-push plan closed".
+12. [x] `main` protection requires exactly `["all green"]` (read back 2026-12-14).
+13. [x] "All green" backported to `release/v3` (#258 0449897); CI runs on pushes to `release/v*` (#260 ad64578, #259); v3 push run 49298792071 green and `check_release_green` rc 0 on ad64578; release check on main (#259 6f79e39); ruleset 29399737 requires exactly `["all green"]` (read back 2026-12-14).
+14. [x] Draft PR #261: `local gate matches CI` and `all green` failed in run 49309471181, merge state `BLOCKED`; closed unmerged, branch deleted.
+15. [x] Tripwires written in the fleet's global notes and machine-forensics skill; both sessions answered 2026-12-14.
+16. [x] Hand-off note sent 2026-12-14.
 
 ---
 
