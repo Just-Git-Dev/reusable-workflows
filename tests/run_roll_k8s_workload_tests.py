@@ -247,7 +247,10 @@ if verb == "get":
         counter("get_dep")
         emit(render(jl("dep.json")))
     elif kind == "cronjob":
-        emit(jl("cron.json"))
+        obj = jl("cron.json")
+        if cfg.get("cron_get_image"):  # somebody else replaced the image after this run's change
+            next(c for c in conts(obj)["containers"] if c["name"] == cfg["svc"])["image"] = cfg["cron_get_image"]
+        emit(obj)
     elif kind in ("rs", "pod", "event"):
         if cfg.get("diag_fail"):
             sys.stderr.write('Error from server (Forbidden): %s is forbidden\n' % kind)
@@ -712,12 +715,14 @@ def K(*, image="reg/api:v2", old="reg/api:v1", app_version="", app_old=None, rep
       before="good", changed="good", patched="good", st_wait=None, st_settle=None, on_status=None,
       rewrite=None, set_image_bump=1, set_env_rc=0, set_env_applies=True, patch=None, get_fail=None,
       paused=False, dep_missing=False, events=None, pods=None, rs=None, extra_conditions=None,
-      cron_old=None, spec_replicas=None, wf="deploy-gke-service", svc="api", stat_rep=None):
+      cron_old=None, spec_replicas=None, wf="deploy-gke-service", svc="api", stat_rep=None, app_init=None):
     """A kubectl-path scenario. before/changed/patched name a status() mode for the Deployment while
     it is untouched / after this run changed it / after the undo's patch."""
     spec_rep = replicas if spec_replicas is None else spec_replicas
     rep = replicas if stat_rep is None else stat_rep
     dep = deployment(svc, old, spec_rep, app_old, paused)
+    if app_init is not None:
+        dep["spec"]["template"]["spec"]["initContainers"][0]["env"].append({"name": "APP_VERSION", "value": app_init})
     cfgd = {"svc": svc, "status_by_phase": {"before": status(before, rep), "changed": status(changed, rep),
                                              "patched": status(patched, rep)},
             "status": {}, "rewrite": rewrite or {}, "set_image_bump": set_image_bump,
@@ -1070,10 +1075,16 @@ def case_6():
                   "APP_VERSION": "", "COMMIT": "abc", "DRY_RUN": "false", "DEPLOY_METHOD": "kubectl",
                   "OPERATION": "deploy", "ROLLOUT_TIMEOUT_SECONDS": 300, "UNDO_ON_FAILURE": "true",
                   "JOB_TIMEOUT_MINUTES": 15},
-                 {"svc": "api", "rewrite": {"reg/api:v2": "reg/api:OTHER"}}, cron=cronjob("api", "reg/api:v1"))
+                 {"svc": "api", "cron_get_image": "reg/api:OTHER"}, cron=cronjob("api", "reg/api:v1"))
     ck("6b a different image on read-back: red, no annotate", r2.rc not in (0, None) and r2.n("annotate") == 0,
        f"rc={r2.rc} calls={r2.verbs()}")
     check_outputs("6b", r2, "superseded", "false")
+    # a webhook stores the tag as a digest: the stored form is this run's image, so the run is green
+    stored = "reg/api@sha256:" + "c" * 64
+    r3 = K(cron=True, rewrite={"reg/api:v2": stored})
+    ck("6c a webhook rewrote the tag to a digest: green, one annotate", r3.rc == 0 and r3.n("annotate") == 1,
+       f"rc={r3.rc} calls={r3.verbs()}")
+    check_outputs("6c", r3, "cron-updated", "false")
     no_forbidden("6", r)
 
 
@@ -1724,7 +1735,7 @@ def case_14n_o_p():
        bool(ops) and not any("/env/" in o["path"] for o in ops) and
        any(o["op"] == "replace" and o["path"].endswith("/image") for o in ops), json.dumps(ops)[:300])
     check_outputs("14o", r, "undone", "false")
-    r = K(app_version="1.0", app_old="1.0", changed="bad", st_wait=FAIL_FULL)
+    r = K(app_version="1.0", app_old="1.0", app_init="1.0", changed="bad", st_wait=FAIL_FULL)
     ops = r.patch_ops() or []
     ck("14p APP_VERSION set but equal to the old value (set env prints nothing): no env entry in the patch",
        bool(ops) and not any("/env/" in o["path"] for o in ops), json.dumps(ops)[:300])
