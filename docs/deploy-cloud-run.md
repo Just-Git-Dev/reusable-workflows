@@ -101,6 +101,10 @@ Two things this depends on, both worth confirming per repo before converting:
 
 No secrets: WIF is keyless. `id-token: write` is set by the reusable.
 
+## Google credentials file
+
+The Google credentials file is moved out of the workspace before the image is built, so a Dockerfile cannot copy it into an image. The login step writes it into the workspace, which is the build context; the step "Move the Google credentials file out of the workspace" moves it to the runner's temp directory right after login and points the later `gcloud` steps at the new path. It does nothing when the login wrote no file.
+
 ## Build cache
 
 A GitHub Actions cache entry written by any run on the default branch (for example a dispatched rehearsal, or any other workflow that runs on the default branch or the release ref and writes the same cache key or scope, such as a test job or one triggered by `pull_request_target`, `issue_comment` or `workflow_run`) is restored by the next real deploy. That deploy holds deploy credentials (`id-token: write`) and ships what it builds, so a poisoned entry ends up in production (cache poisoning). The default is therefore off; the cost is slower builds. With it on, the buildx step uses `cache-from: type=gha` and `cache-to: type=gha,mode=max`; with it off, neither is passed. Set `build_cache: true` to restore it, only if you accept that risk, and after checking every workflow that writes to that cache key or scope on the ref the deploy reads.

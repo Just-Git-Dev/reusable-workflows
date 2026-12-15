@@ -328,6 +328,20 @@ jobs:
           workload_identity_provider: ${{ inputs.wif_provider }}
           service_account: ${{ inputs.service_account }}
 
+      - name: Move the Google credentials file out of the workspace
+        shell: bash
+        env:
+          CREDS_FILE: ${{ env.GOOGLE_GHA_CREDS_PATH }}
+        run: |
+          [ -n "$CREDS_FILE" ] || exit 0
+          DEST="${RUNNER_TEMP}/$(basename "$CREDS_FILE")"
+          mv "$CREDS_FILE" "$DEST"
+          {
+            echo "GOOGLE_GHA_CREDS_PATH=$DEST"
+            echo "GOOGLE_APPLICATION_CREDENTIALS=$DEST"
+            echo "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=$DEST"
+          } >> "$GITHUB_ENV"
+
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
       - name: Configure docker for Artifact Registry

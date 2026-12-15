@@ -216,6 +216,7 @@ step-bodies: venv
 	$(PY) tests/run_distribute_env_tests.py
 	$(PY) tests/run_deploy_env_lint_tests.py
 	$(PY) tests/run_rollback_pin_tests.py
+	$(PY) tests/run_creds_out_of_context_tests.py
 	$(PY) tests/run_cloud_run_update_env_tests.py
 	$(PY) tests/run_step_env_wiring_tests.py
 	$(PY) tests/run_auth_mode_tests.py
