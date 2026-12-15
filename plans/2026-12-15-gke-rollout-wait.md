@@ -50,6 +50,8 @@ service must raise `rollout_timeout_seconds`.
 - **X3. Reserved tag names.** `image_tag` (`deploy-gke-service`) and `target_tag` (`promote-image`) refuse
   values starting with `k<digits>-`, `proven-` or `noworkload-`, which a later design will use. Refusing
   a name that worked before belongs in a major, so it goes here. Own red test; built after X2, same files.
+  **Ruling (owner, 2026-12-15, after the first two were built):** `image_tag` of `deploy-cluster-keyed` and of
+  `deploy-cloud-run` refuses the same names, in this same release. This replaces the two-workflow scope in Part 3 section 8.
 
 ## Order of work (waves; no two units in a wave share a file; §7 has the file list)
 
