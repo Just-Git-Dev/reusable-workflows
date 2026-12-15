@@ -223,7 +223,8 @@ Set `enforce_forward_only: true` (with `environment`) to **reject an out-of-orde
 deploy** — a commit older than what's already live. The guard runs *before the
 build*, reads the live commit from the env's latest successful GitHub Deployment, and
 blocks only when the candidate is `behind` (`ahead`/`identical`/`diverged` pass, so a
-stage lineage switch is allowed); it fails closed on a compare-API error. Same guard
+stage lineage switch is allowed); it fails closed on a compare-API error. If GitHub cannot be asked, the guard
+refuses; only a successfully read, empty history counts as a first deploy. Same guard
 as [`promote-image`](promote-image.md#forward-only-opt-in).
 
 ## Concurrency

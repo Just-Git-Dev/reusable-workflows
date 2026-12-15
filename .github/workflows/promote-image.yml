@@ -359,11 +359,23 @@ jobs:
           # Live baseline = sha of the most recent SUCCESSFUL deployment for the env
           # (deployment ids are monotonic, so sort desc for newest-first).
           BASE=""
-          for id in $(gh api "repos/${REPO}/deployments?environment=${ENVIRONMENT}&per_page=30" \
-                        --jq 'sort_by(.id) | reverse | .[].id' 2>/dev/null); do
-            state="$(gh api "repos/${REPO}/deployments/${id}/statuses?per_page=1" --jq '.[0].state // ""' 2>/dev/null || echo '')"
+          # An API ERROR is not "no deployment": a guard must fail closed, so any failed
+          # call refuses (an empty-but-successful list is the only "no baseline" case).
+          if ! IDS="$(gh api "repos/${REPO}/deployments?environment=${ENVIRONMENT}&per_page=30" \
+                        --jq 'sort_by(.id) | reverse | .[].id' 2>/dev/null)"; then
+            echo "::error::forward-only: could not list Deployments for '${ENVIRONMENT}' (API error). Refusing; re-run, or set enforce_forward_only:false to override." >&2
+            exit 1
+          fi
+          for id in $IDS; do
+            if ! state="$(gh api "repos/${REPO}/deployments/${id}/statuses?per_page=1" --jq '.[0].state // ""' 2>/dev/null)"; then
+              echo "::error::forward-only: could not read the status of Deployment ${id} (API error). Refusing." >&2
+              exit 1
+            fi
             if [ "$state" = "success" ]; then
-              BASE="$(gh api "repos/${REPO}/deployments/${id}" --jq '.sha' 2>/dev/null || echo '')"
+              if ! BASE="$(gh api "repos/${REPO}/deployments/${id}" --jq '.sha' 2>/dev/null)"; then
+                echo "::error::forward-only: could not read Deployment ${id} (API error). Refusing." >&2
+                exit 1
+              fi
               break
             fi
           done

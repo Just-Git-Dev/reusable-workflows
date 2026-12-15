@@ -332,7 +332,8 @@ before any retag/roll:
 
 No baseline yet (first release) ⇒ allowed. It **fails closed**: a compare API error
 or unknown commit blocks the promote rather than waving it through — re-run, or set
-`enforce_forward_only: false` to override. The guard reads via `github.token`
+`enforce_forward_only: false` to override. If GitHub cannot be asked, the guard
+refuses; only a successfully read, empty history counts as a first deploy. The guard reads via `github.token`
 (`contents: read` + `deployments: read`, both already granted); it needs no cloud
 auth.
 
