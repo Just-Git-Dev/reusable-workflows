@@ -119,6 +119,8 @@ runs:
         SVC: ${{ inputs.svc_name }}
         IMAGE: ${{ inputs.image }}
         CHART: ${{ inputs.helm_chart }}
+        RELEASE: ${{ inputs.helm_release != '' && inputs.helm_release || inputs.svc_name }}
+        EXTRA: ${{ inputs.helm_extra_args }}
         ROLLOUT_TIMEOUT_SECONDS: ${{ inputs.rollout_timeout_seconds }}
         UNDO_ON_FAILURE: ${{ inputs.undo_on_failure }}
         DRY_RUN: ${{ inputs.dry_run }}

@@ -255,15 +255,22 @@ notice_before_wait() {
 # wait_rollout <wait|settle> <seconds>: runs `rollout status` again until it passes or the time is up.
 # Only in mode wait does a new ProgressDeadlineExceeded end it early. WAIT_OK, WAIT_END (passed, deadline,
 # time) and WAIT_LINE are the result. Sleeps never exceed the time left; --timeout is never below 1.
+# With 5 s or less left it sleeps only until 2 s are left and then always asks once more, so a rollout that
+# becomes healthy in the last seconds is seen. `last`: 0 not there yet, 1 that ask is owed, 2 it was made; after
+# it, a call that fails at once is repeated each second until the time is up.
 wait_rollout() {
-  local mode="$1" total="$2" deadline left t
+  local mode="$1" total="$2" deadline left t last=0
   WAIT_OK=0 WAIT_END=time WAIT_LINE=""
   if [ "$mode" = wait ]; then SEEN_COMPLETE=0; fi
   WAIT_START="$(now)"
   deadline=$((WAIT_START + total))
   while :; do
     left=$((deadline - $(now)))
-    if [ "$left" -lt 1 ]; then break; fi
+    if [ "$left" -lt 1 ]; then
+      if [ "$last" -ne 1 ]; then break; fi
+      left=1 # the owed ask always happens, even when a slow read used the time
+    fi
+    if [ "$last" -eq 1 ]; then last=2; fi
     # One call never runs longer than 30 s, so the Deployment is read between calls; the total is unchanged.
     t="$left"
     if [ "$t" -gt 30 ]; then t=30; fi
@@ -282,7 +289,15 @@ wait_rollout() {
         break
       fi
     fi
-    sleep $((left < 5 ? left : 5))
+    left=$((deadline - $(now))) # the read above took time too
+    if [ "$left" -gt 5 ]; then
+      sleep 5
+    elif [ "$last" -eq 2 ]; then
+      sleep 1
+    else
+      last=1
+      if [ "$left" -gt 2 ]; then sleep $((left - 2)); fi
+    fi
   done
   if [ "$mode" = wait ]; then R_WAITED=$(($(now) - WAIT_START)); fi
 }
@@ -447,7 +462,9 @@ undo_change() {
     if [ "$patch_rc" -eq 0 ]; then return 0; fi
     say_cmd_err "kubectl patch" "$patch_err"
     if ! read_deployment 3; then
-      finish undo-failed false "Rollout of ${THIS_IMAGE} to ${NS}/${SVC} failed after ${R_WAITED} s and the undo was not applied (kubectl patch exited ${patch_rc} and the workload could not be read). The workload still has ${THIS_IMAGE}, which is not healthy. $(byhand_text) Or run rollback-service."
+      # The server may have applied the patch before the client got its error, and no read can tell.
+      R_IMAGE=""
+      finish undo-failed false "Rollout of ${THIS_IMAGE} to ${NS}/${SVC} failed after ${R_WAITED} s and it is unknown whether the undo was applied (kubectl patch exited ${patch_rc} and the workload could not be read). The workload has ${THIS_IMAGE} or ${PREV_IMAGE}. Check it in the cluster. $(byhand_text) Or run rollback-service."
     fi
     R_IMAGE="$(dep_image "$DEP")"
     # The server may have applied the patch before the client got its error: then the undo is applied.

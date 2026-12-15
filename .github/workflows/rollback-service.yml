@@ -284,6 +284,9 @@ jobs:
           deploy_method: ${{ inputs.deploy_method }}
           workload_type: ${{ inputs.workload_type }}
           helm_chart: ${{ inputs.helm_chart }}
+          helm_release: ${{ inputs.helm_release }}
+          helm_extra_args: ${{ inputs.helm_extra_args }}
+          dry_run: ${{ inputs.dry_run }}
           rollout_timeout_seconds: ${{ inputs.rollout_timeout_seconds }}
           undo_on_failure: ${{ inputs.undo_on_failure }}
 

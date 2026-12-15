@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # actions/roll-k8s-workload, step "Validate rollout inputs" (docs/roll-k8s-workload.md, Inputs).
 # Reads MODE, OPERATION, DEPLOY_METHOD, WORKLOAD_TYPE, CHART, ROLLOUT_TIMEOUT_SECONDS, UNDO_ON_FAILURE, DRY_RUN,
-# NS and (kubectl) SVC in both modes and, under mode roll on the kubectl path, IMAGE. Changes nothing. In mode validate it writes
-# the output started_at.
+# NS and (kubectl) SVC in both modes and, under mode roll on the kubectl path, IMAGE. Under mode validate on the
+# Helm path it also reads RELEASE and EXTRA; in mode roll, roll-helm.sh checks those two itself, so that a
+# refusal there still writes the outputs. Changes nothing. In mode validate it writes the output started_at.
 set -euo pipefail
+set -f # EXTRA is split on whitespace; a "*" in it must not become file names
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 . "$HERE/lib.sh"
+# shellcheck source=/dev/null
+. "$HERE/helm-args.sh"
 
 bad() { printf '::error::roll-k8s-workload: %s\n' "$(clean "$*")"; exit 1; }
 
@@ -53,6 +57,14 @@ if [ "$DEPLOY_METHOD" = kubectl ]; then
 fi
 if [ "$MODE" = roll ] && [ "$DEPLOY_METHOD" = kubectl ]; then
   [ -n "${IMAGE:-}" ] || bad "image must not be empty in mode roll"
+fi
+if [ "$MODE" = validate ] && [ "$DEPLOY_METHOD" = helm ]; then
+  [ -n "${RELEASE:-}" ] || bad "the Helm release has no name: set helm_release or svc_name"
+  # shellcheck disable=SC2034 # parse_extra and check_extra in helm-args.sh read both
+  EXTRA="${EXTRA:-}" ROLLOUT=$((10#$ROLLOUT_TIMEOUT_SECONDS))
+  parse_extra
+  check_extra
+  [ -z "$EXTRA_REFUSAL" ] || bad "$EXTRA_REFUSAL"
 fi
 
 if [ "$MODE" = validate ]; then

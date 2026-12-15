@@ -12,10 +12,13 @@ credentials the job already holds.
 
 ```yaml
 - uses: Just-Git-Dev/reusable-workflows/actions/roll-k8s-workload@<tag>
+  id: validate                # the roll step reads started_at from it
   with:
     mode: validate            # early in the job, before any build, push or retag
     deploy_method: kubectl
     workload_type: deployment
+    namespace: prod
+    svc_name: api
     rollout_timeout_seconds: "300"
     undo_on_failure: "true"
     job_timeout_minutes: "15"
@@ -84,11 +87,18 @@ Only `mode` is required; every other input has the default shown above, or is em
 roll` on the kubectl path, `namespace`, `svc_name` and `image` must not be empty. `namespace` (both
 methods) and `svc_name` (kubectl) must not be empty in `mode: validate` either, so a caller that
 retags or writes a target tag before the roll fails before it writes anything. `promote-image` and
-`rollback-service` therefore need both inputs whenever `deploy_target` is `gke`.
+`rollback-service` therefore need `namespace` whenever `deploy_target` is `gke`, and `svc_name` too,
+unless the method is Helm and `helm_release` is set.
+
+Under Helm, pass `helm_release`, `helm_extra_args` and `dry_run` to `mode: validate` as well. It then
+refuses everything in `helm_extra_args` that `mode: roll` would refuse (listed in step 1 of the Helm
+path below), and an empty release name (`helm_release` and `svc_name` both empty). The four workflows
+pass all three. `mode: roll` makes the same checks again.
 
 `mode: validate` fails the step when `operation` or `deploy_method` is not one of the values above,
 when `workload_type` is not one of its values on the kubectl path, when `helm_chart` is missing under
-Helm, when `namespace` (or, on kubectl, `svc_name`) is empty, when `rollout_timeout_seconds` is not a
+Helm, when `namespace` (or, on kubectl, `svc_name`; on Helm, the release name) is empty, when
+`helm_extra_args` holds a flag the Helm path refuses, when `rollout_timeout_seconds` is not a
 whole number of 0 or more, when `undo_on_failure` is not a boolean, or when `dry_run` is not exactly
 `true` or `false`. It changes nothing.
 
@@ -103,7 +113,7 @@ Written before every exit, including the failing ones.
 |---|---|
 | `state` | One of: `rolled-out`, `unchanged`, `no-replicas`, `cron-updated`, `not-waited`, `dry-run`, `superseded`, `failed`, `paused`, `unverified`, `undone`, `undo-unsettled`, `undo-failed` (kubectl only), `refused`. |
 | `verified` | `true` only when this run's image is live and healthy: the wait passed, the workload still held this run's image (Helm: this run's revision is the newest and `deployed`), and at least one replica is wanted. `false` in every other state. **The one value a later step should gate on.** |
-| `image` | The image reference read back from the workload at the last read of the run (kubectl path). When `verified` is `true` this is this run's image. After an undo it is the image that was put back. |
+| `image` | The image reference read back from the workload at the last read of the run (kubectl path). When `verified` is `true` this is this run's image. After an undo it is the image that was put back. Empty when the undo request failed and the workload could not be read after it. |
 | `previous_image` | The image the container held before this run changed it. |
 | `image_digest` | The `sha256:` digest the ready pods report for that container, when they all report the same one. Empty otherwise, after an undo, and on the Helm path. |
 | `revision` | The Deployment's revision number at the last read. |
@@ -188,6 +198,10 @@ Steps:
      the wait after the change only, never to the settle check (step 8).
    - Otherwise it sleeps 5 s and runs `rollout status` again with the time that is left. One API
      blip, or an old condition, never ends the wait.
+   - **The last seconds are never slept away.** With 5 s or less left it sleeps only until 2 s are
+     left and asks again; a call that fails at once is then repeated each second until the time is up.
+     So a rollout that becomes healthy in the last seconds of the wait is green. The settle check
+     (step 8) does the same.
 6. **Read the Deployment again** (3 tries) and decide. The first row that matches wins:
 
    | # | What the read shows | State | Undo? |
@@ -231,13 +245,18 @@ Nothing is rolled back automatically. The run waits, goes red, and prints how to
    spaces, tabs and newlines, with no `*` expansion, so a flag on the second line counts. The action
    adds `--wait` unless `helm_extra_args` already holds a `--wait`
    flag. Bare `--wait`, `--wait=true`, `--wait=watcher` and `--wait=legacy` wait. `--wait=false` and
-   `--wait=hookOnly` turn waiting off: the run is then treated like `rollout_timeout_seconds: 0`, with a
+   `--wait=hookOnly` turn waiting off (`hookOnly` needs Helm 4.1.0 or later, `watcher` and `legacy`
+   need Helm 4; an older Helm refuses the flag and the run is red, nothing changed): the run is then treated like `rollout_timeout_seconds: 0`, with a
    warning that names the flag, state `not-waited`, `verified=false`: "**rollout not verified**:
    `<flag>` in `helm_extra_args` turns waiting off."
    Except under `dry_run` or with `rollout_timeout_seconds: 0`, the action **refuses**, before any change
    (state `refused`, "Nothing was changed"), a `--wait=<value>` that is none of those five, and any
    `--namespace`, `--namespace=...`, `-n` or `-n...` in `helm_extra_args`: the `namespace` input sets the
    namespace, and the history would be read from another namespace than the release.
+   Under `dry_run` it refuses any `--dry-run=<value>` in `helm_extra_args` other than `client`,
+   `server` and `true`. Helm takes the last `--dry-run` it is given, so `--dry-run=none` there would
+   turn the dry run into a real upgrade.
+   `mode: validate` makes the same refusals, so a caller that retags first is stopped before it writes.
 2. **Read the newest revision number `L`:** `helm history <release> --namespace <ns> <connection
    flags> --max 20 -o json`, 3 tries. Every Helm read carries `--namespace` and the caller's
    connection flags taken from `helm_extra_args`: `--kubeconfig`, `--kube-context`,
@@ -265,7 +284,9 @@ Nothing is rolled back automatically. The run waits, goes red, and prints how to
      ("another operation (install/upgrade/rollback) is in progress"). When the action waits, on that
      answer it
      waits 10 s, reads the newest revision again, and tries again, in that order, while at least 30 s
-     of budget remain (the sleep is never longer than the budget less 30 s). When the action does not
+     of budget remain (the sleep is never longer than the budget less 30 s). When the budget is unknown
+     (a direct caller that passes no `started_at` or no `job_timeout_minutes`), it retries for at most
+     `rollout_timeout_seconds` instead. When the action does not
      wait (`rollout_timeout_seconds: 0`, `--wait=false`), or under `dry_run`, the answer ends the run at
      once with the same `refused` sentence. The read comes after the
      sleep so that an operation that ends inside those 10 s does not move the revision under this run
@@ -282,12 +303,15 @@ Nothing is rolled back automatically. The run waits, goes red, and prints how to
 
    Helm does not tell the action which workload it rolled, so there is no image check and no digest.
 5. **Any other exit: red, and the recovery command.** State `failed`. State `unverified` instead when
-   revision `L+1` is **seen in the history read after the failure** and Helm's error says
-   "forbidden": Helm applied the release but was not
+   revision `L+1` is **seen in the history read after the failure** and Helm's error is a **refused
+   read**: it says "forbidden", every refused verb in it is `get`, `list` or `watch`, and it does not
+   say "could not get information about the resource". Helm applied the release but was not
    allowed to check it, so the workload may be healthy while Helm's history shows the revision as
    failed: "Helm applied revision `<L+1>` but was **not allowed to check it**: it needs read access
    to every kind in the chart, including **ReplicaSets**." The number is never printed from an
-   unknown `L`.
+   unknown `L`. A refused write ("cannot create resource ...") is state `failed`: Helm did not apply
+   the whole release. So is "could not get information about the resource": Helm reads each object
+   just before it applies it, and that read was refused.
 
    What the run may say about new revisions depends on what it could read after the failure:
    - The history was read after the failure, `L` is known, and its newest revision is not above `L`:
@@ -301,9 +325,11 @@ Nothing is rolled back automatically. The run waits, goes red, and prints how to
      revision. See the recovery command above; nothing was rolled back."
    - The error "another operation (install/upgrade/rollback) is in progress" is state `refused`
      whether or not the action waits (see step 3).
-   - When `helm_extra_args` holds `--atomic`, `--atomic=true`, `--rollback-on-failure` or
-     `--rollback-on-failure=true`, Helm may have rolled back by itself, so the recovery text and the
-     closing sentence never say "NOT rolled back" or "nothing was rolled back". They say:
+   - When `helm_extra_args` holds `--atomic` or `--rollback-on-failure`, bare or with any value Helm
+     reads as true (`1`, `t`, `T`, `true`, `TRUE`, `True`), Helm may have rolled back by itself. The
+     last such flag counts, so a later `--atomic=false` turns it off. Then the recovery text and the
+     closing sentence, in state `failed` and in state `unverified`, never say "NOT rolled back" or
+     "nothing was rolled back". They say:
      "helm_extra_args asks Helm to roll back by itself; check helm history `<release>` --namespace
      `<ns>` to see what is live."
 
@@ -413,6 +439,10 @@ Always exit 1. Messages print image references, never an environment value.
 - `undo-failed`: "... and the undo was not applied (`<reason>`). The workload still has `<X>`, which is
   not healthy. To put it back by hand: `kubectl -n <ns> set image deployment/<svc> <svc>=<Y>`, or run
   `rollback-service`. That command does not restore `APP_VERSION`."
+  When the undo request failed **and** the workload could not be read after it, nobody knows whether
+  the server applied it, and the message says so: "... and it is **unknown whether the undo was
+  applied** (kubectl patch exited `<N>` and the workload could not be read). The workload has `<X>` or
+  `<Y>`. Check it in the cluster." The same by-hand command follows.
 - `failed`: the sentence of the lowest-numbered rule that does not hold, from the table, then the
   same by-hand command with the same `APP_VERSION` sentence. **No by-hand command is printed
   whenever the workload was not healthy before the run (whatever the sentence), and none for rule 4
@@ -429,7 +459,7 @@ What each run leaves behind.
 | Healthy rollout | Green | `rolled-out`, `true` | This run's image | Written |
 | **kubectl: rollout proven failed, undo worked** | **Red** | `undone`, `false` | **The earlier image and `APP_VERSION`, healthy** | Not written; both still name the earlier commit, which is what runs |
 | kubectl: old values put back, not seen healthy in time | Red | `undo-unsettled`, `false` | The earlier values; health unknown | Not written |
-| kubectl: the undo was not applied | Red | `undo-failed`, `false` | This run's image, not healthy | Not written |
+| kubectl: the undo was not applied | Red | `undo-failed`, `false` | This run's image, not healthy. Unknown when the undo request failed and the workload could not be read after it; the message says which. | Not written |
 | Rollout failed and nothing was put back: any Helm failure; `undo_on_failure: false`; the workload was already failing before the run; the wait was cut short; any other rule above | Red | `failed`, `false` | As this run left it. The message says why nothing was put back and how to recover. | Not written |
 | Another deploy overtook this one | Red | `superseded`, `false` | The other run's image; untouched by this run | Not written |
 | The wait could not confirm it (kubectl row d, Helm step 5), or a read-back failed | Red | `unverified`, `false` | This run's image | Not written |
