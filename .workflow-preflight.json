@@ -31,6 +31,10 @@
       "waiver": "ci-only",
       "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make docs-coverage`, `make doc-anchors`."
     },
+    "ci.yml:k8s-live": {
+      "waiver": "ci-only",
+      "reason": "A throwaway kind cluster inside the GitHub runner, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make k8s-live` (needs kind, kubectl, two Helms and their pins)."
+    },
     "ci.yml:version-sweep": {
       "waiver": "ci-only",
       "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make version-sweep`, `make stamp-tests`."

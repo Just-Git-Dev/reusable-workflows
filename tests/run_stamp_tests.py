@@ -901,14 +901,15 @@ def test_doc_pins_stay_tag_form():
 
 
 def test_repo_check_examines_inner_refs_and_checkouts():
-    # wave 4 (not wave 3): 11 inner refs and 30 checkouts in the real tree
+    # 19 inner refs and 30 checkouts in the real tree: 11, plus the two roll-k8s-workload calls
+    # (validate, roll) in each of the four workflows that change a Kubernetes workload
     p = subprocess.run([sys.executable, str(SCRIPT_SRC), "--check"], cwd=ROOT,
                        capture_output=True, text=True)
     out = p.stdout + p.stderr
     # (the exit code is not asserted here: the CI `version-sweep` target runs the same
     # `--check` on the real tree and asserts rc 0; this test pins only the examined counts)
-    check("real repo: examined 11 inner refs, 30 checkouts",
-          re.search(r"examined 11 inner refs, 30 checkouts", out) is not None, True)
+    check("real repo: examined 19 inner refs, 30 checkouts",
+          re.search(r"examined 19 inner refs, 30 checkouts", out) is not None, True)
 
 
 # --------------------------------------------------------------------------

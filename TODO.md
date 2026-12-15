@@ -214,6 +214,58 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
       line. (c) `guards_destructive` is truthy-read, never checked to be a boolean, so a quoted
       `"false"` counts as a guard; add it to `_scalar_errors`. Red test first for each.
 
+## Ready — Kubernetes rollout wait follow-ups (found 2026-12-15)
+
+Found while building `plans/2026-12-15-gke-rollout-wait.md`; none built there. Unranked.
+
+- [ ] **Automatic undo on the Helm path** (deferred by the owner, 2026-12-15; v8.0.0 undoes kubectl only). Use an
+      explicit `helm rollback <release> <revision>`, not `--atomic` (deprecated in Helm 4, and it uninstalls a
+      failed first install) and not `--rollback-on-failure` (absent in Helm 3). Pick the newest `deployed`
+      revision, because a `superseded` one may have failed. A rollback can leave `pending-rollback`.
+      `helm rollback` does not check for another operation in progress (none in `pkg/action/rollback.go` at
+      Helm v4.0.0 or v3.19.0), so it has no equivalent of the kubectl test-and-set. A first install has
+      nothing to go back to. (`actions/roll-k8s-workload/`)
+- [ ] **`cleanup-gar-images` may delete an image that production on Kubernetes still runs.** Found while
+      planning the rollout wait: the sweep knows tags and ages, not what a cluster runs, and an undo or a
+      rollback needs the earlier image to still exist. Decide what it must keep before the next sweep change.
+      (`.github/workflows/cleanup-gar-images.yml`)
+- [ ] **`make shellcheck` scans only `actions/`, not `tests/live/`**, so `tests/live/roll_k8s_live.sh` is never
+      shellchecked. Widen the file list in the `shellcheck` target (keep its zero-files guard).
+      (`Makefile`, `tests/live/roll_k8s_live.sh`)
+- [ ] **X1 cleanup check: does the login action's own cleanup delete the credentials file at its new path?**
+      Not verified. `deploy-gke-service` and `deploy-cloud-run` now move `gha-creds-*.json` to
+      `$RUNNER_TEMP` after login, and the action's after-step may look for it at the old path. Needs one real
+      run with Google login (a `dry_run` deploy in a calling repository, by its owning session); the same
+      run also checks that every later gcloud step reads the new path.
+      (`.github/workflows/deploy-gke-service.yml`, `.github/workflows/deploy-cloud-run.yml`)
+- [ ] **Two rollouts per deploy when `app_version` is set** (the image and the `APP_VERSION` env change are two
+      patches). (`actions/roll-k8s-workload/`)
+- [ ] **`azure/setup-helm` pins no Helm version in four workflows**, so the Helm major is whatever the action
+      installs. (`.github/workflows/deploy-gke-service.yml`, `promote-image.yml`, `deploy-cluster-keyed.yml`,
+      `rollback-service.yml`)
+- [ ] **The concurrency groups of the four Kubernetes workflows differ for the same workload.** The image check
+      detects an overtaken run and the undo cannot run over it; one key per workload would serialise them.
+      (`.github/workflows/deploy-gke-service.yml`, `deploy-cluster-keyed.yml`)
+- [ ] **A failed rollout records nothing on the GitHub environment**; a `failure` deployment status would show
+      it. (`actions/roll-k8s-workload/`)
+- [ ] **The Kubernetes guards have no fallback to the annotation, unlike Cloud Run.**
+      (`.github/workflows/deploy-gke-service.yml`, `.github/workflows/deploy-cloud-run.yml`)
+- [ ] **kubectl reads in `actions/roll-k8s-workload/` have no request timeout**, so a stalled API call is bounded
+      only by the job's `timeout_minutes` (no outputs, no diagnostics). Consider `--request-timeout`.
+- [ ] **A one-call window between the image check and the annotate** in `actions/roll-k8s-workload/`: another
+      deploy landing in it is not noticed.
+- [ ] **`promote-image` retags before it rolls**: a promote whose rollout fails leaves the release tag on an
+      image that is not live. (`.github/workflows/promote-image.yml`)
+- [ ] **Summary steps interpolate `${{ inputs.svc_name }}` and `${{ inputs.namespace }}` in `run:`** instead of
+      passing them through `env:`. (`.github/workflows/deploy-gke-service.yml`,
+      `.github/workflows/deploy-cluster-keyed.yml`)
+- [ ] **The forward-only guard reads only the newest 30 deployments (`per_page=30`)**; an environment with more
+      than 30 newer non-successful records would lose its baseline and be allowed as a first deploy.
+      (`.github/workflows/deploy-gke-service.yml`, `.github/workflows/promote-image.yml`,
+      `.github/workflows/deploy-cloud-run.yml`)
+- [ ] **`docs/rollback-service.md` "Concurrency" says "once it adopts the same key, normal promotion"**, but the
+      workflow already uses the same key as `promote-image`. Reword. (`docs/rollback-service.md`)
+
 ## Decisions needed
 
 Owner decisions that block an item, one bullet each, naming the item it blocks. `/next-up`
@@ -271,7 +323,7 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
       revisit when a second registry shows up.
 
 **Parked**
-- [ ] `.github/workflows/deploy-cloud-run.yml` — the auth step (L331) leaves `create_credentials_file` at its default, so a `gha-creds-*.json` lands in the workspace before the image build with `context: ${{ inputs.context }}` (L445). A caller whose Dockerfile does `COPY . .` with no `.dockerignore` entry could bake it into the image. Found 2026-12-02 by a critic reviewing the WIF article; the file location is verified, the severity (what the file holds, and whether any caller copies it) is not. Check that, then consider `create_credentials_file: false` (if the build needs no ADC) or a documented `.dockerignore` line.
+- [x] **Closed 2026-12-15 by unit X1 (v8.0.0, DECISIONS "X1: the Google credentials file is moved out of the Docker build context"): `deploy-cloud-run` and `deploy-gke-service` move the file out of the workspace right after login; this item's own options were not taken.** `.github/workflows/deploy-cloud-run.yml` — the auth step (L331) leaves `create_credentials_file` at its default, so a `gha-creds-*.json` lands in the workspace before the image build with `context: ${{ inputs.context }}` (L445). A caller whose Dockerfile does `COPY . .` with no `.dockerignore` entry could bake it into the image. Found 2026-12-02 by a critic reviewing the WIF article; the file location is verified, the severity (what the file holds, and whether any caller copies it) is not. Check that, then consider `create_credentials_file: false` (if the build needs no ADC) or a documented `.dockerignore` line.
 - [ ] Signed build attestations (option D in plans/provenance-and-release-gate.md) — parked; not planned until a consumer needs verifiable provenance.
 - [ ] **Third-party image vanishing upstream — mirror and probe both PARKED** (owner 2026-11-13: "let it be for now - we'll get to it if we have an outage again in future"). Trigger: the next outage caused by a pinned image disappearing upstream. Then decide (a) the registry for a mirror: GAR, which Cloud Run pulls from but laptops need `gcloud` auth for; or GHCR, which pulls anonymously but Cloud Run cannot pull from directly. And (b) whether to build first the caller-run probe: `docker manifest inspect` on every pinned compose/Dockerfile/workflow ref, with a positive-control ref and the three-outcome shape of `verify-metrics-arrival`, never an org-wide scanner. Background: MinIO, 2026-09-24: `quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z`, `quay.io/minio/mc:latest` and `minio/minio:latest` all failed `docker manifest inspect`, and local stacks hid it behind the image cache.
 

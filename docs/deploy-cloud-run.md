@@ -45,7 +45,7 @@ on:
 
 jobs:
   build:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v7.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.0.0
     with:
       build_only: true
       image_tag: ${{ github.sha }}   # the promotion source
@@ -80,7 +80,7 @@ Two things this depends on, both worth confirming per repo before converting:
 | `gar_repo` | input (req) | — | Artifact Registry repo (e.g. `backend`) |
 | `image_name` | input (req) | — | image name in the repo (may differ from service) |
 | `service` | input | `''` | Cloud Run service name. **Required unless `build_only: true`** |
-| `image_tag` | input | `''` | tag to build/deploy; empty ⇒ triggering ref name |
+| `image_tag` | input | `''` | tag to build/deploy; empty ⇒ triggering ref name. Names starting with `k<digits>-`, `proven-` or `noworkload-` are reserved and refused (not checked when `image` is set, because then no tag is written) |
 | `checkout_ref` | input | `''` | git ref to build from; empty ⇒ the resolved image tag. Set it when the image tag isn't a git ref (e.g. app-version `0.1.8` vs git tag `v0.1.8`) |
 | `require_semver` | input | `true` | reject a non-`vX.Y.Z` tag |
 | `also_tag_latest` | input | `true` | also push `:latest` |
@@ -100,6 +100,10 @@ Two things this depends on, both worth confirming per repo before converting:
 | `env_file`, `generated_env`, `env_secret`, `env_mount_path`, `secret_keys_file`, `pin_env`, `manifest_retention_days` | input | see [Runtime config (v4)](#runtime-config-v4) | env file, bundle pin, labels and manifest |
 
 No secrets: WIF is keyless. `id-token: write` is set by the reusable.
+
+## Google credentials file
+
+The Google credentials file is moved out of the workspace before the image is built, so a Dockerfile cannot copy it into an image. The login step writes it into the workspace, which is the build context; the step "Move the Google credentials file out of the workspace" moves it to the runner's temp directory right after login and points the later `gcloud` steps at the new path. It does nothing when the login wrote no file.
 
 ## Build cache
 
@@ -129,7 +133,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v7.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.0.0
     with:
       gcp_project: <consumer-C-project-id>
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}

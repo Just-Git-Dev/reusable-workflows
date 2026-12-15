@@ -62,10 +62,11 @@ def check(name, cond, detail=""):
         FAILURES.append(name)
 
 
-def extract_step(step_name):
-    """Return the `run:` body of a named step of the deploy job, or None if absent."""
-    doc = yaml.safe_load(DEPLOY.read_text())
-    for step in doc["jobs"]["deploy"]["steps"]:
+def extract_step(step_name, workflow=DEPLOY, job="deploy"):
+    """Return the `run:` body of a named step of a workflow's job (default: deploy-cloud-run's
+    deploy job), or None if absent."""
+    doc = yaml.safe_load(workflow.read_text())
+    for step in doc["jobs"][job]["steps"]:
         if step.get("name") == step_name and "run" in step:
             return step["run"]
     return None
@@ -418,6 +419,133 @@ def forward_cases():
           r["rc"] == 0 and "::notice::" in r["out"], r["out"])
 
 
+GUARD_WORKFLOWS = (("deploy-cloud-run", DEPLOY, "deploy"),
+                   ("deploy-gke-service", ROOT / ".github" / "workflows" / "deploy-gke-service.yml", "deploy"),
+                   ("promote-image", ROOT / ".github" / "workflows" / "promote-image.yml", "promote"))
+
+
+def guard_read_block(body):
+    """The text from the line `BASE=""` to the first line that is exactly `done`."""
+    lines = body.splitlines()
+    start = next((i for i, ln in enumerate(lines) if ln.strip() == 'BASE=""'), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start, len(lines)) if lines[i].strip() == "done"), None)
+    return None if end is None else "\n".join(lines[start:end + 1])
+
+
+def forward_error_cases():
+    """X2: a guard must fail closed. An API ERROR on any of the three reads is not 'no deployment';
+    only a successfully read empty (or success-free) history is a first deploy."""
+    print("\nforward-only guard · API errors fail closed, in all three workflows")
+    blocks = {}
+    # gh stub: each call is answered by a per-URL mode; "fail" = HTTP error, exit 1.
+    gh = ('url=""; jq=""\nwhile [ $# -gt 0 ]; do case "$1" in --jq) jq="$2"; shift;; '
+          'repos/*) url="$1";; esac; shift; done\n'
+          'case "$url" in\n'
+          '  */deployments\\?*) [ "$LIST" = fail ] && { echo "HTTP 502" >&2; exit 1; }; j="$LIST_JSON";;\n'
+          '  */statuses*) [ "$STATUS" = fail ] && { echo "HTTP 502" >&2; exit 1; }; j="$STATUS_JSON";;\n'
+          '  */compare/*) j=\'{"status":"behind"}\';;\n'
+          '  */deployments/*) [ "$COMMIT" = fail ] && { echo "HTTP 502" >&2; exit 1; }; j=\'{"sha":"beef0002"}\';;\n'
+          '  *) j="{}";; esac\n'
+          'if [ -n "$jq" ]; then printf "%s" "$j" | jq -r "$jq"; else printf "%s" "$j"; fi')
+    two = '[{"id":2},{"id":1}]'
+    base = {"GH_TOKEN": "t", "REPO": "o/r", "ENVIRONMENT": "prod", "HEAD": "cafe0001",
+            "LIST": "ok", "LIST_JSON": two, "STATUS": "ok", "STATUS_JSON": '[{"state":"success"}]',
+            "COMMIT": "ok"}
+    for label, wf, job in GUARD_WORKFLOWS:
+        body = extract_step(FORWARD, wf, job)
+        if body is None:
+            check(f"{label}: forward-only guard exists", False)
+            continue
+        blocks[label] = guard_read_block(body)
+
+        def go(**kw):
+            return run_body(body, {**base, **kw}, gh=gh)
+        r = go(LIST="fail")
+        check(f"{label}: the Deployments list call fails: refused (rc 1), not 'no baseline'",
+              r["rc"] == 1 and "no baseline" not in r["out"] and "could not list Deployments" in r["out"],
+              f"rc={r['rc']} {r['out']}")
+        r = go(STATUS="fail")
+        check(f"{label}: a status read fails: refused (rc 1)",
+              r["rc"] == 1 and "could not read the status" in r["out"], f"rc={r['rc']} {r['out']}")
+        r = go(COMMIT="fail")
+        check(f"{label}: the commit read fails: refused (rc 1)",
+              r["rc"] == 1 and "could not read Deployment" in r["out"], f"rc={r['rc']} {r['out']}")
+        r = go(LIST_JSON="[]")
+        check(f"{label}: a successfully read empty list is a first deploy: allowed (rc 0)",
+              r["rc"] == 0 and "no baseline" in r["out"], f"rc={r['rc']} {r['out']}")
+        r = go(STATUS_JSON='[{"state":"failure"}]')
+        check(f"{label}: a list holding no success is a first deploy: allowed (rc 0)",
+              r["rc"] == 0 and "no baseline" in r["out"], f"rc={r['rc']} {r['out']}")
+        r = go()
+        check(f"{label}: a success behind the candidate is still refused (unchanged)",
+              r["rc"] == 1 and "behind" in r["out"].lower(), f"rc={r['rc']} {r['out']}")
+    check("the three read blocks (BASE=\"\" .. done) are the same text",
+          len(blocks) == 3 and all(blocks.values()) and len(set(blocks.values())) == 1,
+          str({k: (v or "")[:60] for k, v in blocks.items()}))
+
+
+# X3: a caller-chosen tag must not start with a reserved prefix. One row per workflow:
+# (label, workflow, job, step, input variable, input name in the message, extra env).
+WORKFLOWS = ROOT / ".github" / "workflows"
+RESERVED_ROWS = (
+    ("deploy-gke-service", WORKFLOWS / "deploy-gke-service.yml", "deploy", "Resolve image ref",
+     "IN_TAG", "image_tag",
+     {"REGION": "r", "GAR_PROJECT": "p", "GAR_REPO": "repo", "IMAGE_NAME": "img",
+      "GITHUB_SHA": "a" * 40}),
+    ("promote-image", WORKFLOWS / "promote-image.yml", "promote", "Resolve + validate tags",
+     "IN_TARGET", "target_tag",
+     {"REGION": "r", "GAR_PROJECT": "p", "GAR_REPO": "repo", "IMAGE_NAME": "img",
+      "SOURCE_TAG": "src", "REQUIRE_SEMVER": "false", "WAIT_SECONDS": "0",
+      "TIMEOUT_MINUTES": "30", "GITHUB_REF_NAME": ""}),
+    ("deploy-cluster-keyed", WORKFLOWS / "deploy-cluster-keyed.yml", "deploy", "Resolve image ref",
+     "IN_TAG", "image_tag",
+     {"REGISTRY_TYPE": "gcr", "IN_REGISTRY": "", "REGISTRY_PROJECT": "p", "REGISTRY_REPO": "",
+      "IN_IMAGE_NAME": "", "SVC_NAME": "api", "GITHUB_SHA": "a" * 40}),
+    # require_semver false: with it on, the semver check already refuses these names.
+    ("deploy-cloud-run", DEPLOY, "deploy", "Resolve tag + image ref",
+     "IN_TAG", "image_tag",
+     {"FALLBACK_TAG": "v1.2.3", "REQUIRE_SEMVER": "false", "REGION": "r", "PROJECT": "p", "GAR_REPO": "repo",
+      "IMAGE_NAME": "img", "ALSO_LATEST": "false", "BUILD_ONLY": "false", "SERVICE": "svc", "IMAGE": "",
+      "DOCKER_TARGET": "", "BUILD_ARGS": ""}),
+)
+
+
+def reserved_tag_cases():
+    print("\nreserved tag names (k<digits>-, proven-, noworkload-) are refused")
+    for label, wf, job, step, var, name, extra in RESERVED_ROWS:
+        body = extract_step(step, wf, job)
+        if body is None:
+            check(f"{label}: step '{step}' exists", False)
+            continue
+        for tag in ("k1-abc", "k12-x", "k8-x", "proven-api", "noworkload-x"):
+            r = run_body(body, {**extra, var: tag})
+            check(f"{label}: {name} '{tag}' is refused (rc 1) naming the input and the tag",
+                  r["rc"] == 1 and f"{name} '{tag}'" in r["out"] and "reserved prefix" in r["out"],
+                  f"rc={r['rc']} {r['out']}")
+        for tag in ("k8s-x", "kiosk-1", "v1.2.3", "a" * 40, "Proven-x"):
+            r = run_body(body, {**extra, var: tag})
+            check(f"{label}: {name} '{tag[:12]}' is not reserved: passes (rc 0)",
+                  r["rc"] == 0 and "reserved prefix" not in r["out"], f"rc={r['rc']} {r['out']}")
+        r = run_body(body, {**extra, var: ""})
+        if name == "image_tag":
+            check(f"{label}: an empty {name} passes (falls back to the SHA or the ref name)",
+                  r["rc"] == 0 and "reserved prefix" not in r["out"], f"rc={r['rc']} {r['out']}")
+        else:
+            check(f"{label}: an empty {name} is not refused as reserved (existing empty check)",
+                  "reserved prefix" not in r["out"], f"rc={r['rc']} {r['out']}")
+    label, wf, job, step, var, name, extra = RESERVED_ROWS[-1]
+    body = extract_step(step, wf, job)
+    r = run_body(body, {**extra, var: "", "FALLBACK_TAG": "proven-api"})
+    check(f"{label}: a reserved ref name used as the tag is refused too",
+          r["rc"] == 1 and "reserved prefix" in r["out"], f"rc={r['rc']} {r['out']}")
+    r = run_body(body, {**extra, var: "proven-api",
+                        "IMAGE": "r-docker.pkg.dev/p/repo/img@sha256:" + "a" * 64})
+    check(f"{label}: with a prebuilt image digest no tag is written, so the name is not checked",
+          r["rc"] == 0 and "reserved prefix" not in r["out"], f"rc={r['rc']} {r['out']}")
+
+
 REF = "Resolve tag + image ref"
 VERIFY = "Verify prebuilt image"
 DIGEST = "r-docker.pkg.dev/p/repo/img@sha256:" + "a" * 64
@@ -601,7 +729,7 @@ def bundle_key_cases(workflow, job, run, check_fn, label):
 
 def main():
     for fn in (input_cases, image_cases, render_cases, pin_cases, label_cases, manifest_cases, forward_cases,
-               public_cases):
+               forward_error_cases, reserved_tag_cases, public_cases):
         fn()
     print("\ndeploy-cloud-run · bundle key names (never read the bundle)")
     bundle_key_cases(DEPLOY, "deploy", run_body, check, "deploy-cloud-run")

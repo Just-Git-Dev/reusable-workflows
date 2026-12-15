@@ -1,0 +1,6 @@
+apiVersion: v2
+name: rw-live
+description: A one-Deployment chart for the k8s-live job (tests/live/roll_k8s_live.sh). Not published.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

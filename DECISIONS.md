@@ -2,8 +2,12 @@
 
 ## Index
 
-203 entries total — 69 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+207 entries total — 73 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-15` — [X3: deploy-gke-service and promote-image refuse reserved tag names](#2026-12-15--x3-deploy-gke-service-and-promote-image-refuse-reserved-tag-names)
+- `2026-12-15` — [X2: the forward-only guard refuses when GitHub's API cannot be read (deploy-gke-service, promote-image)](#2026-12-15--x2-the-forward-only-guard-refuses-when-githubs-api-cannot-be-read-deploy-gke-service-promote-image)
+- `2026-12-15` — [X1: the Google credentials file is moved out of the Docker build context (deploy-gke-service, deploy-cloud-run)](#2026-12-15--x1-the-google-credentials-file-is-moved-out-of-the-docker-build-context-deploy-gke-service-deploy-cloud-run)
+- `2026-12-15` — [GKE and Kubernetes deploys wait for the rollout, go red on failure, and undo on kubectl; v8.0.0 (major)](#2026-12-15--gke-and-kubernetes-deploys-wait-for-the-rollout-go-red-on-failure-and-undo-on-kubectl-v800-major)
 - `2026-12-15` — [zizmor owns the SHA-pin check; our own script is removed; no waiver can hide an unpinned action](#2026-12-15--zizmor-owns-the-sha-pin-check-our-own-script-is-removed-no-waiver-can-hide-an-unpinned-action)
 - `2026-12-14` — [The macOS preflight-suite job no longer gates merges or releases; it still runs and shows red](#2026-12-14--the-macos-preflight-suite-job-no-longer-gates-merges-or-releases-it-still-runs-and-shows-red)
 - `2026-12-14` — [Public pre-push plan closed: negative control blocked, non-provider secret patterns unavailable](#2026-12-14--public-pre-push-plan-closed-negative-control-blocked-non-provider-secret-patterns-unavailable)
@@ -207,6 +211,74 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-15 — X3: deploy-gke-service and promote-image refuse reserved tag names
+
+**What (unit X3).** `deploy-gke-service` (`image_tag`) and `promote-image` (`target_tag`) refuse a tag that starts with `k<digits>-`, `proven-` or `noworkload-`. The pattern is `^(k[0-9]+-|proven-|noworkload-)`, case-sensitive: `k8s-x` and `kiosk-1` pass, `k8-x` does not. In `deploy-gke-service` the check follows the `TAG=` line of "Resolve image ref"; in `promote-image` it runs after the semver check on the resolved target, so a pushed git tag name is covered too. An empty `image_tag` still falls back to the commit SHA. Commit `fac0501`.
+
+**Why.** Owner addition, 2026-12-15: a later design will use those prefixes for its own tags. Refusing a name that worked before belongs in a major release, so it ships in v8.0.0.
+
+**Scope, widened the same day.** The approved plan named `deploy-gke-service` and `promote-image`. Owner ruling, 2026-12-15: `deploy-cluster-keyed` and `deploy-cloud-run` refuse the same names in `image_tag`, in this same major, because both also write a caller's tag and adding the refusal later would need another major. So all four workflows that write a caller-chosen tag refuse them. In `deploy-cloud-run` the resolved tag is checked, the ref-name fallback included, except when `image` names a prebuilt digest: then no tag is written. `rollback-service` is out (it writes no tag, and refusing a `rollback_tag` could block a rollback), and so is `promote-image`'s `source_tag`.
+
+**Tests.** `tests/run_deploy_env_tests.py`: per workflow, the three prefixes refused, `k8s-x`, `kiosk-1`, `v1.2.3`, a 40-hex SHA and `Proven-x` pass, empty input passes. The promote cases run with `REQUIRE_SEMVER=false`; with the default `true` the semver check already refuses these names and the test would be green on the old file.
+
+## 2026-12-15 — X2: the forward-only guard refuses when GitHub's API cannot be read (deploy-gke-service, promote-image)
+
+**What (unit X2).** With `enforce_forward_only`, `deploy-gke-service` and `promote-image` now refuse when GitHub's API cannot be read. The three reads of the guard (the Deployments list, the status read, the commit read) take the form `deploy-cloud-run` already had, with its messages: a read that fails is red ("could not list Deployments ... Refusing; re-run, or set `enforce_forward_only:false` to override"). A genuine first deploy still passes: a list that was read successfully and is empty, or holds no successful deployment, is "no baseline, allowed", as before. Commit `2bc6955`. The plan carried X2 as a separate unit that the owner was told of and could drop at approval; the plan records no drop.
+
+**RCA.**
+- **Symptom.** With `enforce_forward_only` on, a rate limit, a GitHub outage or a job token without `deployments: read` made the guard print "no baseline" and an out-of-order deploy passed.
+- **Root cause.** The three reads discarded their errors: the list inside a `for` with `2>/dev/null` (a failed call is an empty list), the status read ending in `|| echo ''`, the commit read ending in `|| echo ''`. Only the compare call failed closed.
+- **Why it wasn't caught.** The fix had been made in one of three copies (`deploy-cloud-run`), and the tests covered only that copy.
+- **Fix.** The Cloud Run text copied into the two files.
+- **Prevention.** `tests/run_deploy_env_tests.py` runs the error cases against all three copies (list fails, status read fails, commit read fails: all refused; empty list, no success in the list: allowed; a success behind the candidate: unchanged) and asserts that the three read blocks are the same text, so a copy cannot drift again.
+
+**Ownership.** A second, unbuilt plan lists the same fix (the list call only) and adds a mode input on the same step. X2 owns the fail-closed fix; that plan keeps its mode input and builds on these lines.
+
+**Known limit.** The guard still reads only the newest 30 deployments (`TODO.md`).
+
+## 2026-12-15 — X1: the Google credentials file is moved out of the Docker build context (deploy-gke-service, deploy-cloud-run)
+
+**What (unit X1).** `deploy-gke-service` and `deploy-cloud-run` now move the Google credentials file out of the workspace right after the login step. A new step, "Move the Google credentials file out of the workspace", moves `gha-creds-*.json` to `$RUNNER_TEMP`, writes the new path for `GOOGLE_GHA_CREDS_PATH`, `GOOGLE_APPLICATION_CREDENTIALS` and `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` to `$GITHUB_ENV`, and does nothing when the login wrote no file. It sits before `setup-gcloud`, so every later `gcloud` step reads the new path. The build step and the caller's `.dockerignore` are not touched. `deploy-cluster-keyed` logs in after its build and is not affected. Commit `531c527`.
+
+**Why.** `google-github-actions/auth` writes the file into the workspace on purpose (its reason is Docker-container actions), and the image build uses the workspace as its context. For workload identity the file holds no Google key. It holds the job's GitHub token-request address and bearer token, so whoever reads it while the job runs can ask GitHub for a token as this job. A Dockerfile with `COPY . .` and no ignore entry would put it in a pushed layer. Not chosen: `create_credentials_file: false` (gcloud and the Docker login need the file); adding the name to the caller's `.dockerignore` during the run; asking callers to list it; logging in after the build (the push needs the login). The plan carried X1 as a separate unit that the owner was told of and could drop at approval; the plan records no drop.
+
+**RCA.**
+- **Symptom.** A credentials file can land in an image layer.
+- **Root cause.** A third-party action writes into the workspace by default, the build context is the workspace, and the login comes before the build.
+- **Why it wasn't caught.** The file is created by a default nobody set. No test looked at what is in the workspace at build time. The Cloud Run copy was found and parked in `TODO.md`; the GKE copy was not noticed.
+- **Fix.** The move step above, in both workflows, with a line on each doc page.
+- **Prevention.** `tests/run_creds_out_of_context_tests.py` (in `make step-bodies`): a wiring check over every workflow that the move step stands between the auth action and any later image build, which prints how many workflows, jobs and builds it examined and fails on zero; and a behaviour check that the step body leaves no `gha-creds-*.json` in a fake workspace, leaves a file in the temp directory and three lines in the environment file, and does nothing when the variable is unset.
+
+**NOT verified.** That the login action's own cleanup (its after-step) deletes the file at its new path. That the later gcloud steps take the path only from those three environment variables. Both need one real run with Google login, a `dry_run` deploy in a calling repository by its owning session. The cleanup question is in `TODO.md`.
+
+## 2026-12-15 — GKE and Kubernetes deploys wait for the rollout, go red on failure, and undo on kubectl; v8.0.0 (major)
+
+**What.** The four workflows that change a Kubernetes workload (`deploy-gke-service`, `promote-image`, `deploy-cluster-keyed`, `rollback-service`) now wait for the rollout through one new action, `actions/roll-k8s-workload`, which replaces the 8 pasted deploy steps. It changes the image, waits, checks the workload still has this run's image, and only then reports success. Each workflow gets two optional inputs: `rollout_timeout_seconds` (default 300; 0 = do not wait) and `undo_on_failure` (default true; kubectl only). Plan: `plans/2026-12-15-gke-rollout-wait.md`; page: `docs/roll-k8s-workload.md`.
+
+**Owner decisions, 2026-12-15** (they reached the plan through the coordinating session, which said the owner gave D1-D3 to it directly; the plan did not hear them from the owner):
+- D1: the automatic undo is on by default, for the kubectl path only in this release. A failed Helm deploy waits, goes red, skips the success marker and prints the exact recovery command. A Helm undo is a `TODO.md` item.
+- D2: `rollback-service` undoes like every other deploy.
+- D3: if the workload was already failing to come up when the run began, nothing is put back and the message says why. This holds for every workflow.
+- Earlier and also settled: the wait is on by default; the release is a major; no release without the owner's explicit word.
+- Choices built as stated in the plan, not separate owner rulings: a cancelled job is not undone; callers can turn the undo off; a paused Deployment is refused before any change when the run waits; the default wait stays 300 s.
+
+**Why a major release (v8.0.0).** The existing ruling (`docs/workflow-contract.md`, "Release type" rules; `README.md` release section) says a release in which any workflow starts needing a permission it did not need before, or a precondition it now fails without, is a major release. This change adds both: a run that was green over a broken rollout is now red, a Helm deployer needs read access to ReplicaSets, a kubectl deployer needs `list` and `watch` on deployments, and a wrong `deploy_method` is refused. Accepted cost: a healthy service that needs longer than the wait is undone until its caller raises `rollout_timeout_seconds`. No backport to the v1 line. Nothing reaches a project until it moves to v8; each project's own session does that.
+
+**RCA.**
+- **Symptom.** A deploy, promote or rollback to Kubernetes is green while the new pods crash, cannot pull the image or never become ready. The environment's GitHub Deployment shows success on a commit that is not serving, and forward-only then refuses the last good commit.
+- **Root cause.** The roll steps treated "the API server accepted the new template" as "the workload is running it". No step asked the cluster for the result.
+- **Why it wasn't caught.** No test executed a roll body, and linters cannot see a missing command. The body was pasted into four files. The docs never said what a green run means. Cloud Run waits by default, which made the two paths look equivalent. Few callers reach a Kubernetes roll.
+- **Fix.** One shared action that changes the workload, waits, confirms the workload still holds the requested image, prints safe diagnostics on failure, puts the old version back on the kubectl path when the failure is proven, and exits non-zero. The annotation and the marker are written only after a confirmed rollout.
+- **Prevention.** Behaviour tests with stubbed kubectl and helm (`tests/run_roll_k8s_workload_tests.py`); a coverage check that confines cluster-changing commands to the action's named functions (`tests/run_k8s_wait_coverage_tests.py`); one CI job on a throwaway `kind` cluster, required for merge (`tests/live/roll_k8s_live.sh`); a "What a green run means / what a red run leaves behind" section on each doc page.
+
+**Proof so far.** The live kind job passed 19 of 19 cases on its first run (CI runs 49533198059 and 49536251955). In the first run the stubbed test runner crashed, because `.scratch` does not exist on a fresh CI checkout, so its 394 checks had not run there; fixed in `681ccae`, where the runner creates `.scratch` before its self-checks. The hard-coded inner-ref count in `tests/run_stamp_tests.py` went from 11 to 19 (two calls, validate and roll, in each of the four workflows).
+
+The live job also settled points the plan listed as unverified: the server refuses the undo after someone else's change (`change-before-undo`), an identity without `list` and `watch` ends `unverified` on a healthy rollout (`no-list-watch-healthy`), and Helm 3 without read access to ReplicaSets ends `unverified` (`helm3-no-replicasets`).
+
+**Review round.** An adversarial review of the finished diff found 12 problems, all fixed before the release (commit `6f1cab8`), each with a test shown red first. The two that would have blocked it were on the Helm path: only the first line of `helm_extra_args` was read while every line reached Helm, so a `--wait=false` on line 2 gave a verified green that had waited for nothing; and a failed upgrade whose history could not be read afterwards said "Nothing was changed". Why the first tests missed them: every stub case used one-line arguments, and the unreadable-history case covered only a successful upgrade. Choices made there: `rollout status` runs in calls of at most 30 s so the Deployment is read in between, and a version seen complete during the wait is never undone; an unknown `--wait=<value>`, and a namespace flag in `helm_extra_args`, are refused before any change; an empty `namespace` or `svc_name` is refused before `promote-image` writes a tag; a Helm dry run prints the manifest, as it did before this change. The live suite grew from 19 to 21 cases.
+
+**Not proven.** Helm 4's wait without read access to ReplicaSets (only Helm 3 was run that way); which Helm major `azure/setup-helm` installs; a run on a real GKE cluster. The plan's section 10 lists the rest. Follow-ups are in `TODO.md` (Helm undo, two rollouts per deploy, and others).
 
 ## 2026-12-15 — zizmor owns the SHA-pin check; our own script is removed; no waiver can hide an unpinned action
 

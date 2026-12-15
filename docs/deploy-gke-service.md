@@ -26,7 +26,7 @@ Two fixes over the external system:
 | `gcp_region` | (req) | Artifact Registry host region |
 | `gar_project` | `cluster_project` | project owning the GAR repo |
 | `gar_repo` / `image_name` | (req) | `image_name` may contain slashes (e.g. `staging/api`) |
-| `image_tag` | `''` | empty ⇒ commit SHA |
+| `image_tag` | `''` | empty ⇒ commit SHA. Names starting with `k<digits>-`, `proven-` or `noworkload-` are reserved and refused. |
 | `wif_provider` / `service_account` | (req) | keyless WIF |
 | `cluster_project` / `cluster_name` / `cluster_location` | (req) | GKE target |
 | `namespace` | (req) | k8s namespace |
@@ -38,7 +38,13 @@ Two fixes over the external system:
 | `helm_chart` / `helm_release` / `helm_values_path` / `helm_extra_args` | — / `svc_name` / — / — | helm only |
 | `app_version` | `''` | kubectl/deployment: `set env APP_VERSION=…` after the roll |
 | `dry_run` | `false` | build only, no push, `--dry-run` on kubectl/helm |
+| `rollout_timeout_seconds` | `300` | longest wait for the new pods to come up, in seconds. `0` = do not wait: the run is green with a warning, and nothing is ever put back. A healthy service that needs longer than this must raise it. See [What a green run means](#what-a-green-run-means) |
+| `undo_on_failure` | `true` | **kubectl only.** When the rollout is proven failed, put the earlier image and `APP_VERSION` back. `false` = go red and leave the workload as it is. No effect on helm |
 | `build_cache` | `false` | restore/save the BuildKit `type=gha` layer cache (scoped by `cache_scope`). Off by default — see [Build cache](#build-cache) |
+
+## Google credentials file
+
+The Google credentials file is moved out of the workspace before the image is built, so a Dockerfile cannot copy it into an image. The login step writes it into the workspace, which is the build context; the step "Move the Google credentials file out of the workspace" moves it to the runner's temp directory right after login and points the later `gcloud` steps at the new path. It does nothing when the login wrote no file.
 
 ## Build cache
 
@@ -60,7 +66,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-gke-service.yml@v7.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-gke-service.yml@v8.0.0
     with:
       gcp_region: asia-south1
       gar_project: zs-products
@@ -89,7 +95,7 @@ on:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-gke-service.yml@v7.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-gke-service.yml@v8.0.0
     with:
       gcp_region: asia-southeast1
       gar_repo: backend
@@ -128,18 +134,97 @@ that per service; it does not need a new reusable.
 ## Live-commit stamping
 
 The kubectl path stamps the built commit onto the workload as an annotation
-`jgd.dev/commit=<sha>`, so the [forward-only](release-process.md) check can read
-back "what is live". Set `environment` (e.g. `staging`) to also record a **GitHub
-Deployment** on that commit (best-effort; needs `deployments: write`, opt out with
-`record_github_deployment: false`). Helm-managed workloads get the Deployment record
-but not the annotation (bake a `jgd.dev/commit` label into the chart if you need it
-on the resource). Callers that set no `environment` are unaffected.
+`jgd.dev/commit=<sha>`. Read it as **the last commit a run proved live**: it is written
+only after the rollout is confirmed (see below), and no guard reads it. The
+[forward-only](release-process.md) check reads GitHub Deployments only. Set
+`environment` (e.g. `staging`) to also record a **GitHub Deployment** on that commit
+(best-effort; needs `deployments: write`, opt out with `record_github_deployment: false`).
+That record is also written only after the rollout is confirmed. Helm-managed workloads
+get the Deployment record but not the annotation (bake a `jgd.dev/commit` label into the
+chart if you need it on the resource). Callers that set no `environment` are unaffected.
+
+## What a green run means
+
+Green means the new version is live and was seen healthy,
+except in the cases below that say otherwise. The cluster accepting the change is not
+enough. Full detail: [`roll-k8s-workload`](roll-k8s-workload.md).
+
+- **kubectl, Deployment:** the workflow changes the image (and `APP_VERSION`), waits
+  up to `rollout_timeout_seconds` for the rollout to finish, then checks that the
+  workload still holds this run's image. Only then does it write the annotation and
+  the GitHub Deployment record.
+- **helm:** `helm upgrade` runs with `--wait`. Green means Helm reported every
+  resource ready and this run's release revision is the live one.
+- **kubectl, CronJob:** the image is updated. No pod starts until the next scheduled
+  run, so there is nothing to wait for. The run is green and the summary says so.
+- **`rollout_timeout_seconds: 0`**, or `--wait=false` / `--wait=hookOnly` in
+  `helm_extra_args`: no wait. Green with a warning, "rollout not verified".
+- **A Deployment with zero replicas:** green with a warning. No pod started, so the
+  image is unproven.
+- **`dry_run`:** nothing changes.
+
+**Readiness probes.** A rollout is finished when Kubernetes calls the new pods ready.
+Without a readiness probe, a pod is ready as soon as its container starts. A
+container that starts and then crashes can still pass. Add a readiness probe so
+"ready" means "working".
+
+**A slow service.** The default wait is 300 seconds. A healthy service that needs
+longer is treated as failed (and, on kubectl, put back). Raise
+`rollout_timeout_seconds` to cover its real start-up time. The wait also stops early
+if the job's `timeout_minutes` is nearly used up; raise `timeout_minutes` then.
+
+## What a red run leaves behind
+
+A failed rollout makes the run red. A red run never writes the annotation or the
+GitHub Deployment record, so both still name the last commit a run proved live.
+
+| What happened | Workload afterwards |
+|---|---|
+| **kubectl Deployment:** the new pods did not come up, and `undo_on_failure` is `true` | The earlier image and `APP_VERSION` are put back and healthy. The run stays red |
+| **kubectl:** the undo was not applied, or the old values are back but not seen healthy in time | This run's image (not applied) or the earlier values (health unknown). The message says which, and how to fix it by hand |
+| **kubectl:** nothing is put back because `undo_on_failure` is `false`, the workload was already failing before the run, the wait was cut short by `timeout_minutes`, or another change reached the Deployment during the run | As the run left it. The message names the reason and prints a by-hand command, except when the workload was already failing: then there is no working version to go back to |
+| **kubectl:** another deploy landed while this one waited | The other run's image, untouched by this run |
+| **helm:** any failure | Not rolled back. The log prints the exact `helm rollback <release> <revision> --namespace <ns> --wait` command and does not run it |
+| The wait could not confirm the result (for example a missing permission) | This run's image |
+| The Deployment is paused, unreadable, or the Helm release is busy | Unchanged. The run stops before any change |
+| The job is cancelled during the wait | This run's image. Nothing is put back |
+
+Things to know:
+
+- The undo restores image *references*. If a mutable tag was re-pushed since, the
+  earlier tag may now point at new content. Digests, or one tag per commit, make the
+  undo exact.
+- The undo puts back the image and `APP_VERSION` only, in one step, and only if the
+  workload still holds what this run set. It never touches someone else's change.
+- A by-hand `kubectl set image` restores the image but not `APP_VERSION`.
+- Under a `Recreate` strategy the old pods stop first, so the service is down until
+  the undo's pods are ready.
+- After an undo, the earlier commit is what runs and what the records name. Forward-only
+  allows a re-run of the failed commit and of the earlier one.
+
+## Cluster permissions
+
+The deployer needs these rights in the namespace. There is no permission pre-check:
+a missing right shows up after the change, as a red run that could not confirm the
+result.
+
+| For | Rights |
+|---|---|
+| Changing the workload, the annotation, the undo | `get`, `patch` on deployments (and cronjobs) |
+| Waiting on a Deployment (new) | `list`, `watch` on deployments |
+| Failure output (new; a refusal only shortens the output) | `list` on replicasets, pods and events |
+| helm `--wait` (new) | read access to every kind the chart creates, **including ReplicaSets** |
+
+A helm deployer that works today can go red until it may read ReplicaSets. The
+alternative is `--wait=hookOnly` in `helm_extra_args`, which turns the wait off.
+Google's predefined `roles/container.developer` holds all of these.
 
 Set `enforce_forward_only: true` (with `environment`) to **reject an out-of-order
 deploy** — a commit older than what's already live. The guard runs *before the
 build*, reads the live commit from the env's latest successful GitHub Deployment, and
 blocks only when the candidate is `behind` (`ahead`/`identical`/`diverged` pass, so a
-stage lineage switch is allowed); it fails closed on a compare-API error. Same guard
+stage lineage switch is allowed); it fails closed on a compare-API error. If GitHub cannot be asked, the guard
+refuses; only a successfully read, empty history counts as a first deploy. Same guard
 as [`promote-image`](promote-image.md#forward-only-opt-in).
 
 ## Concurrency

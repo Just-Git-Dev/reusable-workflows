@@ -1,0 +1,2 @@
+# The action passes the image as `--set image=<ref>`.
+image: ""

@@ -9,8 +9,8 @@ the "three bundle writers are byte-identical" check meaningful while the two rot
 inline.
 
 `job_steps` is the one entry point a workflow-level test needs: it returns a job's steps, and when
-the job is a thin wrapper (a step `uses:` this repo's `actions/<name>@...`) it returns that action's
-steps instead, each with `run` resolved to the script body and the script path in `_script`.
+a step `uses:` this repo's `actions/<name>@...` it is replaced in place by that action's steps,
+each with `run` resolved to the script body and the script path in `_script`.
 """
 
 import re
@@ -74,11 +74,14 @@ def extract_action_step(action, step_name: str):
 
 
 def job_steps(workflow: Path, job: str):
-    """A job's steps; a wrapper job (it `uses:` this repo's action) yields the action's steps."""
+    """A job's own steps, each step that `uses:` this repo's action replaced IN PLACE by that
+    action's steps (a pure wrapper job therefore yields just the action's steps)."""
     doc = yaml.safe_load(Path(workflow).read_text())
-    steps = doc["jobs"][job]["steps"]
-    for st in steps:
+    out = []
+    for st in doc["jobs"][job]["steps"]:
         m = ACTION_REF.match(st.get("uses", ""))
         if m and (ACTIONS / m.group(1) / "action.yml").exists():
-            return action_steps(m.group(1))
-    return steps
+            out.extend(action_steps(m.group(1)))
+        else:
+            out.append(st)
+    return out

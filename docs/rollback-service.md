@@ -103,11 +103,13 @@ on:
 | `deploy_target` | (req) | `gke` \| `cloud-run` — no `none`, a rollback must roll |
 | `wif_provider` / `service_account` | `''` | keyless WIF; empty `wif_provider` ⇒ key-based auth |
 | `cluster_project` / `cluster_name` / `cluster_location` | — | GKE target |
-| `namespace` / `svc_name` | — | GKE workload + container name |
+| `namespace` / `svc_name` | — | GKE workload + container name. Required when `deploy_target` is `gke` (the validate step refuses an empty one before anything is written) |
 | `workload_type` / `deploy_method` | `deployment` / `kubectl` | `deployment`\|`cron`; `kubectl`\|`helm` |
 | `helm_chart` / `helm_release` / `helm_values_path` / `helm_extra_args` | — | helm only |
 | `app_version` | `''` | kubectl/deployment: `set env APP_VERSION=…` after the roll |
 | `run_project` / `run_region` / `run_service` | `gar_project` / `gcp_region` / — | Cloud Run target |
+| `rollout_timeout_seconds` | `300` | `deploy_target: gke`: longest wait for the rolled-to pods to come up, in seconds. `0` = do not wait: green with a warning, nothing is ever put back. A healthy service that needs longer than this must raise it. See [What a green run means](#what-a-green-run-means) |
+| `undo_on_failure` | `true` | `deploy_target: gke`, **kubectl only.** When the rollout is proven failed, put back the version the rollback was leaving. `false` = go red and leave the workload as it is. No effect on helm |
 | `dry_run` | `false` | print the roll commands without executing |
 
 ## Auth
@@ -126,9 +128,12 @@ On the roll, when `commit_sha` is set, the source commit is stamped onto the ser
 so forward-only (in `promote-image`) can read back "what is live" after the rollback:
 
 - **Cloud Run** — (`mode: image` only; a traffic shift creates no revision to label) a resource label `jgd_commit=<sha>` (label keys are slash-free).
-- **GKE** — an annotation `jgd.dev/commit=<sha>` on the workload.
+- **GKE** — (kubectl only) an annotation `jgd.dev/commit=<sha>` on the workload. It
+  means **the last commit a run proved live** and is written only after the rollout is
+  confirmed. No guard reads it.
 - **GitHub Deployment** — a `success` deployment on `<commit_sha>` for `environment`
   (the second, git-native record; disable with `record_github_deployment: false`).
+  On GKE it is written only after the rollout is confirmed.
 
 Without `commit_sha` the roll still happens, but nothing is stamped/recorded — so the
 next forward-only check has no accurate "live" baseline. Pass it whenever you can.
@@ -151,7 +156,7 @@ permissions:
 
 jobs:
   rollback:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/rollback-service.yml@v7.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/rollback-service.yml@v8.0.0
     with:
       gcp_region: asia-southeast1
       gar_project: <consumer-C-project-id>
@@ -170,7 +175,7 @@ jobs:
 ## Example — key-based GKE rollback to a prior tag
 
 ```yaml
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/rollback-service.yml@v7.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/rollback-service.yml@v8.0.0
     with:
       gcp_region: ${{ vars.CLUSTER_REGION }}
       image_registry: ${{ vars.IMAGE_REGISTRY }}
@@ -190,6 +195,90 @@ jobs:
       registry_credentials: ${{ secrets.PROD_DEPLOY_KEY }}
       cluster_credentials: ${{ secrets.PROD_DEPLOY_KEY }}
 ```
+
+## What a green run means
+
+For `deploy_target: gke`, green means the rolled-to version is live and was seen
+healthy,
+except in the cases below that say otherwise. The cluster accepting the change is not
+enough. Full detail: [`roll-k8s-workload`](roll-k8s-workload.md).
+
+- **kubectl, Deployment:** the image is changed (and `APP_VERSION`), the run waits up
+  to `rollout_timeout_seconds` for the rollout to finish, then checks the workload
+  still holds the rollback target. Only then are the annotation and the GitHub
+  Deployment record written.
+- **helm:** `helm upgrade` runs with `--wait`. Green means Helm reported every resource
+  ready and this run's release revision is the live one.
+- **kubectl, CronJob:** the image is updated. No pod starts until the next scheduled
+  run, so there is nothing to wait for.
+- **`rollout_timeout_seconds: 0`**, or `--wait=false` / `--wait=hookOnly` in
+  `helm_extra_args`: no wait. Green with a warning, "rollout not verified".
+- **A Deployment with zero replicas:** green with a warning. No pod started.
+- **`dry_run`:** nothing changes.
+
+**Readiness probes.** Without a readiness probe, a pod is ready as soon as its
+container starts. A container that starts and then crashes can still pass. Add a
+readiness probe so "ready" means "working".
+
+**A slow service.** The default wait is 300 seconds. A healthy service that needs
+longer is treated as failed (and, on kubectl, put back). Raise
+`rollout_timeout_seconds` to cover its real start-up time. The wait also stops early
+if the job's `timeout_minutes` is nearly used up; raise `timeout_minutes` then.
+
+## What a red run leaves behind
+
+A rollback is undone like any other deploy. A red run never writes the annotation or
+the GitHub Deployment record, so both still name the last commit a run proved live.
+
+| What happened | Workload afterwards |
+|---|---|
+| **kubectl Deployment:** the rolled-to pods did not come up, the workload was running before, and `undo_on_failure` is `true` | The version the rollback was leaving is put back, at full capacity. The run stays red. It is **not** on the rollback target |
+| **kubectl:** the live version was already failing to come up, and the rollback target fails too | Nothing is put back. The workload stays on the rollback target, which did not start |
+| **kubectl:** the undo was not applied, or the old values are back but not seen healthy in time | The rollback target (not applied) or the earlier values (health unknown). The message says which |
+| **kubectl:** nothing is put back because `undo_on_failure` is `false`, the wait was cut short by `timeout_minutes`, or another change reached the Deployment during the run | As the run left it. The message names the reason and prints a by-hand command |
+| **kubectl:** another change landed while this one waited, a second rollback included | That change, untouched by this run |
+| **helm:** any failure | Not rolled back. The log prints the exact `helm rollback <release> <revision> --namespace <ns> --wait` command and does not run it |
+| The wait could not confirm the result (for example a missing permission) | The rollback target |
+| The Deployment is paused, unreadable, or the Helm release is busy | Unchanged. The run stops before any change |
+| The job is cancelled during the wait | The rollback target. Nothing is put back |
+
+The two messages specific to a rollback:
+
+- Live version running, target cannot start: "The rollback target `<V1>` did not
+  start. The workload was put back to `<V2>`, the version this rollback was meant to
+  replace. It is NOT on the rollback target."
+- Live version already failing, target fails too: the message says the workload is on
+  the rollback target, which did not start, and that the version before it was
+  already failing. There is no working version to put back.
+
+Things to know:
+
+- The usual case for a rollback is the second one: the live version is failing to come
+  up, so nothing is put back if the target fails too.
+- The undo puts back the image and `APP_VERSION` only, in one step, and only if the
+  workload still holds what this run set. It never touches someone else's change.
+- The undo restores image *references*. If a mutable tag was re-pushed since, the
+  earlier tag may now point at new content. A digest target is exact.
+- A by-hand `kubectl set image` restores the image but not `APP_VERSION`.
+- Under a `Recreate` strategy the old pods stop first, so the service is down until
+  the undo's pods are ready.
+
+## Cluster permissions
+
+For `deploy_target: gke` the deployer needs these rights in the namespace. There is no
+permission pre-check, and a rollback is never stopped by one: a missing right shows up
+after the change, as a red run that could not confirm the result.
+
+| For | Rights |
+|---|---|
+| Changing the workload, the annotation, the undo | `get`, `patch` on deployments (and cronjobs) |
+| Waiting on a Deployment (new) | `list`, `watch` on deployments |
+| Failure output (new; a refusal only shortens the output) | `list` on replicasets, pods and events |
+| helm `--wait` (new) | read access to every kind the chart creates, **including ReplicaSets** |
+
+A helm deployer that works today can go red until it may read ReplicaSets. The
+alternative is `--wait=hookOnly` in `helm_extra_args`, which turns the wait off.
+Google's predefined `roles/container.developer` holds all of these.
 
 ## Dry run
 

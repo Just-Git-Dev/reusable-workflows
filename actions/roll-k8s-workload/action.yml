@@ -1,0 +1,163 @@
+name: Roll Kubernetes workload
+description: >-
+  Changes the image of a Kubernetes workload (kubectl or Helm), waits for the rollout, checks the
+  workload still holds this run's image, and only then says the deploy worked. On the kubectl path a
+  rollout proven failed is undone; on the Helm path the run goes red and prints the command to go back.
+  Does no build, push or login. See docs/roll-k8s-workload.md.
+
+inputs:
+  mode:
+    description: validate (check the inputs and output started_at) or roll (do the work).
+    required: true
+  operation:
+    description: deploy, or rollback (only the rollback-service workflow passes it; it selects the rollback wording).
+    required: false
+    default: deploy
+  deploy_method:
+    description: kubectl or helm.
+    required: false
+    default: kubectl
+  workload_type:
+    description: deployment or cron (a CronJob). kubectl path only.
+    required: false
+    default: deployment
+  namespace:
+    description: Namespace of the workload.
+    required: false
+    default: ''
+  svc_name:
+    description: Name of the workload and, on the kubectl path, of the container to change.
+    required: false
+    default: ''
+  image:
+    description: The image reference to roll.
+    required: false
+    default: ''
+  commit:
+    description: The commit the annotation jgd.dev/commit names. Empty means no annotation.
+    required: false
+    default: ''
+  app_version:
+    description: When set on a Deployment, APP_VERSION is set to it.
+    required: false
+    default: ''
+  helm_release:
+    description: Helm release name. Empty means svc_name.
+    required: false
+    default: ''
+  helm_chart:
+    description: Helm chart. Required when deploy_method is helm.
+    required: false
+    default: ''
+  helm_values_path:
+    description: Helm values file.
+    required: false
+    default: ''
+  helm_extra_args:
+    description: Extra arguments for helm upgrade, split on whitespace.
+    required: false
+    default: ''
+  dry_run:
+    description: When true, changes nothing.
+    required: false
+    default: 'false'
+  rollout_timeout_seconds:
+    description: Longest wait for the rollout, in seconds. 0 means do not wait.
+    required: false
+    default: '300'
+  undo_on_failure:
+    description: kubectl only. When the rollout is proven failed, put back what this run changed.
+    required: false
+    default: 'true'
+  job_timeout_minutes:
+    description: The calling job's timeout-minutes. Used for the time budget.
+    required: false
+    default: ''
+  started_at:
+    description: The started_at output of mode validate. Used for the time budget.
+    required: false
+    default: ''
+
+outputs:
+  state:
+    description: rolled-out, unchanged, no-replicas, cron-updated, not-waited, dry-run, superseded, failed, paused, unverified, undone, undo-unsettled, undo-failed or refused.
+    value: ${{ steps.kubectl.outputs.state || steps.helm.outputs.state }}
+  verified:
+    description: true only when this run's image is live and healthy. The one value a later step should gate on.
+    value: ${{ steps.kubectl.outputs.verified || steps.helm.outputs.verified }}
+  image:
+    description: The image reference read back from the workload at the last read of the run.
+    value: ${{ steps.kubectl.outputs.image || steps.helm.outputs.image }}
+  previous_image:
+    description: The image the container held before this run changed it.
+    value: ${{ steps.kubectl.outputs.previous_image || steps.helm.outputs.previous_image }}
+  image_digest:
+    description: The sha256 digest the ready pods report, when they all report the same one.
+    value: ${{ steps.kubectl.outputs.image_digest || steps.helm.outputs.image_digest }}
+  revision:
+    description: The Deployment's revision number at the last read.
+    value: ${{ steps.kubectl.outputs.revision || steps.helm.outputs.revision }}
+  waited_seconds:
+    description: How long the wait took.
+    value: ${{ steps.kubectl.outputs.waited_seconds || steps.helm.outputs.waited_seconds }}
+  started_at:
+    description: mode validate only. Pass it back as started_at in mode roll.
+    value: ${{ steps.validate.outputs.started_at }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate rollout inputs
+      id: validate
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        OPERATION: ${{ inputs.operation }}
+        DEPLOY_METHOD: ${{ inputs.deploy_method }}
+        WORKLOAD_TYPE: ${{ inputs.workload_type }}
+        NS: ${{ inputs.namespace }}
+        SVC: ${{ inputs.svc_name }}
+        IMAGE: ${{ inputs.image }}
+        CHART: ${{ inputs.helm_chart }}
+        ROLLOUT_TIMEOUT_SECONDS: ${{ inputs.rollout_timeout_seconds }}
+        UNDO_ON_FAILURE: ${{ inputs.undo_on_failure }}
+        DRY_RUN: ${{ inputs.dry_run }}
+      run: exec bash "$GITHUB_ACTION_PATH/validate.sh"
+
+    - name: Roll workload (kubectl)
+      id: kubectl
+      if: inputs.mode == 'roll' && inputs.deploy_method == 'kubectl'
+      shell: bash
+      env:
+        OPERATION: ${{ inputs.operation }}
+        WORKLOAD_TYPE: ${{ inputs.workload_type }}
+        NS: ${{ inputs.namespace }}
+        SVC: ${{ inputs.svc_name }}
+        IMAGE: ${{ inputs.image }}
+        COMMIT: ${{ inputs.commit }}
+        APP_VERSION: ${{ inputs.app_version }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        ROLLOUT_TIMEOUT_SECONDS: ${{ inputs.rollout_timeout_seconds }}
+        UNDO_ON_FAILURE: ${{ inputs.undo_on_failure }}
+        JOB_TIMEOUT_MINUTES: ${{ inputs.job_timeout_minutes }}
+        STARTED_AT: ${{ inputs.started_at }}
+      run: exec bash "$GITHUB_ACTION_PATH/roll-kubectl.sh"
+
+    - name: Roll workload (helm)
+      id: helm
+      if: inputs.mode == 'roll' && inputs.deploy_method == 'helm'
+      shell: bash
+      env:
+        OPERATION: ${{ inputs.operation }}
+        NS: ${{ inputs.namespace }}
+        SVC: ${{ inputs.svc_name }}
+        IMAGE: ${{ inputs.image }}
+        RELEASE: ${{ inputs.helm_release != '' && inputs.helm_release || inputs.svc_name }}
+        CHART: ${{ inputs.helm_chart }}
+        VALUES: ${{ inputs.helm_values_path }}
+        EXTRA: ${{ inputs.helm_extra_args }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        ROLLOUT_TIMEOUT_SECONDS: ${{ inputs.rollout_timeout_seconds }}
+        JOB_TIMEOUT_MINUTES: ${{ inputs.job_timeout_minutes }}
+        STARTED_AT: ${{ inputs.started_at }}
+      run: exec bash "$GITHUB_ACTION_PATH/roll-helm.sh"

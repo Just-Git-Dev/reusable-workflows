@@ -27,14 +27,14 @@ For the build-and-deploy step itself, use `deploy-cloud-run` / `deploy-gke-servi
 | `image_registry` | `''` | full GAR host (e.g. `us-central1-docker.pkg.dev`); empty ⇒ `<gcp_region>-docker.pkg.dev`. Set to match the exact host stage pushed to |
 | `gar_project` / `gar_repo` / `image_name` | (req) | image path; `image_name` may contain slashes |
 | `source_tag` | (req) | existing tag to promote FROM (usually the stage commit SHA) |
-| `target_tag` | `''` | tag to promote TO; empty ⇒ the triggering ref name (e.g. the pushed git tag) |
+| `target_tag` | `''` | tag to promote TO; empty ⇒ the triggering ref name (e.g. the pushed git tag). Names starting with `k<digits>-`, `proven-` or `noworkload-` are reserved and refused. |
 | `require_semver` | `true` | reject a `target_tag` that is not `vX.Y.Z` |
 | `also_tag_latest` | `false` | also move `:latest` onto the promoted image |
 | `skip_existing_tag` | `false` | make a re-run safe: skip the retag when `:target_tag` already sits on the source digest, fail when it sits on another — see "Re-running a release" below |
 | `wif_provider` / `service_account` | `''` | keyless WIF; empty `wif_provider` ⇒ **key-based** auth via the credential secrets below |
 | `deploy_target` | `none` | `none` \| `gke` \| `cloud-run` — what to roll after retagging |
 | `cluster_project` / `cluster_name` / `cluster_location` | — | GKE target (`deploy_target=gke`) |
-| `namespace` / `svc_name` | — | GKE workload + container name |
+| `namespace` / `svc_name` | — | GKE workload + container name. Required when `deploy_target` is `gke` (the validate step refuses an empty one before anything is written) |
 | `workload_type` / `deploy_method` | `deployment` / `kubectl` | `deployment`\|`cron`; `kubectl`\|`helm` |
 | `helm_chart` / `helm_release` / `helm_values_path` / `helm_extra_args` | — | helm only |
 | `app_version` | `''` | kubectl/deployment: `set env APP_VERSION=…` after the roll |
@@ -44,7 +44,9 @@ For the build-and-deploy step itself, use `deploy-cloud-run` / `deploy-gke-servi
 | `record_github_deployment` | `true` | record the Deployment (needs `environment` + `deployments: write`) |
 | `enforce_forward_only` | `false` | reject an out-of-order (older) release — see below. Requires `environment` |
 | `source_wait_seconds` | `0` | wait up to N seconds for `:source_tag` to appear in GAR before failing — see "Racing the build" below. Must be `< timeout_minutes * 60` |
-| `timeout_minutes` | `15` | job timeout; must exceed `source_wait_seconds` |
+| `timeout_minutes` | `15` | job timeout; must exceed `source_wait_seconds`, and should leave room for `rollout_timeout_seconds` after it |
+| `rollout_timeout_seconds` | `300` | `deploy_target=gke`: longest wait for the new pods to come up, in seconds. `0` = do not wait: green with a warning, nothing is ever put back. A healthy service that needs longer than this must raise it. See [What a green run means](#what-a-green-run-means) |
+| `undo_on_failure` | `true` | `deploy_target=gke`, **kubectl only.** When the rollout is proven failed, put the earlier image and `APP_VERSION` back. `false` = go red and leave the workload as it is. No effect on helm |
 | `dry_run` | `false` | print the retag + roll commands without executing |
 
 ## Racing the build (CI → CD handoff)
@@ -63,7 +65,7 @@ until the image appears or the budget is spent.
     with:
       source_tag: ${{ github.sha }}
       source_wait_seconds: 900     # build takes ~6min; give it 15
-      timeout_minutes: 20          # must exceed the wait, else the job is cancelled
+      timeout_minutes: 30          # must exceed the wait, else the job is cancelled
 ```
 
 - **`0` (default) keeps the old behaviour** — one probe, immediate failure.
@@ -75,6 +77,12 @@ until the image appears or the budget is spent.
   the timeout message points at the build run for this SHA. If that wait is too
   expensive for you, gate the tag on the build instead (`workflow_run`).
 - Skipped under `dry_run`: a plan answers "is it there now?", it doesn't block.
+- **One job, two waits.** The rollout wait (`rollout_timeout_seconds`, GKE only) starts
+  after the retag, inside the same `timeout_minutes`. Example: `source_wait_seconds: 900`
+  plus the default 300 s rollout wait needs more than 20 minutes, which is why the
+  example above uses 30. If the job's time runs short, a kubectl rollout wait is
+  shortened (the run warns, and nothing is put back because of it). A helm roll that
+  waits needs at least 30 s left, or it stops before `helm upgrade`.
 
 ## Auth — WIF (preferred) or key-based
 
@@ -106,7 +114,7 @@ permissions:
 
 jobs:
   promote:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/promote-image.yml@v7.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/promote-image.yml@v8.0.0
     with:
       gcp_region: asia-south1
       gar_project: zs-products
@@ -161,7 +169,7 @@ jobs:
         include:
           - { svc: api,             type: deployment }
           - { svc: payment-enquiry, type: cron }
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/promote-image.yml@v7.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/promote-image.yml@v8.0.0
     with:
       gcp_region: ${{ vars.CLUSTER_REGION }}
       image_registry: ${{ vars.IMAGE_REGISTRY }}   # exact host stage pushed to
@@ -222,12 +230,91 @@ at the roll never recorded its Deployment anyway.
 
 ## Live-commit stamping
 
-On the roll, the promoted commit (`commit_sha`, else `github.sha`) is stamped onto
-the target — Cloud Run label `jgd_commit=<sha>` / GKE annotation
+When a roll succeeds, the promoted commit (`commit_sha`, else `github.sha`) is
+stamped onto the target — Cloud Run label `jgd_commit=<sha>` / GKE annotation
 `jgd.dev/commit=<sha>` — and, when `environment` is set, recorded as a GitHub
-Deployment. This keeps the [forward-only](release-process.md) baseline accurate:
-prod's live commit advances with each promote. Skipped for `deploy_target: none`
-(nothing is rolled).
+Deployment. On GKE the stamp and the record are written only after the rollout is
+confirmed. The GKE annotation means **the last commit a run proved live**; no guard
+reads it. The [forward-only](release-process.md) baseline is the GitHub Deployment, so
+prod's live commit advances only with a promote that came up healthy. The GKE
+annotation is kubectl only (helm gets the Deployment record, not the annotation).
+Skipped for `deploy_target: none` (nothing is rolled).
+
+## What a green run means
+
+For `deploy_target: gke`, green means the promoted version is live and was seen
+healthy,
+except in the cases below that say otherwise. The cluster accepting the change is not
+enough. Full detail: [`roll-k8s-workload`](roll-k8s-workload.md).
+
+- **kubectl, Deployment:** the image is changed (and `APP_VERSION`), the run waits up
+  to `rollout_timeout_seconds` for the rollout to finish, then checks the workload
+  still holds this run's image. Only then are the annotation and the GitHub
+  Deployment record written.
+- **helm:** `helm upgrade` runs with `--wait`. Green means Helm reported every resource
+  ready and this run's release revision is the live one.
+- **kubectl, CronJob:** the image is updated. No pod starts until the next scheduled
+  run, so there is nothing to wait for.
+- **`rollout_timeout_seconds: 0`**, or `--wait=false` / `--wait=hookOnly` in
+  `helm_extra_args`: no wait. Green with a warning, "rollout not verified".
+- **A Deployment with zero replicas:** green with a warning. No pod started.
+- **`dry_run`:** nothing changes.
+
+**Readiness probes.** Without a readiness probe, a pod is ready as soon as its
+container starts. A container that starts and then crashes can still pass. Add a
+readiness probe so "ready" means "working".
+
+**A slow service.** The default wait is 300 seconds. A healthy service that needs
+longer is treated as failed (and, on kubectl, put back). Raise
+`rollout_timeout_seconds` to cover its real start-up time, and keep `timeout_minutes`
+large enough to hold it (see "Racing the build").
+
+## What a red run leaves behind
+
+The retag has already happened and stays. A failed rollout makes the run red, and a
+red run never writes the annotation or the GitHub Deployment record, so both still
+name the last commit a run proved live.
+
+| What happened | Workload afterwards |
+|---|---|
+| **kubectl Deployment:** the new pods did not come up, and `undo_on_failure` is `true` | The earlier image and `APP_VERSION` are put back and healthy. The run stays red |
+| **kubectl:** the undo was not applied, or the old values are back but not seen healthy in time | This run's image (not applied) or the earlier values (health unknown). The message says which, and how to fix it by hand |
+| **kubectl:** nothing is put back because `undo_on_failure` is `false`, the workload was already failing before the run, the wait was cut short by `timeout_minutes`, or another change reached the Deployment during the run | As the run left it. The message names the reason and prints a by-hand command, except when the workload was already failing: then there is no working version to go back to |
+| **kubectl:** another deploy landed while this one waited | The other run's image, untouched by this run |
+| **helm:** any failure | Not rolled back. The log prints the exact `helm rollback <release> <revision> --namespace <ns> --wait` command and does not run it |
+| The wait could not confirm the result (for example a missing permission) | This run's image |
+| The Deployment is paused, unreadable, or the Helm release is busy | Unchanged. The run stops before any change |
+| The job is cancelled during the wait | This run's image. Nothing is put back |
+
+Things to know:
+
+- The undo restores image *references*. If a mutable tag was re-pushed since, the
+  earlier tag may now point at new content. Digests, or one tag per commit, make the
+  undo exact.
+- The undo puts back the image and `APP_VERSION` only, in one step, and only if the
+  workload still holds what this run set. It never touches someone else's change.
+- A by-hand `kubectl set image` restores the image but not `APP_VERSION`.
+- Under a `Recreate` strategy the old pods stop first, so the service is down until
+  the undo's pods are ready.
+- After an undo, the earlier commit is what runs and what the records name, so
+  forward-only lets you re-run the failed release and the earlier one.
+
+## Cluster permissions
+
+For `deploy_target: gke` the deployer needs these rights in the namespace. There is no
+permission pre-check: a missing right shows up after the change, as a red run that
+could not confirm the result.
+
+| For | Rights |
+|---|---|
+| Changing the workload, the annotation, the undo | `get`, `patch` on deployments (and cronjobs) |
+| Waiting on a Deployment (new) | `list`, `watch` on deployments |
+| Failure output (new; a refusal only shortens the output) | `list` on replicasets, pods and events |
+| helm `--wait` (new) | read access to every kind the chart creates, **including ReplicaSets** |
+
+A helm deployer that works today can go red until it may read ReplicaSets. The
+alternative is `--wait=hookOnly` in `helm_extra_args`, which turns the wait off.
+Google's predefined `roles/container.developer` holds all of these.
 
 ## Forward-only (opt-in)
 
@@ -245,7 +332,8 @@ before any retag/roll:
 
 No baseline yet (first release) ⇒ allowed. It **fails closed**: a compare API error
 or unknown commit blocks the promote rather than waving it through — re-run, or set
-`enforce_forward_only: false` to override. The guard reads via `github.token`
+`enforce_forward_only: false` to override. If GitHub cannot be asked, the guard
+refuses; only a successfully read, empty history counts as a first deploy. The guard reads via `github.token`
 (`contents: read` + `deployments: read`, both already granted); it needs no cloud
 auth.
 
