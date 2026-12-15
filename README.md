@@ -74,6 +74,7 @@ Composite actions under `actions/`, used as a **step** (`uses: Just-Git-Dev/reus
 | [`release-plan`](docs/release-plan.md) | Release flow stage 2: merge guard, CLI self-test, plan, validate, CI-green, resolve, contract states, service gates. Read-only |
 | [`release-drafts`](docs/release-drafts.md) | Release flow stage 3: one draft Release per listed service. The first write; none in a rehearsal |
 | [`release-publish`](docs/release-publish.md) | Release flow stage 4: publish each draft in order (six slots), prove each deploy live, then report |
+| [`roll-k8s-workload`](docs/roll-k8s-workload.md) | Roll a **Kubernetes workload** to a new image and **wait for the rollout**; it checks the workload still holds this run's image before it reports success. kubectl: if the new pods do not come up, the run goes red and the earlier version is put back. Helm: waits, goes red, prints the exact `helm rollback` command. Called by the four deploy and rollback workflows that roll a cluster workload |
 
 ### API contracts
 
