@@ -224,6 +224,9 @@ step-bodies: venv
 	$(PY) tests/run_cloud_run_domain_mapping_tests.py
 	$(PY) tests/run_ensure_turnstile_tests.py
 	$(PY) tests/run_preconditions_tests.py
+	$(PY) tests/run_action_steps_tests.py
+	$(PY) tests/run_roll_k8s_workload_tests.py
+	$(PY) tests/run_k8s_wait_coverage_tests.py
 
 release-gate: venv
 	$(PY) tests/run_check_release_gate_tests.py
