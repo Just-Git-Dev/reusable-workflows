@@ -188,7 +188,8 @@ Steps:
 
 7. **Undo: one request** (see below). Accepted: step 8. Rejected because a tested field changed:
    `superseded`, nothing undone. Rejected otherwise, after one retry from a fresh read: `undo-failed`.
-8. **Settle check.** The same wait loop as step 5, with the time that is left (at least 10 s), then a
+8. **Settle check.** The same wait loop as step 5, for at most
+   `rollout_timeout_seconds` and never longer than the time the job has left (at least 10 s), then a
    read. So one API blip is not reported as unsettled. In this loop a missed-deadline condition
    (`ProgressDeadlineExceeded`) **never ends the wait early**: only a pass of `rollout status` or the
    end of the time does. The reason: the condition that triggered the undo can still be on the
@@ -397,7 +398,7 @@ mid-wait can leave the release `pending-upgrade`. So the wait must end before th
 - `mode: validate` records `started_at`. At roll time:
   `budget = job_timeout_minutes * 60 - (now - started_at) - 60`, and
   `wait = min(rollout_timeout_seconds, budget)`. No time is set aside for the undo: the undo is one
-  request, and its settle check uses whatever is left, at least 10 s.
+  request, and its settle check uses at most `rollout_timeout_seconds` of what is left, at least 10 s.
 - A shortened wait prints a warning with both numbers: "the wait was cut from `<R>` s to `<W>` s by
   `timeout_minutes: <T>`". **A wait that the budget cut short never leads
   to an undo** (rule 5): running out of the job's time is not proof that the pods failed. Example:

@@ -1263,7 +1263,7 @@ Tried in a throwaway clone: the new action committed, then one `uses:` line in `
 So **no hand-written ref is green.** Cause: while `WORKFLOW_VERSION` is v7.2.0 the pins are judged against tag v7.2.0
 (`stamp_version.py` `Gate.__init__`); once stamped v8.0.0 (no tag yet) they are judged against HEAD.
 
-**What unit F writes:** `uses: Just-Git-Dev/reusable-workflows/actions/roll-k8s-workload@<40-hex of the commit that added the action>  # v7.2.0`
+**What unit F writes:** `uses:` `Just-Git-Dev/reusable-workflows/actions/roll-k8s-workload@<40-hex of the commit that added the action>  # v7.2.0`
 (two spaces before `#`, as `sync-bundle-key.yml:220`). Not a tag form (`DECISIONS.md:449`).
 
 **Then, on the same branch, after the last feature commit:** `make release-stamp VERSION=v8.0.0`. It makes 2 commits,
@@ -1295,7 +1295,7 @@ D owns `Makefile`, so D adds all three lines. `ci.yml` needs no edit.
 3. Do not use `held.py`: everything lands in one PR and its markers are for later units [REPO `tests/held.py:1-20`].
 4. Clock: stubs for `date +%s` and `sleep N` only [P2 2.7]. `rollout status` in "fails for the full time" must advance the
    clock by its `--timeout`. The scripts may not use `$SECONDS` or `$EPOCHSECONDS`.
-5. Never write the literal `uses: Just-Git-Dev/reusable-workflows/actions/...@` in a test: `LOOSE_PIN_RE` fails the
+5. Never write the literal `uses:` `Just-Git-Dev/reusable-workflows/actions/...@` in a test: `LOOSE_PIN_RE` fails the
    pin-coverage check. Build it from parts, as `tests/run_action_steps_tests.py` does.
 6. Lexer: the vendored one works. `command_calls._Lexer(text).run().items`, then `assemble(items, label)` gives `.words`
    and the enclosing function in `.func` [RAN]. Three traps the test must handle:

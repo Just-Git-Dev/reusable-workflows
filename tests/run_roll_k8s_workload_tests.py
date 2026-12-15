@@ -1572,6 +1572,11 @@ def case_14c_d_e():
        and r.rc not in (0, None), f"{r.verbs()}")
     frag("14e", r, "were put back, but the workload was not seen healthy within")
     no_forbidden("14e", r)
+    # a 60-minute job with a 60 s wait: the settle check may not use up the rest of the job
+    r = K(changed="bad", patched="bad", wait=60, jtm=60, st_wait=FAIL_FULL, st_settle=FAIL_FULL)
+    check_outputs("14e2 settle check, plenty of job time left", r, "undo-unsettled", "false")
+    ck("14e2 the settle check waits at most rollout_timeout_seconds, not the rest of the job",
+       "patch" in r.verbs() and r.final_clock - T0 <= 60 + 60 + 20, f"clock moved {r.final_clock - T0}")
 
 
 def case_14f():
