@@ -307,7 +307,9 @@ Everything is restored in **one** request, so the undo is one rollout.
 
 `kubectl patch deployment/<svc> --type=json -p <patch>`. For each entry the patch holds a `test` (the
 container at this position still has this name, and the field still holds exactly what this run set)
-and then the `replace`, `add` or `remove` that restores it:
+and then the `replace`, `add` or `remove` that restores it. The image of the container named
+`svc_name` is always tested, even when this run did not change it, so an undo never edits a workload
+that someone else has rolled to another image:
 
 ```json
 [{"op":"test","path":"/spec/template/spec/containers/0/name","value":"api"},
