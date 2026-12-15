@@ -72,9 +72,9 @@ permissions:
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
-  WORKFLOW_VERSION: v7.2.0
+  WORKFLOW_VERSION: v8.0.0
   # Commit the tag points at; the checkouts below use it, not the tag name.
-  WORKFLOW_SOURCE_SHA: b27cf603a30885654151ee673eb2201d9a853fa4  # v7.2.0
+  WORKFLOW_SOURCE_SHA: b92e4f3d3d443c3bf876c5dcf698c9d9117b73b5  # v8.0.0
   # Git tree hash of actions/release-flow at that release; every job refuses any other CLI.
   RELEASE_FLOW_TREE: "dffcac67eddffd3d4907ab00ea8b0ad96c35c58a"
 
