@@ -231,13 +231,13 @@ Nothing is rolled back automatically. The run waits, goes red, and prints how to
    spaces, tabs and newlines, with no `*` expansion, so a flag on the second line counts. The action
    adds `--wait` unless `helm_extra_args` already holds a `--wait`
    flag. Bare `--wait`, `--wait=true`, `--wait=watcher` and `--wait=legacy` wait. `--wait=false` and
-   `--wait=hookOnly` turn waiting off. When the action waits (not under `dry_run`, not with
-   `rollout_timeout_seconds: 0`), it **refuses**, before any change (state `refused`, "Nothing was
-   changed"), a `--wait=<value>` that is none of those five, and any `--namespace`, `--namespace=...`,
-   `-n` or `-n...` in `helm_extra_args`: the `namespace` input sets the namespace, and the history
-   would be read from another namespace than the release. The run is then treated like `rollout_timeout_seconds: 0`: a
+   `--wait=hookOnly` turn waiting off: the run is then treated like `rollout_timeout_seconds: 0`, with a
    warning that names the flag, state `not-waited`, `verified=false`: "**rollout not verified**:
    `<flag>` in `helm_extra_args` turns waiting off."
+   Except under `dry_run` or with `rollout_timeout_seconds: 0`, the action **refuses**, before any change
+   (state `refused`, "Nothing was changed"), a `--wait=<value>` that is none of those five, and any
+   `--namespace`, `--namespace=...`, `-n` or `-n...` in `helm_extra_args`: the `namespace` input sets the
+   namespace, and the history would be read from another namespace than the release.
 2. **Read the newest revision number `L`:** `helm history <release> --namespace <ns> <connection
    flags> --max 20 -o json`, 3 tries. Every Helm read carries `--namespace` and the caller's
    connection flags taken from `helm_extra_args`: `--kubeconfig`, `--kube-context`,

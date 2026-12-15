@@ -250,6 +250,8 @@ Found while building `plans/2026-12-15-gke-rollout-wait.md`; none built there. U
       it. (`actions/roll-k8s-workload/`)
 - [ ] **The Kubernetes guards have no fallback to the annotation, unlike Cloud Run.**
       (`.github/workflows/deploy-gke-service.yml`, `.github/workflows/deploy-cloud-run.yml`)
+- [ ] **kubectl reads in `actions/roll-k8s-workload/` have no request timeout**, so a stalled API call is bounded
+      only by the job's `timeout_minutes` (no outputs, no diagnostics). Consider `--request-timeout`.
 - [ ] **A one-call window between the image check and the annotate** in `actions/roll-k8s-workload/`: another
       deploy landing in it is not noticed.
 - [ ] **`promote-image` retags before it rolls**: a promote whose rollout fails leaves the release tag on an
