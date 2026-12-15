@@ -17,7 +17,7 @@ export PATH := $(CURDIR)/.tools/bin:$(PATH)
 
 # Fast publish checks: the pre-push hook AND ci.yml run them (owner rule 2026-12-14); order here is
 # the hook's run order. Add a check by adding a target, listing it here and calling it in ci.yml.
-PREPUSH_CHECKS := tools actionlint canary shellcheck preflight zizmor pinned
+PREPUSH_CHECKS := tools actionlint canary shellcheck preflight zizmor
 # Laptop-only, run by the hook after PREPUSH_CHECKS. secrets scans only the pushed commits.
 LOCAL_CHECKS := names secrets
 # ci.yml runs these; the laptop runs one on demand (make <target>), never as a set (owner rule
@@ -260,12 +260,6 @@ alertgen: tools-promtool venv
 alert-catalog: venv
 	$(PY) scripts/gen_alert_catalog.py --check
 
-# A moved tag on an action is a supply-chain event. Python, not `grep -P`: BSD grep has no -P, so
-# locally the grep errored and the step still passed.
-pinned:
-	$(PYBIN) tests/run_pinned_actions_tests.py
-	$(PYBIN) scripts/check_pinned_actions.py .github/workflows actions
-
 # This repo is public and names no consumer (pseudonyms "consumer A-D" only; DECISIONS 2026-11-23).
 # Laptop-only (LOCAL_CHECKS, run by `make prepush`): the list is NOT in the repo, it is $$NAME_DENYLIST_FILE or
 # ~/.config/jgd/public-denylist.txt; no list = FAIL. Prints file:line + pattern number, never the
@@ -306,6 +300,8 @@ preflight: tools
 # zizmor security audit of the workflows and composite actions, default persona, policy in
 # zizmor.yml. --offline: the online audits need a token, and a PR from a fork must not be handed
 # one. The second command gates excessive-permissions, which the default persona hides (see its docstring).
+# zizmor_pin_waivers.py fails on an unpinned `uses:` that an ignore comment hides: a moved tag on an
+# action is a supply-chain event, so that rule takes no waiver.
 # Only the lint job installs zizmor, so its version check lives here, not in `tools`.
 # Asserts files exist so "no findings" cannot mean "looked at nothing".
 zizmor:
@@ -315,6 +311,8 @@ zizmor:
 	zizmor --offline --no-progress --config zizmor.yml .github/workflows actions
 	python3 scripts/zizmor_excessive_permissions.py
 	python3 tests/run_zizmor_excessive_permissions_tests.py
+	python3 scripts/zizmor_pin_waivers.py
+	python3 tests/run_zizmor_pin_waivers_tests.py
 	@echo "zizmor: audited $$(ls .github/workflows/*.yml | wc -l | tr -d ' ') workflow files plus actions/"
 
 # The local secret scanner, vendored from the fleet skill public-secret-guard (never edit

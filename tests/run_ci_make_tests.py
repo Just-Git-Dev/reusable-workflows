@@ -38,8 +38,8 @@ MAKE_STEP = re.compile(r"make ([\w-]+)")
 AGGREGATOR = "all-green"
 # Checker self-tests the hook may reach, each only through its own checker's recipe (§4.3 item 4).
 ALLOWED_SELFTESTS = {
-    "tests/run_pinned_actions_tests.py": {"pinned"},
     "tests/run_zizmor_excessive_permissions_tests.py": {"zizmor"},
+    "tests/run_zizmor_pin_waivers_tests.py": {"zizmor"},
     "scripts/test_check_names.py": {"names"},
 }
 # Jobs `all-green` deliberately does not need. An entry may drop a PLATFORM, never a CHECK: its twin
@@ -646,18 +646,6 @@ def test_lint_job_checks_out_full_history():
     assert with_.get("persist-credentials") is False, f"lint checkout persists credentials: {with_}"
 
 
-def test_pinned_check_fails_on_a_missing_path():
-    script = os.path.join(ROOT, "scripts", "check_pinned_actions.py")
-    with tempfile.TemporaryDirectory() as d:
-        with open(os.path.join(d, "a.yml"), "w", encoding="utf-8") as fh:
-            fh.write("jobs:\n  a:\n    steps:\n      - uses: actions/checkout@" + "a" * 40 + "\n")
-        ok = subprocess.run([sys.executable, script, d], capture_output=True, text=True)
-        bad = subprocess.run([sys.executable, script, d, os.path.join(d, "no-such-dir")],
-                             capture_output=True, text=True)
-    assert ok.returncode == 0, ok.stdout
-    assert bad.returncode == 1 and "no-such-dir" in bad.stdout, bad.stdout
-
-
 def test_checker_catches_a_retyped_step():
     """Self-test: a raw command step is not a make step, and the list helper expands through make
     (a continuation line, a derived list) and refuses an undefined or empty variable."""
@@ -673,22 +661,6 @@ def test_checker_catches_a_retyped_step():
             except AssertionError:
                 continue
             raise AssertionError(f"make_list accepted the empty or undefined variable {name}")
-
-
-def test_pinned_check_flags_a_mutable_ref_and_a_sha_passes():
-    """The check ran as `grep -rnP`, which BSD grep lacks: locally it errored and passed."""
-    script = os.path.join(ROOT, "scripts", "check_pinned_actions.py")
-    with tempfile.TemporaryDirectory() as d:
-        wf = os.path.join(d, "a.yml")
-
-        def run(line):
-            with open(wf, "w", encoding="utf-8") as fh:
-                fh.write(f"jobs:\n  a:\n    steps:\n      {line}\n")
-            return subprocess.run([sys.executable, script, d], capture_output=True, text=True)
-
-        assert run("- uses: actions/checkout@v4").returncode == 1
-        assert run("- uses: actions/checkout@" + "a" * 40 + " # v5").returncode == 0
-        assert run("- uses: ./local-action").returncode == 1   # examined nothing third-party
 
 
 RELEASE_YML = os.path.join(ROOT, ".github", "workflows", "release.yml")

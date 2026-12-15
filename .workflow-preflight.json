@@ -83,9 +83,6 @@
       "waiver": "ci-only",
       "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make tools-promtool`, `make alertgen`, `make alert-catalog`."
     },
-    "ci.yml:pinned-actions": {
-      "local": "make pinned"
-    },
     "ci.yml:ci-gate": {
       "waiver": "ci-only",
       "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make ci-gate-tests`."

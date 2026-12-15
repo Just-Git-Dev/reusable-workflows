@@ -24,7 +24,7 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 - [ ] **Audit the remaining gates for the same two shapes** — comparands that are all derived, and
       scopes that are assumed rather than computed. `validate-alerts` is done
       (`plans/validate-alerts-audit-2026-09-15.md`: both shapes not found). Remaining:
-      `check_docs_coverage.py`, `check_pinned_actions.py`, `check_v1_frozen.py`,
+      `check_docs_coverage.py`, `check_v1_frozen.py`,
       `deploy_env_lint.py`, and release-flow ci-green. Size M.
 - [ ] **Encode the Summary-step rule:** a `{ … } >> $GITHUB_STEP_SUMMARY` group must not end in a
       bare conditional — it is the script's last statement, so its status becomes the step's

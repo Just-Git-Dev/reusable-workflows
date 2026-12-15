@@ -366,7 +366,7 @@ tag-push CI run still fires as belt-and-braces.
 ### Local gate
 
 The pre-push hook runs `make prepush`: the fast publish checks (`PREPUSH_CHECKS`: `tools`,
-`actionlint`, `canary`, `shellcheck`, `preflight`, `zizmor`, `pinned`), then the laptop-only
+`actionlint`, `canary`, `shellcheck`, `preflight`, `zizmor`), then the laptop-only
 `LOCAL_CHECKS` (`names`, and `secrets`, a pinned gitleaks scan of only the commits being pushed).
 Why: this repo is public, so a pushed branch is public at once; the hook keeps only the checks that
 guard publishing, and the suites run in GitHub CI, not on the laptop (owner rule 2026-12-14). CI runs
@@ -391,7 +391,7 @@ check is still a bug to fix. `ci.yml` calls the same make targets as the hook, s
   prints the install hint), `actionlint`, `canary`, `shellcheck`, `preflight` (vendored workflow-preflight), `zizmor` (workflow security audit, policy `zizmor.yml`), `venv` (`.venv` built from
   `requirements-ci.txt`, the same file CI installs), the catalog, docs, version-sweep, v1-alias and
   doc-example checks, the fixture and step-body test suites, `tools-promtool` (promtool must be the
-  pinned 3.13.1, the alertgen oracle), `alertgen`, `pinned`, the gate's own tests, then the
+  pinned 3.13.1, the alertgen oracle), `alertgen`, the gate's own tests, then the
   laptop-only `names` and `secrets` (below).
 - `make preflight-suite` (CI only, not in `make prepush`, so the pre-push hook never runs it): the
   vendored workflow-preflight test suites (`scripts/test_workflow_preflight.py`,

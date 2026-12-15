@@ -1,0 +1,7 @@
+# Positive control for scripts/zizmor_pin_waivers.py: a tag hidden by an ignore comment.
+name: waived-tag
+description: Must be reported although the comment below waives it.
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v5 # zizmor: ignore[unpinned-uses]

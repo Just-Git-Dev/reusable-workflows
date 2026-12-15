@@ -25,11 +25,13 @@ RULE = "excessive-permissions"
 FIXTURES = ("workflow-level.yml", "job-level.yml")
 
 
-def run_zizmor(args, cwd):
-    """Return (findings for RULE not ignored, number of inputs zizmor completed)."""
+def run_zizmor(args, cwd, rule=RULE, no_ignores=False):
+    """Return (findings for `rule`, number of inputs zizmor completed). Ignored findings are left out
+    unless `no_ignores`."""
     # --strict-collection: zizmor otherwise SKIPS a file it cannot parse (a WARN, rc 0), leaving it unaudited.
     cmd = ["zizmor", "--offline", "--no-progress", "--no-exit-codes", "--strict-collection",
-           "--persona", "pedantic", "--config", "zizmor.yml", "--format", "json", *args]
+           "--persona", "pedantic", "--config", "zizmor.yml", "--format", "json",
+           *(["--no-ignores"] if no_ignores else []), *args]
     p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     if p.returncode != 0:
         print(f"zizmor failed (rc={p.returncode}): {p.stderr.strip()[:400]}", file=sys.stderr)
@@ -40,7 +42,7 @@ def run_zizmor(args, cwd):
         print(f"zizmor printed no JSON: {p.stdout[:200]!r} {p.stderr[:200]!r}", file=sys.stderr)
         sys.exit(2)
     examined = len(set(re.findall(r"completed (\S+)", p.stderr)))
-    hits = [f for f in findings if f["ident"] == RULE and not f.get("ignored")]
+    hits = [f for f in findings if f["ident"] == rule and (no_ignores or not f.get("ignored"))]
     return hits, examined
 
 
