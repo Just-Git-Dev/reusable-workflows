@@ -28,7 +28,7 @@ CI_ONLY_CHECKS := venv catalog docs-coverage doc-anchors version-sweep stamp-tes
   v1-selftest doc-examples plan-fixtures secret-plan-fixtures repos-plan-fixtures \
   concurrency-groups step-bodies release-gate refresh-api-spec release-flow image-identity \
   compile-actions tools-promtool alertgen alert-catalog ci-gate-tests preflight-suite \
-  needs-green secrets-selftest
+  needs-green secrets-selftest k8s-live
 # Everything ci.yml must call. Derived; no aggregate target runs it.
 CHECKS := $(PREPUSH_CHECKS) $(CI_ONLY_CHECKS)
 
@@ -280,6 +280,13 @@ preflight-suite: venv
 	$(PY) scripts/test_workflow_preflight.py
 	$(PY) scripts/test_command_calls.py
 	$(PY) scripts/test_hookaudit.py
+
+# The live check of actions/roll-k8s-workload: a throwaway `kind` cluster, the action's two scripts run by
+# path against real objects (tests/live/roll_k8s_live.sh; the cases are in plans/2026-12-15-gke-rollout-wait.md
+# section 5.2). CI only: ci.yml's job k8s-live installs the pinned kind, kubectl, two Helms and the digest-pinned
+# images, then exports RW_NODE_IMAGE, RW_BUSYBOX, RW_HELM3_DIR and RW_HELM4_DIR, which the script requires.
+k8s-live:
+	bash tests/live/roll_k8s_live.sh
 
 # The gate's own tests: ci.yml == the Makefile lists, and the pre-push hook guards.
 ci-gate-tests: venv

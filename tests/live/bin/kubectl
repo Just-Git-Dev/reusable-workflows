@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# tests/live/bin/kubectl: a wrapper that sits first on PATH in the `k8s-live` job
+# (tests/live/roll_k8s_live.sh). It logs every call and, where a case asks for it, interferes once,
+# then passes the call to the real kubectl. Controlled by files in $RW_HOOK_DIR (the job's own
+# scratch directory), so a case that does not create them gets a plain pass-through:
+#   on-patch              args for the real kubectl, run once just BEFORE the first `patch` call
+#                         (a change lands between the read and the undo)
+#   on-rollout-status     args for the real kubectl, run once just BEFORE the first `rollout status`
+#                         (a change lands during the wait)
+#   fail-rollout-status   its presence makes the first `rollout status` exit 1 at once (an API blip)
+# $RW_KUBECTL_LOG gets one line per call: the verb, then the arguments.
+set -euo pipefail
+
+real="${RW_REAL_KUBECTL:?RW_REAL_KUBECTL is not set}"
+dir="${RW_HOOK_DIR:?RW_HOOK_DIR is not set}"
+log="${RW_KUBECTL_LOG:?RW_KUBECTL_LOG is not set}"
+
+# The verb is the first word of the command, skipping flags and their values (-n ns).
+verb=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[$i]}" in
+    get|patch|annotate|describe|apply|delete|create|logs|auth|wait)
+      verb="${args[$i]}"; break ;;
+    set|rollout)
+      verb="${args[$i]}-${args[$((i + 1))]:-}"; break ;;
+  esac
+done
+printf '%s %s\n' "${verb:-other}" "$*" >> "$log"
+
+# Run the hook file once: take it out of the way first so the interference cannot repeat.
+fire_once() {
+  local f="$dir/$1" argv
+  [ -f "$f" ] || return 0
+  argv="$(cat "$f")"
+  rm -f "$f"
+  # shellcheck disable=SC2086  # the file holds a word-split argument list on purpose
+  "$real" $argv >> "$dir/hook-output" 2>&1 || echo "hook $1 failed" >> "$dir/hook-output"
+  echo "hook-fired $1" >> "$log"
+}
+
+case "$verb" in
+  patch)
+    fire_once on-patch ;;
+  rollout-status)
+    if [ -f "$dir/fail-rollout-status" ]; then
+      rm -f "$dir/fail-rollout-status"
+      echo "hook-fired fail-rollout-status" >> "$log"
+      echo "error: simulated API blip" >&2
+      exit 1
+    fi
+    fire_once on-rollout-status ;;
+esac
+
+exec "$real" "$@"

@@ -684,6 +684,99 @@ jobs:
       - name: scanner self-test
         run: make secrets-selftest
 
+  # The live check of actions/roll-k8s-workload (plans/2026-12-15-gke-rollout-wait.md section 5.2): a throwaway
+  # `kind` cluster inside this runner, no cloud account, no credentials, nothing shared. The action's two scripts
+  # run by path against real objects, with Helm 3 and Helm 4 in turn. Every download is pinned by version AND
+  # sha256, and both images by digest; the steps are named "install pinned ..." because
+  # tests/run_ci_make_tests.py allows no other non-make step. ubuntu-24.04, not -latest: the runner image is
+  # part of the pin (its Docker image store is the classic one, which `kind load docker-image` handles).
+  # kubectl 1.37.3 is within one minor of the node image's Kubernetes 1.37.0 (the script checks it too).
+  k8s-live:
+    name: roll-k8s-workload live (kind)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: install pinned kind
+        shell: bash
+        env:
+          KIND_VERSION: 0.33.0
+          KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+        run: |
+          mkdir -p "$RUNNER_TEMP/kind-${KIND_VERSION}"
+          curl -sSfL -o "$RUNNER_TEMP/kind-${KIND_VERSION}/kind" \
+            "https://github.com/kubernetes-sigs/kind/releases/download/v${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  $RUNNER_TEMP/kind-${KIND_VERSION}/kind" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/kind-${KIND_VERSION}/kind"
+          "$RUNNER_TEMP/kind-${KIND_VERSION}/kind" version | grep -q "v${KIND_VERSION}"
+          echo "$RUNNER_TEMP/kind-${KIND_VERSION}" >> "$GITHUB_PATH"
+
+      - name: install pinned kubectl
+        shell: bash
+        env:
+          KUBECTL_VERSION: 1.37.3
+          KUBECTL_SHA256: 9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+        run: |
+          mkdir -p "$RUNNER_TEMP/kubectl-${KUBECTL_VERSION}"
+          curl -sSfL -o "$RUNNER_TEMP/kubectl-${KUBECTL_VERSION}/kubectl" \
+            "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  $RUNNER_TEMP/kubectl-${KUBECTL_VERSION}/kubectl" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/kubectl-${KUBECTL_VERSION}/kubectl"
+          "$RUNNER_TEMP/kubectl-${KUBECTL_VERSION}/kubectl" version --client | grep -q "v${KUBECTL_VERSION}"
+          echo "$RUNNER_TEMP/kubectl-${KUBECTL_VERSION}" >> "$GITHUB_PATH"
+
+      - name: install pinned helm 3
+        shell: bash
+        env:
+          HELM_VERSION: 3.22.1
+          HELM_SHA256: 896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/helm3.tar.gz" "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/helm3.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/helm3"
+          tar -xzf "$RUNNER_TEMP/helm3.tar.gz" -C "$RUNNER_TEMP/helm3" --strip-components=1 linux-amd64/helm
+          "$RUNNER_TEMP/helm3/helm" version --short | grep -q "^v${HELM_VERSION}"
+          echo "RW_HELM3_DIR=$RUNNER_TEMP/helm3" >> "$GITHUB_ENV"
+
+      - name: install pinned helm 4
+        shell: bash
+        env:
+          HELM_VERSION: 4.3.1
+          HELM_SHA256: 0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/helm4.tar.gz" "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/helm4.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/helm4"
+          tar -xzf "$RUNNER_TEMP/helm4.tar.gz" -C "$RUNNER_TEMP/helm4" --strip-components=1 linux-amd64/helm
+          "$RUNNER_TEMP/helm4/helm" version --short | grep -q "^v${HELM_VERSION}"
+          echo "RW_HELM4_DIR=$RUNNER_TEMP/helm4" >> "$GITHUB_ENV"
+
+      # The kind node image and busybox, both by digest. The digests are from the kind v0.33.0 release notes
+      # and from the repo's other digest-pinned busybox (image-identity jobs above).
+      - name: install pinned kind node image
+        shell: bash
+        env:
+          NODE_IMAGE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+        run: |
+          docker pull "$NODE_IMAGE"
+          echo "RW_NODE_IMAGE=$NODE_IMAGE" >> "$GITHUB_ENV"
+
+      - name: install pinned busybox image
+        shell: bash
+        env:
+          BUSYBOX_IMAGE: busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+        run: |
+          docker pull "$BUSYBOX_IMAGE"
+          echo "RW_BUSYBOX=$BUSYBOX_IMAGE" >> "$GITHUB_ENV"
+
+      - name: roll-k8s-workload against a kind cluster
+        run: make k8s-live
+
   # One required check for branch protection: it fails unless every job it needs succeeded (a
   # skipped or cancelled job counts as a failure). It needs every other job except the ones named in
   # `NON_GATING` in tests/run_ci_make_tests.py (today `preflight-suite-macos`). `if: always()` so it still runs, and fails,
@@ -698,7 +791,7 @@ jobs:
        secret-plan-fixtures, repos-plan-fixtures, concurrency-groups, step-bodies,
        image-identity-record-classic, image-identity-verify-containerd,
        image-identity-record-containerd, image-identity-verify-classic, alertgen,
-       ci-gate, preflight-suite, secrets-selftest]
+       ci-gate, preflight-suite, secrets-selftest, k8s-live]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
