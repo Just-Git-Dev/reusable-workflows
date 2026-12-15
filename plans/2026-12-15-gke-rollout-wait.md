@@ -1204,3 +1204,305 @@ fail-closed fix** (all three reads, the existing Cloud Run text); the other plan
 input and builds on X2's lines. If the owner drops X2 here, the fix goes back to the other plan,
 widened to the status and commit reads. Either way the dispatcher tells that plan's author; this
 plan did not edit it.
+
+# Part 3: build notes (settled 2026-12-15, before any code)
+
+A read-only review asked whether units D, E, E2, F, X1, X2 and X3 could be built without a design
+choice. These are its answers. **All of them are accepted, the [PROPOSED] ones included, and they win
+over Part 2.** Part 1 still wins over everything.
+
+Two rulings on top:
+- **Healthy before the run** is exactly the test of "Unit E" item 3. Confirmed in the Kubernetes
+  v1.33.0 source: `progress.go` `syncRolloutStatus` leaves the `NewReplicaSetAvailable` reason in
+  place while `replicas == updatedReplicas`, so a scale-up or a lost pod does not change it.
+- **The version stamp is not the release.** It runs on the branch as the last commits, because no
+  hand-written ref passes CI. The merge and the v8.0.0 tag still wait for the owner's explicit word.
+
+Source tags: [P1] and [P2 x] are the parts of this file; [DOC:n] is a line of
+`docs/roll-k8s-workload.md` as it was at review time (since corrected); [REPO] existing code;
+[RAN] executed during the review; [PROPOSED] technical choice, now accepted.
+
+### 0. Fix before any builder starts
+
+1. **DOC:71 and DOC:82 name the wrong value.** They say `workload_type` is `deployment` or `cronjob`. All four
+   workflows accept `deployment | cron` (`deploy-gke-service.yml:369-370` maps `cron` to kind `cronjob`;
+   `docs/deploy-gke-service.md:34`, `docs/promote-image.md:38`, `docs/rollback-service.md:107`). Built from DOC,
+   `validate` refuses every caller that passes `cron`. Change DOC to `cron`.
+2. **No input tells the action it runs for `rollback-service`.** P2 4.11 and test 14m need two rollback-only messages.
+   P2 4.2 and DOC:67-80 list no input for it, and a called workflow cannot discover itself (`stamp_version.py:12-16`).
+   [PROPOSED] action input `operation`: `deploy` (default) or `rollback`; only `rollback-service.yml` passes it;
+   `validate.sh` refuses other values. Add to DOC.
+3. **The settle check cannot reuse the wait loop as written** (DOC:172, P1). The loop ends early on a
+   `ProgressDeadlineExceeded` that is "not in the before picture" (DOC:154). When the undo was triggered by that
+   condition, it can still be on the Deployment just after the patch: the controller rewrites it only on progress
+   (K v1.33.0 `progress.go` `syncRolloutStatus`, `deployment_util.go:774-802`, read). The settle loop then stops at once
+   and a good undo is reported `undo-unsettled`. Rule: `wait_rollout` takes an argument; in the settle call a deadline
+   condition NEVER ends the wait early, only exit 0 or the time does. Add a case: 14h, then `rollout status` fails once
+   with the old condition still present, then passes: `undone`.
+4. **The Helm re-read is in the wrong order in DOC:205** ("reads the newest revision again, waits 10 s and tries
+   again"). An operation that ends inside those 10 s moves the revision, so this run becomes `L+2` and a good deploy is
+   reported `superseded`. P1 says "before each retry": order is sleep, read `L`, upgrade.
+5. **P2 section 8 contradicts P1.** "each called from exactly one place" cannot hold for `wait_rollout`, which P1 makes
+   the settle check call too. Rule: `change_workload`, `undo_change`, `stamp_commit` exactly one call site each;
+   `wait_rollout` exactly two, one after `change_workload` and one after `undo_change`.
+6. **The stamp is needed for a green PR, and for a push.** See section 1.
+
+### 1. The ref of the new action [RAN]
+
+Tried in a throwaway clone: the new action committed, then one `uses:` line in `deploy-gke-service.yml`.
+
+| Ref written | `stamp_version.py --check` | zizmor `unpinned-uses` |
+|---|---|---|
+| `@v7.2.0` | pass | **fail** |
+| `@v8.0.0` | **fail** (expected v7.2.0) | **fail** |
+| `@<sha of E's commit>  # v7.2.0` | **fail** R2: not an ancestor of tag v7.2.0 | pass |
+| `@<sha of E's commit>  # v8.0.0` | **fail** R1: comment is not WORKFLOW_VERSION | pass |
+| `@b27cf60... (released)  # v7.2.0` | **fail** R3a: action does not exist there | pass |
+| `@<sha of E>  # v7.2.0`, then `make release-stamp VERSION=v8.0.0` | **pass** | **pass**; `make preflight` also passes |
+
+So **no hand-written ref is green.** Cause: while `WORKFLOW_VERSION` is v7.2.0 the pins are judged against tag v7.2.0
+(`stamp_version.py` `Gate.__init__`); once stamped v8.0.0 (no tag yet) they are judged against HEAD.
+
+**What unit F writes:** `uses: Just-Git-Dev/reusable-workflows/actions/roll-k8s-workload@<40-hex of the commit that added the action>  # v7.2.0`
+(two spaces before `#`, as `sync-bundle-key.yml:220`). Not a tag form (`DECISIONS.md:449`).
+
+**Then, on the same branch, after the last feature commit:** `make release-stamp VERSION=v8.0.0`. It makes 2 commits,
+rewrites the new refs to the last feature commit and sets every stamp and doc pin. This is the documented order
+(`README.md:264-266`: feature commits first, then the stamp). It is not a release: the tag is. P2 section 7 unit H puts the
+command behind the owner's word; P1 "Stops for the owner" names only the merge and the release, and P1 wins.
+
+Until the stamp: CI jobs `lint` (preflight's verifier, seen red [RAN]), `version-sweep` and `step-bodies` (`run_env_up_tests.py:587-589`
+runs the same check) are red, and the pre-push hook refuses the push (`PREPUSH_CHECKS` holds `preflight`).
+"Existing runners still green" (unit F) therefore means: green except those, until the stamp.
+
+**After the stamp, any later change to `actions/`, `Makefile`, `ci.yml` or `catalog.json` makes it drift again** (R3a/R3b [RAN]);
+changes under `tests/`, `docs/`, `plans/`, `DECISIONS.md`, `TODO.md` do not. So:
+- Order: D, E, **E2 pushed and green on kind before F exists** (no inner call yet, so no stamp is needed), F, X1, X2, X3, G, critic, stamp last.
+- A fix after the stamp: commit it, run the same command again. Never rebase or amend (`README.md:260-262`).
+
+### 2. Unit D: red tests
+
+**Files (exact).** New `tests/run_roll_k8s_workload_tests.py`, new `tests/run_k8s_wait_coverage_tests.py`, `Makefile`
+(`step-bodies`). **Missing from the plan's list:** the `Makefile` line for unit C's `tests/run_action_steps_tests.py`;
+D owns `Makefile`, so D adds all three lines. `ci.yml` needs no edit.
+
+**Choices settled.**
+1. Env names of the scripts (D is written before E, so D fixes them). Keep today's: `IMAGE SVC NS WORKLOAD_TYPE
+   APP_VERSION COMMIT DRY_RUN` and `RELEASE CHART VALUES EXTRA` [REPO `deploy-gke-service.yml:357-394`]. New ones
+   [PROPOSED]: `MODE DEPLOY_METHOD OPERATION ROLLOUT_TIMEOUT_SECONDS UNDO_ON_FAILURE JOB_TIMEOUT_MINUTES STARTED_AT`.
+2. Which body a case runs: the action's script when `actions/roll-k8s-workload/action.yml` exists, else the inline body
+   [P2 5.1]. Cases 12-13 always read the workflows.
+3. Do not use `held.py`: everything lands in one PR and its markers are for later units [REPO `tests/held.py:1-20`].
+4. Clock: stubs for `date +%s` and `sleep N` only [P2 2.7]. `rollout status` in "fails for the full time" must advance the
+   clock by its `--timeout`. The scripts may not use `$SECONDS` or `$EPOCHSECONDS`.
+5. Never write the literal `uses: Just-Git-Dev/reusable-workflows/actions/...@` in a test: `LOOSE_PIN_RE` fails the
+   pin-coverage check. Build it from parts, as `tests/run_action_steps_tests.py` does.
+6. Lexer: the vendored one works. `command_calls._Lexer(text).run().items`, then `assemble(items, label)` gives `.words`
+   and the enclosing function in `.func` [RAN]. Three traps the test must handle:
+   - **Today's four Helm bodies are `set -- helm upgrade ...` then `"$@"`.** They come back as kind `set` with the words in
+     `.value`, not as a command. Read both, or the scan misses all 4 Helm sites and is not red on them.
+   - An unquoted here-document's text comes back as commands. Remove here-document bodies before lexing.
+   - A leading `timeout` or `exec` is not removed for you.
+7. Expected on today's tree [RAN]: 50 workflows, 9 `action.yml`, 493 bodies (scripts included). Not waived, so red: 11 kubectl changes and 4
+   `helm upgrade`, in the 4 workflows. Waivers: `manage-config-secrets.yml` steps "Apply ConfigMap" and "Materialize
+   secrets" (`kubectl apply` only; their `kubectl create ... --dry-run=client` is read-only).
+
+**How P1 changes the cases.**
+- 14e: the settle check is the loop: `rollout status` fails until the time is used up, then `undo-unsettled`.
+- New 14n: one API blip during the settle check, then a pass: `undone`, two `rollout status` calls after the patch.
+- New 14o: undo with `APP_VERSION` unset (patch holds only the image). New 14p: `APP_VERSION` set but equal to the old
+  value (`set env` prints nothing): no env entry in the patch, and rule 3 still holds.
+- 14f: "healthy before" is the rule in unit E item 3. Add two cases where the undo DOES run: one unavailable pod with
+  `Available` true; a scale-up in progress.
+- 14d, 2, 14g-k: the by-hand command carries "That command does not restore `APP_VERSION`." 14f: no by-hand command at all.
+- 14l: healthy before: notice with the command; not healthy before: notice without it [DOC:146-150].
+- 9c: calls are `history`, then (`upgrade`, sleep 10, `history`) twice, then `upgrade`, `history`.
+- 9i: add: a failure with no revision `L+1` says nothing was changed and prints no rollback command; a caller's
+  `--kube-context c --kube-token t` prints `--kube-context c` and never `t`.
+- New: no `--timeout` is ever `0s`, and no sleep is longer than the time left.
+
+**Cannot work as written.** The red evidence "case 2 against `deploy-gke-service.yml` gives rc 0" fails on the laptop for the
+wrong reason: the body has `set -euo pipefail` and an empty `DR=()`, and macOS `/bin/bash` 3.2 stops with `DR[@]: unbound variable`
+[RAN]. Take the evidence under bash 5 (the CI job, or `docker run --rm -v "$PWD":/w -w /w` with a bash 5 image that has python3, PyYAML and jq).
+The runner should print `bash --version` and refuse a bash older than 4.4.
+
+### 3. Unit E: the action
+
+**Files (exact).** `actions/roll-k8s-workload/{action.yml,validate.sh,roll-kubectl.sh,roll-helm.sh,lib.sh}`. No others:
+`docs-coverage` is met by unit A's page and README row; `catalog.json` is unit G's.
+
+**Choices settled.**
+1. `action.yml`: step names as P2 4.1; ids `validate`, `kubectl`, `helm` [PROPOSED]. `validate.sh` runs in both modes.
+   Kubectl `if: inputs.mode == 'roll' && inputs.deploy_method == 'kubectl'`; Helm likewise. Outputs:
+   `${{ steps.kubectl.outputs.<x> || steps.helm.outputs.<x> }}`; `started_at` from `steps.validate`. Every input reaches a
+   script through `env:`, never `${{ }}` in `run:` (zizmor template-injection).
+   `RELEASE: ${{ inputs.helm_release != '' && inputs.helm_release || inputs.svc_name }}`, as the four workflows do today.
+   Each `run:` is exactly `exec bash "$GITHUB_ACTION_PATH/<script>"`. Do not extend `SCRIPT_REF` in `tests/action_steps.py` to match it:
+   the env-wiring test would then read the script and flag every variable that `lib.sh` sets.
+2. Required inputs: only `mode`. Defaults: `workload_type: deployment`, `deploy_method: kubectl`,
+   `rollout_timeout_seconds: '300'`, `undo_on_failure: 'true'`, `dry_run: 'false'`, the rest `''` [P2 4.2 and the workflows' own defaults].
+   In `mode: roll`, kubectl: `namespace`, `svc_name`, `image` must not be empty [PROPOSED].
+3. **Healthy before** [P1, DOC:116]. All of: `status.observedGeneration >= metadata.generation`; the `Available` condition is `True`;
+   the `Progressing` condition's reason is `NewReplicaSetAvailable`. When there is no `Progressing` condition (the controller
+   removes it if `progressDeadlineSeconds` is absent or 2147483647, K `deployment_util.go:910-912`):
+   `status.replicas == status.updatedReplicas` instead. That reason stays through a scale-up or a lost pod
+   (K `progress.go`, `isCompleteDeployment`). Do NOT use the four fields here, and do not use `Available` alone: with
+   `maxUnavailable: 100%` it is true while no pod works.
+4. "The status shows the rollout complete" (rows d, e, f and the settle read) stays the four fields [P2 2.5]: `observedGeneration >= generation`,
+   `updatedReplicas == spec.replicas`, `replicas == updatedReplicas`, `availableReplicas == updatedReplicas`; absent = 0.
+5. Rule 2 message: `<n>` = `status.readyReplicas` (absent = 0), `<m>` = `spec.replicas` [PROPOSED].
+6. `workload_type` is checked only when `deploy_method` is `kubectl`: today's check is in the kubectl body only
+   (`deploy-gke-service.yml:368-372`), so a Helm caller with another value works today and no release note says otherwise.
+7. Several rules fail at once: print the sentence of the lowest-numbered one [PROPOSED]. Print no by-hand command whenever
+   the workload was not healthy before the run, whatever the sentence [P1, extended to match the notice of DOC:149].
+8. Rule 4 (re-used tag): DOC:319 would print a by-hand command that sets the image to the value it already has. Print none
+   [PROPOSED; the rule's own sentence says it cannot help].
+9. Undo: `Y` and the values come from the before picture; indexes and tested values from the LAST object a change command
+   returned. One `test` of the container name per container, then its entries. An env entry is restored whole (it may hold
+   `valueFrom`). After a rejected patch, "a tested field changed" compares every tested field, not only the image.
+10. Generation check: compare each returned object with the previous known generation; nothing printed = no step expected.
+11. Wait loop: `left = deadline - now`; `left < 1` ends the wait; `--timeout=${left}s`; sleep `min(5, left)`. The Helm
+    busy sleep is `min(10, budget - 30)`. GNU `timeout 0` also means no limit: never pass it.
+12. Helm flags are read from the word-split `EXTRA`, and `$EXTRA` stays unquoted at the call as today (SC2086 disable).
+    Printed command: `--kube-context` only; no other connection flag (a kubeconfig path on the runner means nothing to the reader).
+13. `helm upgrade` must appear once, in `upgrade_release`, with and without the outer limit:
+    `${LIMIT[@]+"${LIMIT[@]}"} helm upgrade --install ...`, `LIMIT=()` or `(timeout -s INT -k 20 "$budget")`. The coverage
+    test skips that leading word. Use the same `${A[@]+...}` form for every array that may be empty.
+14. Source `lib.sh` the way `actions/preconditions/check.sh:8-10` does, with `# shellcheck source=/dev/null`.
+15. Texts no document gives. [PROPOSED], tests assert the quoted fragment:
+    - `paused`: "`<ns>/<svc>` is **paused**, so the change could never roll out. **Nothing was changed.** Resume it (`kubectl -n <ns> rollout resume deployment/<svc>`) and re-run."
+    - `not-waited`: "**rollout not verified**: `rollout_timeout_seconds` is 0." / "**rollout not verified**: `<flag>` in `helm_extra_args` turns waiting off."
+    - cut wait, kubectl: "the wait was cut from `<R>` s to `<W>` s by `timeout_minutes: <T>`" [DOC:362]
+    - Helm `superseded`: "a newer revision `<N>` of `<release>` replaced this run's revision `<L+1>`. This run's commit is not live. Nothing was undone."
+    - Helm `unverified`, history unreadable: "`helm upgrade` succeeded but the release history could not be read, so this run cannot confirm its revision is live."
+    - Helm `unverified`, forbidden: "Helm applied revision `<L+1>` but was **not allowed to check it**: it needs read access to every kind in the chart, including **ReplicaSets**."
+    - Helm, no new revision: "Helm created no new revision. **Nothing was changed.**"
+    - change command failed: "`<command>` failed. The workload now has `<image>`. Nothing was put back, because this run cannot prove which change is its own."
+    - rollback, rule 2: "The workload is on the rollback target `<V1>`, which did not start. The version before it (`<V2>`) was already failing, so there is no working version to put back. Nothing was put back."
+    - step summary: a "### Rollout" heading and a bullet each for `state`, `verified`, `image`, `previous_image`, `waited_seconds`.
+
+Put the accepted items 2, 5-8 and 15 into DOC too: it is the spec, and tests cite it.
+
+### 4. Unit E2: the live job
+
+**Files.** Plan: `tests/live/roll_k8s_live.sh`, the wrapper (`tests/live/bin/kubectl` [PROPOSED]), a chart (`tests/live/chart/`),
+`Makefile`, `.github/workflows/ci.yml`. **Missing: `.workflow-preflight.json`.** Without an entry `ci.yml:k8s-live` with
+`"waiver": "ci-only"` and a reason of 20+ characters containing `make k8s-live`, both `make ci-gate-tests`
+(`run_ci_make_tests.py`, the `ci_only` and parity tests) and preflight `parity` fail.
+
+**Choices settled.**
+1. `Makefile`: target `k8s-live`, added to `CI_ONLY_CHECKS` (that also makes it `.PHONY` and part of `CHECKS`). Never in `PREPUSH_CHECKS`.
+2. `ci.yml`: job id `k8s-live`, added to `all-green.needs`; not in `NON_GATING`. Checkout with `persist-credentials: false`. Steps: installers
+   named `install pinned <tool>`, all before the one `run: make k8s-live`; any other `run:` step fails `targets_called()`.
+3. Pins, each with its sha256, in the installer steps (kind, kubectl, Helm 3, Helm 4, and the kind node image by digest).
+   [PROPOSED] kind 0.33.0 and kubectl 1.37.3 (what the ubuntu-24.04 runner image lists), Helm 3.22.1 and 4.3.1. The builder reads the checksums from each
+   project's release page. This settles plan section 10 item 15: installing a pin does not rely on the runner.
+4. One job, both Helm versions in turn. `timeout-minutes: 30`; cases use a 30-60 s `rollout_timeout_seconds` [PROPOSED].
+5. The job calls the scripts by path with the env names of unit D. It does not `uses:` the action, so it needs no stamp.
+
+**Cannot work as written.** Case 2 uses "an image whose command is `false`" and expects `undone`. Without a readiness probe a
+container that starts and then crashes can pass the wait (P1, DOC:445), so the case can end `rolled-out` at random. The test
+Deployment needs a readiness probe that the healthy image passes and the broken one cannot. [PROPOSED] two local images built
+from one digest-pinned busybox (`touch /ready && sleep infinity`; `false`), probe `exec: test -f /ready`, loaded with `kind load docker-image`.
+
+### 5. Unit F: the four workflows
+
+**Files (exact).** `deploy-gke-service.yml`, `promote-image.yml`, `deploy-cluster-keyed.yml`, `rollback-service.yml`. No test file
+changes. `catalog.json` goes stale here; unit G regenerates it, before the stamp.
+
+**Choices settled.**
+1. Inputs: after `app_version`, types and defaults as P2 4.2. Descriptions: the first sentence of each workflow page's row, which unit B wrote.
+2. Validate step: the first step of the job, `id: validate` [DOC:37], name "Check rollout inputs" [PROPOSED]. Do not reuse the
+   action's inner name "Validate rollout inputs": `job_steps` lists both kinds in one list.
+   **In `promote-image` and `rollback-service` it has `if: ${{ inputs.deploy_target == 'gke' }}`**, otherwise a Cloud Run
+   caller is checked for Kubernetes inputs it does not use.
+3. Roll step: `id: roll`, in the place of the two roll steps, after "Set up Helm". Name "Roll workload" (`deploy-gke-service`,
+   `deploy-cluster-keyed`) or "Roll GKE" (the other two). `if:` is the `deploy_target == 'gke'` half of today's condition, or none.
+4. `commit:` keeps each file's expression of today: `steps.commit.outputs.sha`; `inputs.commit_sha != '' && inputs.commit_sha || github.sha`
+   (promote); `inputs.commit_sha` (rollback); not passed in `deploy-cluster-keyed`.
+5. `job_timeout_minutes: ${{ inputs.timeout_minutes }}`, `started_at: ${{ steps.validate.outputs.started_at }}`; rollback also `operation: rollback`.
+6. No new workflow outputs: P2 4.9 defines outputs of the action only.
+7. The comment at `deploy-gke-service.yml:375` goes away with the step it is in; so do its copies in the other two.
+8. A wrong `deploy_method` is green today with no roll at all, and posts the marker. It becomes red. Intended (P2 4.1); add it to the release notes.
+9. The `uses:` ref: section 1.
+
+### 6. Unit X1: the login file
+
+**Files.** `deploy-gke-service.yml`, `deploy-cloud-run.yml`, new `tests/run_creds_out_of_context_tests.py`, `Makefile` (one `step-bodies` line),
+`docs/deploy-gke-service.md`, `docs/deploy-cloud-run.md`. Complete. `TODO.md:274` is unit G's. Runs after F and after E2 [P1].
+
+**Scope confirmed [RAN]:** of 50 workflows, exactly these two log in before an image build. `deploy-cluster-keyed` logs in after.
+
+**Choices settled.** Step name "Move the Google credentials file out of the workspace" [PROPOSED], directly after "Authenticate to GCP via WIF".
+
+```yaml
+        env:
+          CREDS_FILE: ${{ env.GOOGLE_GHA_CREDS_PATH }}
+        run: |
+          [ -n "$CREDS_FILE" ] || exit 0
+          DEST="${RUNNER_TEMP}/$(basename "$CREDS_FILE")"
+          mv "$CREDS_FILE" "$DEST"
+          {
+            echo "GOOGLE_GHA_CREDS_PATH=$DEST"
+            echo "GOOGLE_APPLICATION_CREDENTIALS=$DEST"
+            echo "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=$DEST"
+          } >> "$GITHUB_ENV"
+```
+
+**Why the `env:` line matters:** reading `$GOOGLE_GHA_CREDS_PATH` directly in the body fails `tests/run_step_env_wiring_tests.py`, which covers
+`deploy-cloud-run.yml` (line 27) and accepts only wired or `GITHUB_`/`RUNNER_` names. So the behaviour test sets `CREDS_FILE`, and
+the wiring test asserts its value is `${{ env.GOOGLE_GHA_CREDS_PATH }}`. The auth action's after-step deletes whatever
+`GOOGLE_GHA_CREDS_PATH` names at that time (`src/post.ts`, read), so it follows the new path if the runner passes it on (not verified; plan section 10 item 17).
+
+### 7. Unit X2: the guard
+
+**Files (exact).** `deploy-gke-service.yml`, `promote-image.yml`, `tests/run_deploy_env_tests.py`, `docs/deploy-gke-service.md`, `docs/promote-image.md`.
+
+**Choices settled.**
+1. Replace `BASE=""` through the loop's `done` (`deploy-gke-service.yml:273-281`, `promote-image.yml:339-347`) with
+   `deploy-cloud-run.yml:380-400`, comment and messages unchanged. Variable names and indent already match. Nothing after `done`
+   is copied: the label fallback is Cloud Run only.
+2. "The same text" test: the text from the line `BASE=""` to the first line that is exactly `done`, equal in all three.
+3. `extract_step(step_name)` reads only `deploy-cloud-run`, job `deploy`. Add `workflow=DEPLOY, job="deploy"` as defaults; `promote-image`'s job is `promote`.
+4. New function `forward_error_cases`, called from `main()` beside `forward_cases`, over all three workflows.
+5. Doc line: the plan's text, next to the "fails closed" sentence (`docs/deploy-gke-service.md:222`, `docs/promote-image.md:333`).
+
+### 8. Unit X3: reserved tag names
+
+P1 only: **no row in P2 section 7, no section 13 entry, no release note, no `DECISIONS.md` mention.** Unit G must add the last two.
+
+**Files.** "Same files" as X2 [P1]: `deploy-gke-service.yml`, `promote-image.yml`, `tests/run_deploy_env_tests.py`, and the rows
+`docs/deploy-gke-service.md:29` and `docs/promote-image.md:30`.
+
+**Where validation is today.** `image_tag`: none; step "Resolve image ref" (`id: ref`) only does `TAG="${IN_TAG:-$GITHUB_SHA}"`.
+`target_tag`: step "Resolve + validate tags" (`id: ref`): empty check, then `require_semver`.
+
+**Regex:** `^(k[0-9]+-|proven-|noworkload-)`, case-sensitive. `k8s-x` and `kiosk-1` pass; `k8-x` does not.
+
+**Code.** `deploy-gke-service`, after the `TAG=` line; `promote-image`, after the `require_semver` check, on the resolved `$TARGET`
+(so a pushed git tag name is covered too):
+
+```bash
+if [[ "$TAG" =~ ^(k[0-9]+-|proven-|noworkload-) ]]; then
+  echo "::error::image_tag '$TAG' starts with a reserved prefix (k<digits>-, proven- or noworkload-). Choose another tag." >&2
+  exit 1
+fi
+```
+
+For promote: `target_tag '$TARGET'`. Message [PROPOSED], in the style of the step's other errors.
+
+**Red test trap.** Run the promote cases with `REQUIRE_SEMVER=false`. With the default `true` the semver check already refuses
+these names, so the test would be green on today's file. Cases per file: the three prefixes refused; `k8s-x`, `v1.2.3` and a 40-hex SHA
+pass; empty input passes.
+
+Doc text: "Names starting with `k<digits>-`, `proven-` or `noworkload-` are reserved and refused."
+
+**Scope.** `rollback-service`: rightly out. It writes no tag; `rollback_tag` names an existing image, and refusing one could block a
+rollback. `promote-image`'s `source_tag` is out for the same reason. `deploy-cluster-keyed`: out, because P1 names two workflows. For
+information, not a reopening: `image_tag` of `deploy-cluster-keyed` and of `deploy-cloud-run` also write a caller's tag, so
+a reserved name can still be created through them.
+
+### 9. Not checked
+
+Nothing was run on a cluster. The message wording of the concurrent `docs/` edits was read at one point in time. The reference checks ran
+against a dummy action, not the real one. `helm history` behaviour on a missing release is still the plan's own open item.
