@@ -304,11 +304,13 @@ never needs to be green in CI.
   `preflight test suite (ubuntu-latest)` = failure; `all green` = failure;
   `mergeStateStatus` = `BLOCKED`. Then close the draft PR unmerged and delete its branch, as was
   done for the earlier control (`DECISIONS.md:213`).
-- [ ] **V6, settings read back unchanged** after the merge: the two `gh api` reads of E13 still
-  return exactly `["all green"]`.
-- [ ] **V7, main after the merge**: the push run on `main` shows 22 jobs (20 needed, the macOS
+- [x] **V6, settings read back unchanged** after the merge: the two `gh api` reads of E13 still
+  return exactly `["all green"]`. *Read 2026-12-15: both do.*
+- [x] **V7, main after the merge**: the push run on `main` shows 22 jobs (20 needed, the macOS
   job, `all green`), `all green` success; `make release-green REPO=… SHA=<merge sha>` exits 0 without waiting for macOS (read
-  only; no release is cut).
+  only; no release is cut). *Run 49337198024 on `6ebd7ca`: 22 of 22 jobs succeeded; `all green`
+  ended 16:40:32Z, before the macOS job started at 16:47:40Z. `release-green` exits 0 (run
+  2026-12-15, after macOS had ended, so the "without waiting" half rests on those two times).*
 - [x] **V8, record**: PR numbers, run ids and the V4/V5 results are added to the `DECISIONS.md`
   entry.
 
@@ -383,7 +385,9 @@ with a wrong checksum, closed unmerged, branch deleted.
 - **`continue-on-error` must never be added to the macOS job** "to make the run green": it would
   hide the red the owner asked to keep. T1 fails if it appears; T2 proves the helper would catch it.
 - **The workflow run's conclusion is not the gate.** After this change a red `CI` run can sit
-  beside a mergeable PR. Read `all green`, or `gh pr checks --required`, never the run's colour.
+  beside a mergeable PR. Read the `all green` check, never the run's colour. Do not use
+  `gh pr checks --required` for this: until `all green` exists (it is created only after the jobs
+  it needs finish) it answers "no required checks reported", the same as an unprotected repo.
 - **`all-green.needs` must not gain the new job** through habit ("add every new job to the
   list"). T1 reports it as `extra`.
 - **T3 is the only drift guard between the two copies.**

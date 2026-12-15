@@ -225,12 +225,13 @@ How a starved macOS leg blocked a release: the cancelled leg makes `all green` c
 
 **Standing verdict (owner 2026-12-14, answer (a)).** A macOS job that ends `cancelled` with 0 steps and the "not acquired by Runner" annotation is GitHub runner capacity: it needs no per-run verdict line and may be re-run or left. Any macOS failure in which at least one step ran is a real failure and gets the normal RCA and a prompt fix, even though it does not block, because this job is the only macOS CI of the vendored workflow-preflight, which runs in the pre-push hook; a real macOS red means the hook may be broken on laptops.
 
-**Not changed.** No settings change: `main` protection and ruleset 29399737 already require exactly `["all green"]`. No release: CI-only, no `workflow_call` contract change. No backport: `release/v3`'s `ci.yml` has no macOS leg. Consequence to remember: a red `CI` run can sit beside a mergeable PR; read `all green` or `gh pr checks --required`, never the run's colour.
+**Not changed.** No settings change: `main` protection and ruleset 29399737 already require exactly `["all green"]`. No release: CI-only, no `workflow_call` contract change. No backport: `release/v3`'s `ci.yml` has no macOS leg. Consequence to remember: a red `CI` run can sit beside a mergeable PR; read the `all green` check, never the run's colour. (Corrected 2026-12-15: this line also offered `gh pr checks --required`. Until `all green` exists, and it is created only after the jobs it needs finish, that command answers "no required checks reported", the same as for an unprotected repo, so it cannot confirm green.)
 
 **Proven live (PR #263, control PR #264, closed unmerged).**
 - **The real PR, run 49332120445:** `all green` succeeded at 16:17:35Z while the macOS job ran until 16:19:19Z, so it no longer waits for macOS.
 - **macOS red does not block, run 49332346739:** the macOS job failed on a wrong shellcheck checksum, `all green` succeeded, and the merge state was `UNSTABLE`, which means mergeable.
 - **Linux red still blocks, run 49334916974:** the ubuntu job failed on a wrong checksum, `all green` failed, and the merge state was `BLOCKED`.
+- **`main` after the merge, run 49337198024 on `6ebd7ca`:** 22 of 22 jobs succeeded; `all green` ended at 16:40:32Z, before the macOS job started at 16:47:40Z. `make release-green` on that commit exits 0, and both required-check settings still read exactly `["all green"]` (read 2026-12-15).
 
 ## 2026-12-14 — Public pre-push plan closed: negative control blocked, non-provider secret patterns unavailable
 
