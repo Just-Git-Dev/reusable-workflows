@@ -144,6 +144,15 @@ Properties of the bridge:
   in `promote-image` (see `TODO.md`) rather than freezing all promotion — the
   permanent fix is a *new* tag, so it promotes with no unpin dance.
 
+**A failed Kubernetes deploy that puts the old version back is not a rollback in this
+sense.** On the kubectl path, the GKE deploy workflows undo a rollout whose new pods
+did not come up. That is not a backward move of the live commit. A run that failed
+never became live: it wrote no GitHub Deployment record and no `jgd.dev/commit`
+annotation, so the baseline that forward-only reads did not move. The undo restores
+only what its own run changed, and only if the workload still holds that run's values;
+a rollback or deploy that lands meanwhile is left alone. See
+[`roll-k8s-workload`](roll-k8s-workload.md).
+
 ### 2. Permanent fix — `git revert` + a new linear tag (the real fix)
 
 ```

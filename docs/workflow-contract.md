@@ -710,4 +710,4 @@ None of the following has been measured, and nothing on this page assumes it:
   pull request);
 - whether GitHub validates a called workflow's workflow-level `permissions:` at startup;
 - how many Helm, kubectl, Cloudflare and non-secret REST calls consumer repositories hold;
-- why the four Helm deploys omit `--atomic` (no decision found; unchanged).
+- why the four Helm deploys omit `--atomic` (no original reason found). Decided by the owner on 2026-12-15: no automatic Helm undo in v8.0.0. A failed Helm deploy goes red and prints the recovery command; the workflow does not run it.

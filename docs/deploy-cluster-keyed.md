@@ -49,6 +49,7 @@ clouds — never overwrite one another.
 | registry | `registry_type` (req), `image_registry`, `registry_project`, `registry_repo`, `registry_region`, `image_name` (⇒ `svc_name`), `image_tag` (⇒ SHA) |
 | cluster | `cluster_type` (auto), `cluster_name`, `cluster_region`, `cluster_project`, `azure_resource_group` |
 | deploy | `namespace` (req), `svc_name` (req), `workload_type` (`deployment`\|`cron`), `deploy_method` (`kubectl`\|`helm`), `helm_*`, `app_version` |
+| rollout | `rollout_timeout_seconds` (number, `300`): longest wait for the new pods to come up. `0` = do not wait: green with a warning, nothing is ever put back. A healthy service that needs longer must raise it. `undo_on_failure` (boolean, `true`): **kubectl only**; when the rollout is proven failed, put the earlier image and `APP_VERSION` back. `false` = go red and leave the workload as it is. No effect on helm. See [What a green run means](#what-a-green-run-means) |
 | build | `context`, `dockerfile`, `platforms`, `build_args`, `provenance` (`mode=min`), `sbom` (`false`), `cache_scope`, `dry_run`; secret `build_secrets` (newline `id=value` → build-push `secrets:`, e.g. `gh_pat=<PAT>` for private modules via `RUN --mount=type=secret,id=gh_pat`). `provenance`/`sbom` reproduce buildx's own default and are stated here so they survive an action bump |
 | build cache | `build_cache` (`false`): restore/save the BuildKit `type=gha` layer cache, scoped by `cache_scope`. Off by default — see [Build cache](#build-cache) |
 
@@ -133,6 +134,78 @@ federated — that is the destination, this is the bridge.
 
 `dry_run: true` builds the image (validating the Dockerfile) but does not push,
 skips registry login, and passes `--dry-run` to kubectl/helm.
+
+## What a green run means
+
+Green means the new version is live and was seen healthy,
+except in the cases below that say otherwise. The cluster accepting the change is not
+enough. Full detail: [`roll-k8s-workload`](roll-k8s-workload.md).
+This workflow writes no `jgd.dev/commit` annotation and records no GitHub Deployment,
+so a green or red run changes neither.
+
+- **kubectl, Deployment:** the image is changed (and `APP_VERSION`), the run waits up
+  to `rollout_timeout_seconds` for the rollout to finish, then checks the workload
+  still holds this run's image.
+- **helm:** `helm upgrade` runs with `--wait`. Green means Helm reported every resource
+  ready and this run's release revision is the live one.
+- **kubectl, CronJob:** the image is updated. No pod starts until the next scheduled
+  run, so there is nothing to wait for.
+- **`rollout_timeout_seconds: 0`**, or `--wait=false` / `--wait=hookOnly` in
+  `helm_extra_args`: no wait. Green with a warning, "rollout not verified".
+- **A Deployment with zero replicas:** green with a warning. No pod started.
+- **`dry_run`:** nothing changes.
+
+**Readiness probes.** Without a readiness probe, a pod is ready as soon as its
+container starts. A container that starts and then crashes can still pass. Add a
+readiness probe so "ready" means "working".
+
+**A slow service.** The default wait is 300 seconds. A healthy service that needs
+longer is treated as failed (and, on kubectl, put back). Raise
+`rollout_timeout_seconds` to cover its real start-up time. The wait also stops early
+if the job's `timeout_minutes` is nearly used up; raise `timeout_minutes` then.
+
+## What a red run leaves behind
+
+The image has already been pushed and stays in the registry.
+
+| What happened | Workload afterwards |
+|---|---|
+| **kubectl Deployment:** the new pods did not come up, and `undo_on_failure` is `true` | The earlier image and `APP_VERSION` are put back and healthy. The run stays red |
+| **kubectl:** the undo was not applied, or the old values are back but not seen healthy in time | This run's image (not applied) or the earlier values (health unknown). The message says which, and how to fix it by hand |
+| **kubectl:** nothing is put back because `undo_on_failure` is `false`, the workload was already failing before the run, the wait was cut short by `timeout_minutes`, or another change reached the Deployment during the run | As the run left it. The message names the reason and prints a by-hand command, except when the workload was already failing: then there is no working version to go back to |
+| **kubectl:** another deploy landed while this one waited | The other run's image, untouched by this run |
+| **helm:** any failure | Not rolled back. The log prints the exact `helm rollback <release> <revision> --namespace <ns> --wait` command and does not run it |
+| The wait could not confirm the result (for example a missing permission) | This run's image |
+| The Deployment is paused, unreadable, or the Helm release is busy | Unchanged. The run stops before any change |
+| The job is cancelled during the wait | This run's image. Nothing is put back |
+
+Things to know:
+
+- The undo restores image *references*. If a mutable tag was re-pushed since, the
+  earlier tag may now point at new content. Digests, or one tag per commit, make the
+  undo exact.
+- The undo puts back the image and `APP_VERSION` only, in one step, and only if the
+  workload still holds what this run set. It never touches someone else's change.
+- A by-hand `kubectl set image` restores the image but not `APP_VERSION`.
+- Under a `Recreate` strategy the old pods stop first, so the service is down until
+  the undo's pods are ready.
+
+## Cluster permissions
+
+The credential in `cluster_credentials` needs these rights in the namespace. There is
+no permission pre-check: a missing right shows up after the change, as a red run that
+could not confirm the result.
+
+| For | Rights |
+|---|---|
+| Changing the workload, the undo | `get`, `patch` on deployments (and cronjobs) |
+| Waiting on a Deployment (new) | `list`, `watch` on deployments |
+| Failure output (new; a refusal only shortens the output) | `list` on replicasets, pods and events |
+| helm `--wait` (new) | read access to every kind the chart creates, **including ReplicaSets** |
+
+A helm deployer that works today can go red until it may read ReplicaSets. The
+alternative is `--wait=hookOnly` in `helm_extra_args`, which turns the wait off. On
+GKE, Google's predefined `roles/container.developer` holds all of these.
 
 ## Concurrency
 
