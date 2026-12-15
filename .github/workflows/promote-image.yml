@@ -156,6 +156,16 @@ on:
         type: string
         required: false
         default: ''
+      rollout_timeout_seconds:
+        description: 'deploy_target=gke: longest wait for the new pods to come up, in seconds.'
+        type: number
+        required: false
+        default: 300
+      undo_on_failure:
+        description: 'deploy_target=gke, kubectl only: when the rollout is proven failed, put the earlier image and APP_VERSION back.'
+        type: boolean
+        required: false
+        default: true
       # --- cloud-run roll (deploy_target=cloud-run) ---
       run_project:
         description: 'GCP project owning the Cloud Run service. Defaults to gar_project.'
@@ -275,6 +285,18 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Check rollout inputs
+        id: validate
+        if: ${{ inputs.deploy_target == 'gke' }}
+        uses: Just-Git-Dev/reusable-workflows/actions/roll-k8s-workload@f1441000bd8ee969027e59e1b4e4271615f12cb9  # v7.2.0
+        with:
+          mode: validate
+          deploy_method: ${{ inputs.deploy_method }}
+          workload_type: ${{ inputs.workload_type }}
+          helm_chart: ${{ inputs.helm_chart }}
+          rollout_timeout_seconds: ${{ inputs.rollout_timeout_seconds }}
+          undo_on_failure: ${{ inputs.undo_on_failure }}
+
       - name: Resolve + validate tags
         id: ref
         env:
@@ -535,54 +557,28 @@ jobs:
         if: ${{ inputs.deploy_target == 'gke' && inputs.deploy_method == 'helm' }}
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
-      - name: Roll GKE (kubectl)
-        if: ${{ inputs.deploy_target == 'gke' && inputs.deploy_method == 'kubectl' }}
-        env:
-          IMAGE: ${{ steps.ref.outputs.image }}
-          SVC: ${{ inputs.svc_name }}
-          NS: ${{ inputs.namespace }}
-          WORKLOAD_TYPE: ${{ inputs.workload_type }}
-          APP_VERSION: ${{ inputs.app_version }}
-          COMMIT: ${{ inputs.commit_sha != '' && inputs.commit_sha || github.sha }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          case "$WORKLOAD_TYPE" in
-            deployment) KIND=deployment ;;
-            cron)       KIND=cronjob ;;
-            *) echo "::error::workload_type must be 'deployment' or 'cron'" >&2; exit 1 ;;
-          esac
-          DR=()
-          [ "$DRY_RUN" = "true" ] && DR=(--dry-run=client)
-          kubectl set image "${KIND}/${SVC}" "${SVC}=${IMAGE}" --namespace "$NS" "${DR[@]}"
-          # Stamp the live commit so forward-only can read it back.
-          if [ -n "$COMMIT" ]; then
-            kubectl annotate "${KIND}/${SVC}" "jgd.dev/commit=${COMMIT}" --overwrite --namespace "$NS" "${DR[@]}"
-          fi
-          if [ -n "$APP_VERSION" ] && [ "$KIND" = "deployment" ]; then
-            kubectl set env "deployment/${SVC}" "APP_VERSION=${APP_VERSION}" --namespace "$NS" "${DR[@]}"
-          fi
-
-      - name: Roll GKE (helm)
-        if: ${{ inputs.deploy_target == 'gke' && inputs.deploy_method == 'helm' }}
-        env:
-          IMAGE: ${{ steps.ref.outputs.image }}
-          RELEASE: ${{ inputs.helm_release != '' && inputs.helm_release || inputs.svc_name }}
-          CHART: ${{ inputs.helm_chart }}
-          NS: ${{ inputs.namespace }}
-          VALUES: ${{ inputs.helm_values_path }}
-          EXTRA: ${{ inputs.helm_extra_args }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          if [ -z "$CHART" ]; then
-            echo "::error::helm_chart is required when deploy_method=helm" >&2
-            exit 1
-          fi
-          set -- helm upgrade --install "$RELEASE" "$CHART" \
-            --namespace "$NS" --set image="$IMAGE"
-          [ -n "$VALUES" ] && set -- "$@" --values "$VALUES"
-          [ "$DRY_RUN" = "true" ] && set -- "$@" --dry-run
-          # shellcheck disable=SC2086
-          "$@" $EXTRA
+      - name: Roll GKE
+        id: roll
+        if: ${{ inputs.deploy_target == 'gke' }}
+        uses: Just-Git-Dev/reusable-workflows/actions/roll-k8s-workload@f1441000bd8ee969027e59e1b4e4271615f12cb9  # v7.2.0
+        with:
+          mode: roll
+          deploy_method: ${{ inputs.deploy_method }}
+          workload_type: ${{ inputs.workload_type }}
+          namespace: ${{ inputs.namespace }}
+          svc_name: ${{ inputs.svc_name }}
+          image: ${{ steps.ref.outputs.image }}
+          commit: ${{ inputs.commit_sha != '' && inputs.commit_sha || github.sha }}
+          app_version: ${{ inputs.app_version }}
+          helm_release: ${{ inputs.helm_release }}
+          helm_chart: ${{ inputs.helm_chart }}
+          helm_values_path: ${{ inputs.helm_values_path }}
+          helm_extra_args: ${{ inputs.helm_extra_args }}
+          dry_run: ${{ inputs.dry_run }}
+          rollout_timeout_seconds: ${{ inputs.rollout_timeout_seconds }}
+          undo_on_failure: ${{ inputs.undo_on_failure }}
+          job_timeout_minutes: ${{ inputs.timeout_minutes }}
+          started_at: ${{ steps.validate.outputs.started_at }}
 
       # ---------- Cloud Run roll ----------
       # Key path: activate the cluster SA on the CLI so `run services update` uses it.
