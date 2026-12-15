@@ -509,21 +509,6 @@ jobs:
       - name: Catalog table in docs/alertspec.md is current
         run: make alert-catalog
 
-  pinned-actions:
-    name: third-party actions are SHA-pinned
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # Matches `uses: owner/repo@ref` where ref is not a 40-char hex SHA (local `./...` refs are
-      # excluded). actions/ holds composite actions, whose steps run in the CALLER's job with the
-      # caller's token — a mutable ref there is the same risk. A Python script, not `grep -P`.
-      - name: Reject mutable action refs
-        run: make pinned
-
   ci-gate:
     name: local gate matches CI
     runs-on: ubuntu-latest
@@ -713,7 +698,7 @@ jobs:
        secret-plan-fixtures, repos-plan-fixtures, concurrency-groups, step-bodies,
        image-identity-record-classic, image-identity-verify-containerd,
        image-identity-record-containerd, image-identity-verify-classic, alertgen,
-       pinned-actions, ci-gate, preflight-suite, secrets-selftest]
+       ci-gate, preflight-suite, secrets-selftest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

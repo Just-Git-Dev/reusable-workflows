@@ -2,8 +2,9 @@
 
 ## Index
 
-202 entries total — 68 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+203 entries total — 69 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-15` — [zizmor owns the SHA-pin check; our own script is removed; no waiver can hide an unpinned action](#2026-12-15--zizmor-owns-the-sha-pin-check-our-own-script-is-removed-no-waiver-can-hide-an-unpinned-action)
 - `2026-12-14` — [The macOS preflight-suite job no longer gates merges or releases; it still runs and shows red](#2026-12-14--the-macos-preflight-suite-job-no-longer-gates-merges-or-releases-it-still-runs-and-shows-red)
 - `2026-12-14` — [Public pre-push plan closed: negative control blocked, non-provider secret patterns unavailable](#2026-12-14--public-pre-push-plan-closed-negative-control-blocked-non-provider-secret-patterns-unavailable)
 - `2026-12-14` — [release.yml refuses to tag a commit whose "all green" check is not green](#2026-12-14--releaseyml-refuses-to-tag-a-commit-whose-all-green-check-is-not-green)
@@ -206,6 +207,29 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-15 — zizmor owns the SHA-pin check; our own script is removed; no waiver can hide an unpinned action
+
+**What.** `scripts/check_pinned_actions.py`, its tests, `make pinned` and the CI job "third-party actions are SHA-pinned" are removed. zizmor's `unpinned-uses` rule owns the SHA-pin check. A new step in `make zizmor`, `scripts/zizmor_pin_waivers.py`, runs zizmor with `--no-ignores` and fails on any unpinned `uses:`, even one hidden by a `# zizmor: ignore[...]` comment or an ignore in `zizmor.yml`. Waivers of other rules still work.
+
+**Why.** The script duplicated checks that already run in the hook and in CI (owner, 2026-12-15: use the open source tool where it covers ours). Measured before removal with zizmor 1.31.1, on 36 made-up cases and on own refs broken one at a time in a throwaway clone:
+
+| Case our script rejected | Caught without it by |
+|---|---|
+| tag, branch, short SHA | zizmor `unpinned-uses` |
+| own ref: version comment wrong or missing, or no `WORKFLOW_VERSION` in the file | `make version-sweep` |
+| own ref: uppercase SHA | `workflow_preflight.py lint` |
+| bad pin in a workflow with broken YAML | `actionlint` |
+| tag waived by an ignore comment, in a workflow | `workflow_preflight.py lint` |
+| the same, in a composite action | nothing; hence the new step |
+
+zizmor also catches `{uses: owner/repo@tag}`, which the script missed, and accepts a quoted SHA, which the script rejected.
+
+**Not covered, before or after:** `uses: docker://image:tag`. The repo has none. Upstream moved Docker image checks to `unpinned-images` (zizmor PR 2222, merged 2026-07-24); zizmor 1.31.1 reported nothing for it in our test.
+
+**Kept.** The test that `dependabot.yml` ignores own refs moved to `tests/run_zizmor_pin_waivers_tests.py`.
+
+**Alternatives rejected.** Keep the script: two definitions of one rule. A `grep` for ignore comments: it misses an ignore in `zizmor.yml`. Change zizmor itself: `--no-ignores` already gives what is needed, and the version-stamp rule is specific to this repo.
 
 ## 2026-12-14 — The macOS preflight-suite job no longer gates merges or releases; it still runs and shows red
 
