@@ -27,7 +27,7 @@ For the build-and-deploy step itself, use `deploy-cloud-run` / `deploy-gke-servi
 | `image_registry` | `''` | full GAR host (e.g. `us-central1-docker.pkg.dev`); empty ⇒ `<gcp_region>-docker.pkg.dev`. Set to match the exact host stage pushed to |
 | `gar_project` / `gar_repo` / `image_name` | (req) | image path; `image_name` may contain slashes |
 | `source_tag` | (req) | existing tag to promote FROM (usually the stage commit SHA) |
-| `target_tag` | `''` | tag to promote TO; empty ⇒ the triggering ref name (e.g. the pushed git tag) |
+| `target_tag` | `''` | tag to promote TO; empty ⇒ the triggering ref name (e.g. the pushed git tag). Names starting with `k<digits>-`, `proven-` or `noworkload-` are reserved and refused. |
 | `require_semver` | `true` | reject a `target_tag` that is not `vX.Y.Z` |
 | `also_tag_latest` | `false` | also move `:latest` onto the promoted image |
 | `skip_existing_tag` | `false` | make a re-run safe: skip the retag when `:target_tag` already sits on the source digest, fail when it sits on another — see "Re-running a release" below |

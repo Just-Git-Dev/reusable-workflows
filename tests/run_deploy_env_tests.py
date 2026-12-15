@@ -486,6 +486,47 @@ def forward_error_cases():
           str({k: (v or "")[:60] for k, v in blocks.items()}))
 
 
+# X3: a caller-chosen tag must not start with a reserved prefix. One row per workflow:
+# (label, workflow, job, step, input variable, input name in the message, extra env).
+WORKFLOWS = ROOT / ".github" / "workflows"
+RESERVED_ROWS = (
+    ("deploy-gke-service", WORKFLOWS / "deploy-gke-service.yml", "deploy", "Resolve image ref",
+     "IN_TAG", "image_tag",
+     {"REGION": "r", "GAR_PROJECT": "p", "GAR_REPO": "repo", "IMAGE_NAME": "img",
+      "GITHUB_SHA": "a" * 40}),
+    ("promote-image", WORKFLOWS / "promote-image.yml", "promote", "Resolve + validate tags",
+     "IN_TARGET", "target_tag",
+     {"REGION": "r", "GAR_PROJECT": "p", "GAR_REPO": "repo", "IMAGE_NAME": "img",
+      "SOURCE_TAG": "src", "REQUIRE_SEMVER": "false", "WAIT_SECONDS": "0",
+      "TIMEOUT_MINUTES": "30", "GITHUB_REF_NAME": ""}),
+)
+
+
+def reserved_tag_cases():
+    print("\nreserved tag names (k<digits>-, proven-, noworkload-) are refused")
+    for label, wf, job, step, var, name, extra in RESERVED_ROWS:
+        body = extract_step(step, wf, job)
+        if body is None:
+            check(f"{label}: step '{step}' exists", False)
+            continue
+        for tag in ("k1-abc", "k12-x", "k8-x", "proven-api", "noworkload-x"):
+            r = run_body(body, {**extra, var: tag})
+            check(f"{label}: {name} '{tag}' is refused (rc 1) naming the input and the tag",
+                  r["rc"] == 1 and f"{name} '{tag}'" in r["out"] and "reserved prefix" in r["out"],
+                  f"rc={r['rc']} {r['out']}")
+        for tag in ("k8s-x", "kiosk-1", "v1.2.3", "a" * 40, "Proven-x"):
+            r = run_body(body, {**extra, var: tag})
+            check(f"{label}: {name} '{tag[:12]}' is not reserved: passes (rc 0)",
+                  r["rc"] == 0 and "reserved prefix" not in r["out"], f"rc={r['rc']} {r['out']}")
+        r = run_body(body, {**extra, var: ""})
+        if name == "image_tag":
+            check(f"{label}: an empty {name} passes (falls back to the SHA)",
+                  r["rc"] == 0 and "reserved prefix" not in r["out"], f"rc={r['rc']} {r['out']}")
+        else:
+            check(f"{label}: an empty {name} is not refused as reserved (existing empty check)",
+                  "reserved prefix" not in r["out"], f"rc={r['rc']} {r['out']}")
+
+
 REF = "Resolve tag + image ref"
 VERIFY = "Verify prebuilt image"
 DIGEST = "r-docker.pkg.dev/p/repo/img@sha256:" + "a" * 64
@@ -669,7 +710,7 @@ def bundle_key_cases(workflow, job, run, check_fn, label):
 
 def main():
     for fn in (input_cases, image_cases, render_cases, pin_cases, label_cases, manifest_cases, forward_cases,
-               forward_error_cases, public_cases):
+               forward_error_cases, reserved_tag_cases, public_cases):
         fn()
     print("\ndeploy-cloud-run · bundle key names (never read the bundle)")
     bundle_key_cases(DEPLOY, "deploy", run_body, check, "deploy-cloud-run")

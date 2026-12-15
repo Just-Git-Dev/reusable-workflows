@@ -327,6 +327,10 @@ jobs:
             echo "::error::target_tag '$TARGET' is not vX.Y.Z (set require_semver: false to allow)." >&2
             exit 1
           fi
+          if [[ "$TARGET" =~ ^(k[0-9]+-|proven-|noworkload-) ]]; then
+            echo "::error::target_tag '$TARGET' starts with a reserved prefix (k<digits>-, proven- or noworkload-). Choose another tag." >&2
+            exit 1
+          fi
           # A wait budget the job timeout can't accommodate would be silently
           # truncated into a cancelled job, which reads as an infra flake rather
           # than a misconfiguration. Reject it up front.

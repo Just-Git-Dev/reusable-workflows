@@ -26,7 +26,7 @@ Two fixes over the external system:
 | `gcp_region` | (req) | Artifact Registry host region |
 | `gar_project` | `cluster_project` | project owning the GAR repo |
 | `gar_repo` / `image_name` | (req) | `image_name` may contain slashes (e.g. `staging/api`) |
-| `image_tag` | `''` | empty ⇒ commit SHA |
+| `image_tag` | `''` | empty ⇒ commit SHA. Names starting with `k<digits>-`, `proven-` or `noworkload-` are reserved and refused. |
 | `wif_provider` / `service_account` | (req) | keyless WIF |
 | `cluster_project` / `cluster_name` / `cluster_location` | (req) | GKE target |
 | `namespace` | (req) | k8s namespace |
