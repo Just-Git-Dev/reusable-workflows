@@ -842,6 +842,7 @@ def sleeps_ok(label, r, wait_end):
 # SELF: the stub machinery, checked directly (these pass with no action present).
 # ------------------------------------------------------------------------------------------------
 def selfchecks():
+    (ROOT / ".scratch").mkdir(exist_ok=True)  # absent on a fresh checkout (CI)
     print("\n== SELF: stub and fake-clock machinery")
     with tempfile.TemporaryDirectory(dir=ROOT / ".scratch") as tmp:
         tmp = Path(tmp)
