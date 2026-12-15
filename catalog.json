@@ -295,6 +295,114 @@
       "runs": "composite",
       "uses": "Just-Git-Dev/reusable-workflows/actions/release-flow"
     },
+    "roll-k8s-workload": {
+      "action": "actions/roll-k8s-workload",
+      "inputs": {
+        "app_version": {
+          "default": "",
+          "description": "When set on a Deployment, APP_VERSION is set to it.",
+          "required": false
+        },
+        "commit": {
+          "default": "",
+          "description": "The commit the annotation jgd.dev/commit names. Empty means no annotation.",
+          "required": false
+        },
+        "deploy_method": {
+          "default": "kubectl",
+          "description": "kubectl or helm.",
+          "required": false
+        },
+        "dry_run": {
+          "default": "false",
+          "description": "When true, changes nothing.",
+          "required": false
+        },
+        "helm_chart": {
+          "default": "",
+          "description": "Helm chart. Required when deploy_method is helm.",
+          "required": false
+        },
+        "helm_extra_args": {
+          "default": "",
+          "description": "Extra arguments for helm upgrade, split on whitespace.",
+          "required": false
+        },
+        "helm_release": {
+          "default": "",
+          "description": "Helm release name. Empty means svc_name.",
+          "required": false
+        },
+        "helm_values_path": {
+          "default": "",
+          "description": "Helm values file.",
+          "required": false
+        },
+        "image": {
+          "default": "",
+          "description": "The image reference to roll.",
+          "required": false
+        },
+        "job_timeout_minutes": {
+          "default": "",
+          "description": "The calling job's timeout-minutes. Used for the time budget.",
+          "required": false
+        },
+        "mode": {
+          "default": null,
+          "description": "validate (check the inputs and output started_at) or roll (do the work).",
+          "required": true
+        },
+        "namespace": {
+          "default": "",
+          "description": "Namespace of the workload.",
+          "required": false
+        },
+        "operation": {
+          "default": "deploy",
+          "description": "deploy, or rollback (only the rollback-service workflow passes it; it selects the rollback wording).",
+          "required": false
+        },
+        "rollout_timeout_seconds": {
+          "default": "300",
+          "description": "Longest wait for the rollout, in seconds. 0 means do not wait.",
+          "required": false
+        },
+        "started_at": {
+          "default": "",
+          "description": "The started_at output of mode validate. Used for the time budget.",
+          "required": false
+        },
+        "svc_name": {
+          "default": "",
+          "description": "Name of the workload and, on the kubectl path, of the container to change.",
+          "required": false
+        },
+        "undo_on_failure": {
+          "default": "true",
+          "description": "kubectl only. When the rollout is proven failed, put back what this run changed.",
+          "required": false
+        },
+        "workload_type": {
+          "default": "deployment",
+          "description": "deployment or cron (a CronJob). kubectl path only.",
+          "required": false
+        }
+      },
+      "name": "Roll Kubernetes workload",
+      "outputs": {
+        "image": "The image reference read back from the workload at the last read of the run.",
+        "image_digest": "The sha256 digest the ready pods report, when they all report the same one.",
+        "previous_image": "The image the container held before this run changed it.",
+        "revision": "The Deployment's revision number at the last read.",
+        "started_at": "mode validate only. Pass it back as started_at in mode roll.",
+        "state": "rolled-out, unchanged, no-replicas, cron-updated, not-waited, dry-run, superseded, failed, paused, unverified, undone, undo-unsettled, undo-failed or refused.",
+        "verified": "true only when this run's image is live and healthy. The one value a later step should gate on.",
+        "waited_seconds": "How long the wait took."
+      },
+      "runs": "composite",
+      "uses": "Just-Git-Dev/reusable-workflows/actions/roll-k8s-workload"
+    },
     "rotate-external-secret": {
       "action": "actions/rotate-external-secret",
       "inputs": {
@@ -2835,6 +2943,12 @@
           "required": true,
           "type": "string"
         },
+        "rollout_timeout_seconds": {
+          "default": 300,
+          "description": "Longest wait for the new pods to come up, in seconds.",
+          "required": false,
+          "type": "number"
+        },
         "sbom": {
           "default": "false",
           "description": "docker/build-push-action `sbom:` value. Default `false` reproduces buildx's own default (buildx does not emit an SBOM unless asked).",
@@ -2852,6 +2966,12 @@
           "description": "Job timeout.",
           "required": false,
           "type": "number"
+        },
+        "undo_on_failure": {
+          "default": true,
+          "description": "kubectl only: when the rollout is proven failed, put the earlier image and APP_VERSION back.",
+          "required": false,
+          "type": "boolean"
         },
         "workload_type": {
           "default": "deployment",
@@ -3077,6 +3197,12 @@
           "required": false,
           "type": "boolean"
         },
+        "rollout_timeout_seconds": {
+          "default": 300,
+          "description": "Longest wait for the new pods to come up, in seconds.",
+          "required": false,
+          "type": "number"
+        },
         "sbom": {
           "default": "false",
           "description": "docker/build-push-action `sbom:` value. Default `false` reproduces buildx's own default (buildx does not emit an SBOM unless asked).",
@@ -3100,6 +3226,12 @@
           "description": "Job timeout.",
           "required": false,
           "type": "number"
+        },
+        "undo_on_failure": {
+          "default": true,
+          "description": "kubectl only: when the rollout is proven failed, put the earlier image and APP_VERSION back.",
+          "required": false,
+          "type": "boolean"
         },
         "wif_provider": {
           "default": null,
@@ -3942,6 +4074,12 @@
           "required": false,
           "type": "boolean"
         },
+        "rollout_timeout_seconds": {
+          "default": 300,
+          "description": "deploy_target=gke: longest wait for the new pods to come up, in seconds.",
+          "required": false,
+          "type": "number"
+        },
         "run_project": {
           "default": "",
           "description": "GCP project owning the Cloud Run service. Defaults to gar_project.",
@@ -4001,6 +4139,12 @@
           "description": "Job timeout. Must exceed source_wait_seconds when that is set.",
           "required": false,
           "type": "number"
+        },
+        "undo_on_failure": {
+          "default": true,
+          "description": "deploy_target=gke, kubectl only: when the rollout is proven failed, put the earlier image and APP_VERSION back.",
+          "required": false,
+          "type": "boolean"
         },
         "wif_provider": {
           "default": "",
@@ -5151,6 +5295,12 @@
           "required": false,
           "type": "string"
         },
+        "rollout_timeout_seconds": {
+          "default": 300,
+          "description": "deploy_target gke: longest wait for the rolled-to pods to come up, in seconds.",
+          "required": false,
+          "type": "number"
+        },
         "run_project": {
           "default": "",
           "description": "GCP project owning the Cloud Run service. Defaults to gar_project.",
@@ -5192,6 +5342,12 @@
           "description": "mode=to_revision: the Cloud Run revision name to shift traffic back to.",
           "required": false,
           "type": "string"
+        },
+        "undo_on_failure": {
+          "default": true,
+          "description": "deploy_target gke, kubectl only: when the rollout is proven failed, put back the version the rollback was leaving.",
+          "required": false,
+          "type": "boolean"
         },
         "wif_provider": {
           "default": "",
