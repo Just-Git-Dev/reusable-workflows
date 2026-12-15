@@ -34,7 +34,7 @@ For the build-and-deploy step itself, use `deploy-cloud-run` / `deploy-gke-servi
 | `wif_provider` / `service_account` | `''` | keyless WIF; empty `wif_provider` ⇒ **key-based** auth via the credential secrets below |
 | `deploy_target` | `none` | `none` \| `gke` \| `cloud-run` — what to roll after retagging |
 | `cluster_project` / `cluster_name` / `cluster_location` | — | GKE target (`deploy_target=gke`) |
-| `namespace` / `svc_name` | — | GKE workload + container name |
+| `namespace` / `svc_name` | — | GKE workload + container name. Required when `deploy_target` is `gke` (the validate step refuses an empty one before anything is written) |
 | `workload_type` / `deploy_method` | `deployment` / `kubectl` | `deployment`\|`cron`; `kubectl`\|`helm` |
 | `helm_chart` / `helm_release` / `helm_values_path` / `helm_extra_args` | — | helm only |
 | `app_version` | `''` | kubectl/deployment: `set env APP_VERSION=…` after the roll |

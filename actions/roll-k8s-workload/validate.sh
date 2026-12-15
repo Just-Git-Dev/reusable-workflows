@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # actions/roll-k8s-workload, step "Validate rollout inputs" (docs/roll-k8s-workload.md, Inputs).
-# Reads MODE, OPERATION, DEPLOY_METHOD, WORKLOAD_TYPE, CHART, ROLLOUT_TIMEOUT_SECONDS, UNDO_ON_FAILURE and,
-# under mode roll on the kubectl path, NS, SVC and IMAGE. Changes nothing. In mode validate it writes
+# Reads MODE, OPERATION, DEPLOY_METHOD, WORKLOAD_TYPE, CHART, ROLLOUT_TIMEOUT_SECONDS, UNDO_ON_FAILURE, DRY_RUN,
+# NS and (kubectl) SVC in both modes and, under mode roll on the kubectl path, IMAGE. Changes nothing. In mode validate it writes
 # the output started_at.
 set -euo pipefail
 
@@ -41,9 +41,17 @@ case "${UNDO_ON_FAILURE:-}" in
   *) bad "undo_on_failure must be true or false, got: $(clip "${UNDO_ON_FAILURE:-}" 40)" ;;
 esac
 
+case "${DRY_RUN:-}" in
+  true | false) ;;
+  *) bad "dry_run must be true or false, got: $(clip "${DRY_RUN:-}" 40)" ;;
+esac
+
+# Both modes: a caller that writes something before the roll (a retag) must fail before it writes.
+[ -n "${NS:-}" ] || bad "namespace must not be empty"
+if [ "$DEPLOY_METHOD" = kubectl ]; then
+  [ -n "${SVC:-}" ] || bad "svc_name must not be empty"
+fi
 if [ "$MODE" = roll ] && [ "$DEPLOY_METHOD" = kubectl ]; then
-  [ -n "${NS:-}" ] || bad "namespace must not be empty in mode roll"
-  [ -n "${SVC:-}" ] || bad "svc_name must not be empty in mode roll"
   [ -n "${IMAGE:-}" ] || bad "image must not be empty in mode roll"
 fi
 

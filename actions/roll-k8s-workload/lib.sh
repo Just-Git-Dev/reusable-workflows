@@ -18,9 +18,17 @@ R_STATE="" R_VERIFIED="false" R_IMAGE="" R_PREV="" R_DIGEST="" R_REVISION="" R_W
 # The clock. Only `date +%s` and `sleep` are used, so the tests can fake both.
 now() { date +%s; }
 
+TMPS=() TMPF=""   # temp files made by mk_tmp; finish removes them
+
 init_lib() {
   ERRF="$(mktemp)"
   OUTF="$(mktemp)"
+}
+
+# mk_tmp: TMPF is a new temp file that finish removes. Call it in the main shell, never in $( ).
+mk_tmp() {
+  TMPF="$(mktemp)"
+  TMPS+=("$TMPF")
 }
 
 # cap_done <rc>: loads the files a change command wrote into CAP_OUT, CAP_ERR and CAP_RC. The change
@@ -51,6 +59,14 @@ clip() {
 oneline() { printf '%s' "$*" | tr '\n\r' '  ' | tr -d '\000-\010\013\014\016-\037\177'; }
 
 say() { printf '%s\n' "$(clean "$*")"; }
+
+# say_cmd_err <command> <stderr text>: one line "<command>: <last line of the text>". Nothing for empty text.
+say_cmd_err() {
+  local l
+  l="$(last_line "${2:-}")"
+  if [ -n "$l" ]; then say "$1: $l"; fi
+  return 0
+}
 warn() { printf '::warning::%s\n' "$(clean "$*")"; }
 notice() { printf '::notice::%s\n' "$(clean "$*")"; }
 
@@ -140,7 +156,7 @@ diag_deployment() {
 # diagnose <label selector> [Deployment JSON]: what a failed rollout printed, best effort. A refused read only
 # shortens it. Never `kubectl describe`, never the pod spec, never a termination message.
 diagnose() {
-  local sel="$1" dep="${2:-}" rs='{}' pods='{}' ev='{}' names kind a b c d e f g msg
+  local sel="$1" dep="${2:-}" rs='{}' pods='{}' ev='{}' names kind a b c d e f g msg pf rf
   say "Diagnostics for ${NS}/${SVC} (best effort; a refused read only shortens this):"
   [ -z "$dep" ] || diag_deployment "$dep"
   if [ -n "$sel" ]; then
@@ -172,8 +188,15 @@ diagnose() {
   capture kubectl ${KCONN[@]+"${KCONN[@]}"} --namespace "$NS" get events --sort-by=.lastTimestamp -o json
   [ "$CAP_RC" -ne 0 ] || ev="$CAP_OUT"
   jq -e . >/dev/null 2>&1 <<<"$ev" || ev='{}'
-  names="$(jq -nc --argjson p "$pods" --argjson r "$rs" --arg d "$SVC" \
-    '[$p.items[]?.metadata.name] + [$r.items[]?.metadata.name] + [$d]' 2>/dev/null || echo '[]')"
+  # The JSON goes to jq through files: one argument cannot be longer than 128 KiB on Linux.
+  mk_tmp
+  pf="$TMPF"
+  printf '%s' "$pods" >"$pf"
+  mk_tmp
+  rf="$TMPF"
+  printf '%s' "$rs" >"$rf"
+  names="$(jq -nc --slurpfile p "$pf" --slurpfile r "$rf" --arg d "$SVC" \
+    '[$p[0].items[]?.metadata.name] + [$r[0].items[]?.metadata.name] + [$d]' 2>/dev/null || echo '[]')"
   while IFS='|' read -r a b c d msg; do
     [ -n "$b" ] || continue
     say "  event ${a} ${b} ${d} $(safe_message events "$c" "$msg")"
@@ -220,5 +243,6 @@ finish() {
     notice "$msg"
   fi
   [ -z "$ERRF" ] || rm -f "$ERRF" "$OUTF"
+  if [ "${#TMPS[@]}" -gt 0 ]; then rm -f "${TMPS[@]}"; fi
   exit "$rc"
 }

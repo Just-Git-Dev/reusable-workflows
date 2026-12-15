@@ -25,17 +25,25 @@ CALLER_TIMEOUT=0
 LAST_REV=-1      # L: newest revision before the run (0 first install, -1 unknown)
 HIST="" HIST_MISSING=0
 BUDGET_LEFT=0 UPGRADE_RC=0 UPGRADE_ERR=""
+BAD_WAIT="" BAD_NS=""   # the first --wait=<unknown> and the first namespace flag in helm_extra_args
+ATOMIC=0                # helm_extra_args asks Helm to roll back by itself
 
-# parse_extra: reads EXTRA word by word for the wait flag, --timeout and the connection flags.
+# parse_extra: reads EXTRA word by word for the wait flag, --timeout and the connection flags. It splits
+# exactly as the command line in upgrade_release does (default IFS, globbing off), so a flag on the
+# second line or after a tab counts.
 parse_extra() {
   local -a w
   local i=0 a v
-  read -r -a w <<<"$EXTRA" || true
+  # shellcheck disable=SC2206
+  w=($EXTRA)
   while [ "$i" -lt "${#w[@]}" ]; do
     a="${w[$i]}"
     case "$a" in
       --wait | --wait=true | --wait=watcher | --wait=legacy) CALLER_WAIT=1 ;;
       --wait=false | --wait=hookOnly) WAITS=0 WAIT_FLAG="$a" ;;
+      --wait=*) BAD_WAIT="${BAD_WAIT:-$a}" ;;
+      --namespace | --namespace=* | -n | -n*) BAD_NS="${BAD_NS:-$a}" ;;
+      --atomic | --atomic=true | --rollback-on-failure | --rollback-on-failure=true) ATOMIC=1 ;;
       --timeout | --timeout=*) CALLER_TIMEOUT=1 ;;
       --kubeconfig | --kube-context | --kube-apiserver | --kube-token | --kube-as-user | --kube-as-group | --kube-ca-file | --kube-tls-server-name)
         v="${w[$((i + 1))]:-}"
@@ -122,7 +130,11 @@ upgrade_release() {
 
 # recovery <new-revision-exists>: prints the status word and revision, then how to go back. Never runs it.
 recovery() {
-  local r="" kind="deployed" back
+  local r="" kind="deployed" back nb="NOT rolled back."
+  if [ "$ATOMIC" -eq 1 ]; then
+    nb=""
+    say "$(atomic_note)"
+  fi
   capture helm status "$RELEASE" --namespace "$NS" ${CONN[@]+"${CONN[@]}"} -o json
   if [ "$CAP_RC" -eq 0 ]; then
     say "Helm release ${RELEASE}: $(jq -r '"revision \(.version), status \(.info.status)"' <<<"$CAP_OUT" 2>/dev/null || echo 'status unreadable')"
@@ -130,7 +142,7 @@ recovery() {
     say "Helm release ${RELEASE}: status could not be read."
   fi
   if ! read_history; then
-    say "NOT rolled back. The history could not be read. To go back: run helm history ${RELEASE} --namespace ${NS}, pick the newest revision whose status is deployed, then run helm rollback ${RELEASE} <revision> --namespace ${NS} --wait. That command is not run for you."
+    say "${nb:+$nb }The history could not be read. To go back: run helm history ${RELEASE} --namespace ${NS}, pick the newest revision whose status is deployed, then run helm rollback ${RELEASE} <revision> --namespace ${NS} --wait. That command is not run for you."
     return 0
   fi
   r="$(jq -r '[.[] | select(.status == "deployed")] | max_by(.revision) | .revision // empty' <<<"$HIST")"
@@ -139,13 +151,13 @@ recovery() {
     r="$(jq -r '[.[] | select(.status == "superseded")] | max_by(.revision) | .revision // empty' <<<"$HIST")"
   fi
   if [ -z "$r" ]; then
-    say "NOT rolled back: there is no earlier release to go back to. Fix the chart or the image and re-run; the next run upgrades over the failed release."
+    say "${nb:+NOT rolled back: }There is no earlier release to go back to. Fix the chart or the image and re-run; the next run upgrades over the failed release."
     return 0
   fi
   back="helm rollback ${RELEASE} ${r} --namespace ${NS}"
   if [ -n "$CTX" ]; then back="${back} --kube-context ${CTX}"; fi
   back="${back} --wait"
-  say "NOT rolled back. To go back: ${back}"
+  say "${nb:+$nb }To go back: ${back}"
   if [ "$kind" = superseded ]; then
     say "Revision ${r} is the newest that is superseded, not deployed: it may be one that had failed and was later replaced. Check helm history ${RELEASE} before you use it."
   else
@@ -154,26 +166,57 @@ recovery() {
   say "That command is not run for you. It can itself stop halfway and leave the release pending-rollback; if it does, run it again."
 }
 
-# fail_run: helm upgrade exited non-zero (or was stopped).
+atomic_note() {
+  printf 'helm_extra_args asks Helm to roll back by itself; check helm history %s --namespace %s to see what is live.' "$RELEASE" "$NS"
+}
+
+# fail_run: helm upgrade exited non-zero (or was stopped). "No new revision" is said only when the history was
+# read AFTER the failure and L is known; every other case is unknown and gets the recovery text.
 fail_run() {
-  local state=failed new=0 newest
+  local state=failed known=0 new=0 has_next=0 newest tail="; nothing was rolled back." unknown=""
   say "helm upgrade: $(last_line "$UPGRADE_ERR")"
   diagnose "app.kubernetes.io/instance=${RELEASE}" ""
-  if read_history && [ "$LAST_REV" -ge 0 ]; then
-    newest="$(jq -r 'map(.revision) | max // 0' <<<"$HIST")"
-    if [ "$newest" -gt "$LAST_REV" ]; then new=1; fi
-  elif [ "$LAST_REV" -lt 0 ]; then
-    new=2 # unknown
+  if read_history; then
+    if [ "$LAST_REV" -ge 0 ]; then
+      known=1
+      newest="$(jq -r 'map(.revision) | max // 0' <<<"$HIST")"
+      if [ "$newest" -gt "$LAST_REV" ]; then new=1; fi
+      if jq -e --argjson n "$((LAST_REV + 1))" 'any(.[]; .revision == $n)' >/dev/null 2>&1 <<<"$HIST"; then has_next=1; fi
+    fi
+  elif [ "$HIST_MISSING" -eq 1 ] && [ "$LAST_REV" -eq 0 ]; then
+    finish failed false "the first install of ${RELEASE} failed and no release remains. There is no earlier release to go back to."
   fi
-  if [ "$new" -eq 0 ]; then
+  if [ "$known" -eq 1 ] && [ "$new" -eq 0 ]; then
     finish failed false "Helm created no new revision. Nothing was changed."
   fi
-  if [[ "$UPGRADE_ERR" == *forbidden* ]]; then state=unverified; fi
+  if [ "$known" -eq 1 ] && [ "$has_next" -eq 1 ] && [[ "$UPGRADE_ERR" == *forbidden* ]]; then state=unverified; fi
   recovery
   if [ "$state" = unverified ]; then
     finish unverified false "Helm applied revision $((LAST_REV + 1)) but was not allowed to check it: it needs read access to every kind in the chart, including ReplicaSets."
   fi
-  finish failed false "helm upgrade of ${RELEASE} failed. See the recovery command above; nothing was rolled back."
+  if [ "$known" -eq 0 ]; then unknown=", and this run could not tell whether Helm created a new revision"; fi
+  if [ "$ATOMIC" -eq 1 ]; then tail=". $(atomic_note)"; fi
+  finish failed false "helm upgrade of ${RELEASE} failed${unknown}. See the recovery command above${tail}"
+}
+
+busy_sentence() {
+  printf 'another Helm operation on %s is still in progress. Nothing was changed. If no run is active, a killed run left it; helm history shows it.' "$RELEASE"
+}
+
+# refuse_floor: less than 30 s of the job's time is left right before a helm upgrade that waits.
+refuse_floor() {
+  if [ "$1" -eq 1 ]; then finish refused false "$(busy_sentence)"; fi
+  finish refused false "less than 30 s of the job's time is left for helm upgrade; raise timeout_minutes. Nothing was changed."
+}
+
+# print_dry_stdout: Helm's stdout of a dry run, so a manifest line cannot act as a workflow command.
+print_dry_stdout() {
+  local tok
+  if [ ! -s "$OUTF" ]; then return 0; fi
+  tok="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  printf '::stop-commands::%s\n' "$tok"
+  cat "$OUTF"
+  printf '\n::%s::\n' "$tok"
 }
 
 # confirm: helm upgrade exited 0 and Helm waited. Is this run's revision the newest and deployed?
@@ -200,6 +243,14 @@ main() {
     finish refused false "namespace, the release and helm_chart must not be empty. Nothing was changed."
   rollout_seconds
   parse_extra
+  if [ "$DRY_RUN" != true ] && [ "$ROLLOUT" -gt 0 ]; then
+    if [ -n "$BAD_WAIT" ]; then
+      finish refused false "$(clip "$BAD_WAIT" 40) in helm_extra_args is not one of --wait=true, --wait=watcher, --wait=legacy, --wait=false or --wait=hookOnly, so this run cannot tell whether Helm waits. Nothing was changed."
+    fi
+    if [ -n "$BAD_NS" ]; then
+      finish refused false "$(clip "$BAD_NS" 40) in helm_extra_args: the namespace input sets the namespace, and the release history would be read from another namespace than the release. Nothing was changed."
+    fi
+  fi
   if [ "$DRY_RUN" != true ] && [ "$ROLLOUT" -gt 0 ] && [ "$WAITS" -eq 0 ]; then
     warn "rollout not verified: ${WAIT_FLAG} in helm_extra_args turns waiting off."
   fi
@@ -226,27 +277,38 @@ main() {
 
   while :; do
     budget_left
+    # The 30 s floor, right before every helm upgrade that waits: after the history read and the busy sleep.
+    if [ "$WAITS" -eq 1 ] && [ "$BUDGET_LEFT" -lt 30 ]; then
+      R_WAITED=$(($(now) - start))
+      refuse_floor "$busy"
+    fi
     upgrade_release
     if [ "$UPGRADE_RC" -eq 0 ]; then break; fi
-    # A busy release: wait, read the revision again, try again, while 30 s of budget remain.
-    if [ "$WAITS" -eq 1 ] && [[ "$UPGRADE_ERR" == *"another operation (install/upgrade/rollback) is in progress"* ]]; then
-      busy=1
-      budget_left
-      if [ "$BUDGET_LEFT" -ge 30 ]; then
-        s=$((BUDGET_LEFT - 30))
-        if [ "$s" -gt 10 ]; then s=10; fi
-        if [ "$s" -lt 1 ]; then s=1; fi
-        sleep "$s"
-        read_last_revision
-        continue
+    # A busy release: when the run waits, wait, read the revision again, try again, while 30 s of budget remain.
+    # Whether it waits or not, it ends as refused, never as a failed upgrade.
+    if [[ "$UPGRADE_ERR" == *"another operation (install/upgrade/rollback) is in progress"* ]]; then
+      if [ "$WAITS" -eq 1 ]; then
+        busy=1
+        budget_left
+        if [ "$BUDGET_LEFT" -ge 30 ]; then
+          s=$((BUDGET_LEFT - 30))
+          if [ "$s" -gt 10 ]; then s=10; fi
+          if [ "$s" -lt 1 ]; then s=1; fi
+          sleep "$s"
+          read_last_revision
+          continue
+        fi
       fi
-      finish refused false "another Helm operation on ${RELEASE} is still in progress. Nothing was changed. If no run is active, a killed run left it; helm history shows it."
+      R_WAITED=$(($(now) - start))
+      finish refused false "$(busy_sentence)"
     fi
     break
   done
   R_WAITED=$(($(now) - start))
-  if [ "$busy" -eq 1 ] && [ "$UPGRADE_RC" -ne 0 ] && [[ "$UPGRADE_ERR" == *"another operation"* ]]; then
-    finish refused false "another Helm operation on ${RELEASE} is still in progress. Nothing was changed. If no run is active, a killed run left it; helm history shows it."
+  if [ "$DRY_RUN" = true ]; then print_dry_stdout; fi
+  if [ "$UPGRADE_RC" -ne 0 ] && [ "$DRY_RUN" = true ]; then
+    say "helm upgrade: $(last_line "$UPGRADE_ERR")"
+    finish failed false "helm upgrade --dry-run failed. Nothing was changed."
   fi
   if [ "$UPGRADE_RC" -ne 0 ]; then fail_run; fi
   if [ "$DRY_RUN" = true ]; then finish dry-run false; fi

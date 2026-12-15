@@ -24,8 +24,9 @@ WORK="${RW_WORK:-${RUNNER_TEMP:-$ROOT/.scratch}/k8s-live}"
 CHART_DIR="$ROOT/tests/live/chart"
 WRAPPER_DIR="$ROOT/tests/live/bin"
 CLUSTER=rw-live
-# 12 kubectl cases + 3 Helm cases for each of Helm 3 and Helm 4 + 1 Helm 3 only (ReplicaSets forbidden).
-EXPECTED_CASES=19
+# 12 kubectl cases + 3 Helm cases for each of Helm 3 and Helm 4 + 3 Helm 3 only (ReplicaSets forbidden,
+# --wait=false on line 2, dry run).
+EXPECTED_CASES=21
 
 : "${RW_NODE_IMAGE:?RW_NODE_IMAGE is not set (the kind node image, by digest)}"
 : "${RW_BUSYBOX:?RW_BUSYBOX is not set (busybox, by digest)}"
@@ -471,6 +472,27 @@ case_helm_no_replicasets() {
   expect_in "the message names ReplicaSets" "$CASE_DIR/log" "ReplicaSets"
 }
 
+# Helm 3 only: a --wait=false on the SECOND line of helm_extra_args turns waiting off.
+case_helm_wait_false_line2() {
+  local ns=$CASE_ID rel=app
+  kc create namespace "$ns" >/dev/null
+  run_helm "$ns" "$rel" IMAGE="$IMG_G1" ROLLOUT_TIMEOUT_SECONDS=30 EXTRA=$'--description live\n--wait=false'
+  check_outcome not-waited false zero
+  expect "revisions" "$(helm_rev_count "$ns" "$rel")" 1
+  expect_in "the warning names the flag" "$CASE_DIR/log" "--wait=false"
+}
+
+# Helm 3 only: a dry run prints the rendered manifest (between stop-commands lines) and changes nothing.
+case_helm_dry_run() {
+  local ns=$CASE_ID rel=app
+  kc create namespace "$ns" >/dev/null
+  run_helm "$ns" "$rel" IMAGE="$IMG_G1" DRY_RUN=true
+  check_outcome dry-run false zero
+  expect_in "the manifest is in the log" "$CASE_DIR/log" "kind: Deployment"
+  expect_in "inside a stop-commands block" "$CASE_DIR/log" "::stop-commands::"
+  expect "no release was created" "$(helm history "$rel" --namespace "$ns" -o json 2>&1 | grep -c 'release: not found')" 1
+}
+
 # ---------------------------------------------------------------- the runner
 
 run_case() { # id description function
@@ -567,6 +589,8 @@ main() {
     run_case "helm$v-busy-release" "Helm $v: a busy release is waited for" case_helm_busy_release
     if [ "$v" = 3 ]; then
       run_case helm3-no-replicasets "Helm 3: no read access to ReplicaSets gives unverified" case_helm_no_replicasets
+      run_case helm3-wait-false-line2 "Helm 3: --wait=false on the second line of helm_extra_args gives not-waited" case_helm_wait_false_line2
+      run_case helm3-dry-run "Helm 3: a dry run prints the manifest and changes nothing" case_helm_dry_run
     fi
   done
 

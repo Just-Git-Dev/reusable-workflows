@@ -103,7 +103,7 @@ on:
 | `deploy_target` | (req) | `gke` \| `cloud-run` — no `none`, a rollback must roll |
 | `wif_provider` / `service_account` | `''` | keyless WIF; empty `wif_provider` ⇒ key-based auth |
 | `cluster_project` / `cluster_name` / `cluster_location` | — | GKE target |
-| `namespace` / `svc_name` | — | GKE workload + container name |
+| `namespace` / `svc_name` | — | GKE workload + container name. Required when `deploy_target` is `gke` (the validate step refuses an empty one before anything is written) |
 | `workload_type` / `deploy_method` | `deployment` / `kubectl` | `deployment`\|`cron`; `kubectl`\|`helm` |
 | `helm_chart` / `helm_release` / `helm_values_path` / `helm_extra_args` | — | helm only |
 | `app_version` | `''` | kubectl/deployment: `set env APP_VERSION=…` after the roll |

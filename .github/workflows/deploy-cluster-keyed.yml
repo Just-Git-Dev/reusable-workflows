@@ -257,6 +257,8 @@ jobs:
         uses: Just-Git-Dev/reusable-workflows/actions/roll-k8s-workload@f1441000bd8ee969027e59e1b4e4271615f12cb9  # v7.2.0
         with:
           mode: validate
+          namespace: ${{ inputs.namespace }}
+          svc_name: ${{ inputs.svc_name }}
           deploy_method: ${{ inputs.deploy_method }}
           workload_type: ${{ inputs.workload_type }}
           helm_chart: ${{ inputs.helm_chart }}

@@ -22,12 +22,12 @@ KIND=deployment
 DRY=()
 
 # The before picture (read_before).
-HAVE_BEFORE=0 BEFORE_OBJ="" PREV_IMAGE="" HEALTHY_BEFORE=0 BEFORE_DEADLINE=0
+HAVE_BEFORE=0 BEFORE_OBJ="" BEFORE_FILE="" PREV_IMAGE="" HEALTHY_BEFORE=0 BEFORE_DEADLINE=0
 BEFORE_READY=0 BEFORE_WANTED=0 SELECTOR=""
 # This run's change (change_workload).
 THIS_IMAGE="" CRON_IMAGE="" LAST_OBJ="" LAST_GEN=0 GEN_OK=1 CHANGED_ANY=0
 # The wait (plan_wait, wait_rollout).
-WAIT_SECONDS=0 CUT=0 WAIT_OK=0 WAIT_END=time WAIT_LINE="" WAIT_START=0
+WAIT_SECONDS=0 CUT=0 WAIT_OK=0 WAIT_END=time WAIT_LINE="" WAIT_START=0 SEEN_COMPLETE=0
 # The last Deployment read (read_deployment), and where main goes next.
 DEP="" DEP_MISSING=0
 NO_WAIT=0 NEXT=stamp FINAL_STATE="" FINAL_VERIFIED=false RULE_MSG=""
@@ -78,6 +78,7 @@ dep_new_deadline() {
 }
 
 # read_deployment [tries]: DEP is the Deployment as JSON. Fails when it cannot be read; DEP_MISSING=1 when it does not exist.
+# A failed read of more than one try prints kubectl's last stderr line; a one-try read is a poll and prints nothing.
 read_deployment() {
   local tries="${1:-3}" i
   DEP="" DEP_MISSING=0
@@ -87,8 +88,14 @@ read_deployment() {
       DEP="$CAP_OUT"
       return 0
     fi
-    case "$CAP_ERR" in *NotFound*) DEP_MISSING=1; return 1 ;; esac
+    case "$CAP_ERR" in *NotFound*)
+      DEP_MISSING=1
+      if [ "$tries" -gt 1 ]; then say_cmd_err "kubectl get deployment" "$CAP_ERR"; fi
+      return 1
+      ;;
+    esac
   done
+  if [ "$tries" -gt 1 ]; then say_cmd_err "kubectl get deployment" "$CAP_ERR"; fi
   return 1
 }
 
@@ -120,6 +127,9 @@ read_before() {
   fi
   HAVE_BEFORE=1
   BEFORE_OBJ="$DEP"
+  mk_tmp
+  BEFORE_FILE="$TMPF"
+  printf '%s' "$BEFORE_OBJ" >"$BEFORE_FILE"
   LAST_GEN="$(jq -r '.metadata.generation' <<<"$DEP")"
   PREV_IMAGE="$(dep_image "$DEP")"
   R_PREV="$PREV_IMAGE"
@@ -153,7 +163,10 @@ change_failed() {
 # record_change <command>: keeps the object a change command returned. Nothing printed means no change.
 record_change() {
   local gen
-  if [ "$CAP_RC" -ne 0 ]; then change_failed "$1"; fi
+  if [ "$CAP_RC" -ne 0 ]; then
+    say_cmd_err "$1" "$CAP_ERR"
+    change_failed "$1"
+  fi
   if [ "$KIND" = cronjob ]; then
     if [ -n "$CAP_OUT" ]; then
       CHANGED_ANY=1
@@ -196,6 +209,7 @@ skip_wait() {
     NO_WAIT=1 FINAL_STATE=cron-updated
     capture kubectl --namespace "$NS" get cronjob "$SVC" -o json
     if [ "$CAP_RC" -ne 0 ]; then
+      say_cmd_err "kubectl get cronjob" "$CAP_ERR"
       finish unverified false "the CronJob could not be read back, so this run cannot confirm the image. Nothing was undone."
     fi
     img="$(cron_image "$CAP_OUT")"
@@ -242,14 +256,18 @@ notice_before_wait() {
 # Only in mode wait does a new ProgressDeadlineExceeded end it early. WAIT_OK, WAIT_END (passed, deadline,
 # time) and WAIT_LINE are the result. Sleeps never exceed the time left; --timeout is never below 1.
 wait_rollout() {
-  local mode="$1" total="$2" deadline left
+  local mode="$1" total="$2" deadline left t
   WAIT_OK=0 WAIT_END=time WAIT_LINE=""
+  if [ "$mode" = wait ]; then SEEN_COMPLETE=0; fi
   WAIT_START="$(now)"
   deadline=$((WAIT_START + total))
   while :; do
     left=$((deadline - $(now)))
     if [ "$left" -lt 1 ]; then break; fi
-    capture kubectl --namespace "$NS" rollout status "deployment/${SVC}" --timeout="${left}s"
+    # One call never runs longer than 30 s, so the Deployment is read between calls; the total is unchanged.
+    t="$left"
+    if [ "$t" -gt 30 ]; then t=30; fi
+    capture kubectl --namespace "$NS" rollout status "deployment/${SVC}" --timeout="${t}s"
     if [ "$CAP_RC" -eq 0 ]; then
       WAIT_OK=1 WAIT_END=passed
       break
@@ -257,9 +275,12 @@ wait_rollout() {
     WAIT_LINE="$(last_line "${CAP_ERR:-$CAP_OUT}")"
     left=$((deadline - $(now)))
     if [ "$left" -lt 1 ]; then break; fi
-    if [ "$mode" = wait ] && read_deployment 1 && dep_new_deadline "$DEP"; then
-      WAIT_END=deadline
-      break
+    if [ "$mode" = wait ] && read_deployment 1; then
+      if [ "$(dep_image "$DEP")" = "$THIS_IMAGE" ] && dep_complete "$DEP"; then SEEN_COMPLETE=1; fi
+      if dep_new_deadline "$DEP"; then
+        WAIT_END=deadline
+        break
+      fi
     fi
     sleep $((left < 5 ? left : 5))
   done
@@ -308,7 +329,7 @@ read_digest() {
 # decide: ends the run (finish) for every state but a success and an undo. A success sets FINAL_STATE
 # and FINAL_VERIFIED; an undo sets NEXT=undo.
 decide() {
-  local cur wanted
+  local cur wanted msg
   if ! read_deployment 3; then
     finish unverified false "the Deployment could not be read after the wait, so this run cannot confirm the rollout. Nothing was undone."
   fi
@@ -333,8 +354,10 @@ decide() {
     fi
     return 0
   fi
-  if dep_complete "$DEP"; then
-    finish unverified false "the wait could not confirm the rollout, but the Deployment reports it complete. The usual cause is an identity that may not list/watch deployments. Nothing was undone."
+  if dep_complete "$DEP" || [ "$SEEN_COMPLETE" -eq 1 ]; then
+    msg="the wait could not confirm the rollout, but the Deployment reports it complete. The usual cause is an identity that may not list/watch deployments. Nothing was undone."
+    if [ "$SEEN_COMPLETE" -eq 1 ]; then msg="${msg} It was seen complete during the wait."; fi
+    finish unverified false "$msg"
   fi
   say "rollout status: ${WAIT_LINE:-no answer}"
   diagnose "$SELECTOR" "$DEP"
@@ -358,7 +381,7 @@ build_undo_patch() {
 def idx($c): ($c.env // []) | map(.name) | index("APP_VERSION");
 def ops_for($k):
   (($after | pod | .[$k]) // []) as $ac
-  | (($before | pod | .[$k]) // []) as $bc
+  | (($before[0] | pod | .[$k]) // []) as $bc
   | [ range(0; $ac | length) as $i
       | $ac[$i] as $a
       | ($bc | map(select(.name == $a.name)) | first) as $b
@@ -380,7 +403,23 @@ def ops_for($k):
     ] | add // [];
 ops_for("containers") + ops_for("initContainers")
 JQ
-  jq -c --arg svc "$SVC" --argjson before "$BEFORE_OBJ" "$prog" <<<"$LAST_OBJ"
+  # The before picture goes in through a file (--slurpfile): one argument cannot be longer than 128 KiB on Linux.
+  jq -c --arg svc "$SVC" --slurpfile before "$BEFORE_FILE" "$prog" <<<"$LAST_OBJ"
+}
+
+# undo_applied <Deployment JSON> <patch>: succeeds when the Deployment already holds every value the patch
+# would put back (the image, and each APP_VERSION entry by name; an entry the patch removes is absent).
+undo_applied() {
+  jq -e --argjson ops "$2" '
+    . as $o
+    | [$ops[] | select(.op != "test")] as $acts
+    | ($acts | length) > 0
+      and all($acts[];
+        (.path | split("/")[1:] | map(tonumber? // .)) as $p
+        | if $p[-1] == "image" then ($o | getpath($p)) == .value
+          else (($o | getpath($p[0:5]) | .env // []) | map(select(.name == "APP_VERSION")) | first) as $e
+               | if .op == "remove" then $e == null else $e == .value end
+          end)' <<<"$1" >/dev/null 2>&1
 }
 
 # tests_differ <Deployment JSON> <patch>: succeeds when a field the patch tests no longer holds.
@@ -393,7 +432,7 @@ tests_differ() {
 # undo_change: one request. Rejected because a tested field changed: superseded. Rejected otherwise, once
 # more after a fresh read, then undo-failed.
 undo_change() {
-  local patch="" rc
+  local patch="" rc patch_rc=0 patch_err=""
   patch="$(build_undo_patch 2>/dev/null || true)"
   if [ -z "$patch" ] || [ "$patch" = "[]" ]; then
     finish undo-failed false "Rollout of ${THIS_IMAGE} to ${NS}/${SVC} failed after ${R_WAITED} s and the undo was not applied (the patch could not be built). The workload still has ${THIS_IMAGE}, which is not healthy. $(byhand_text) Or run rollback-service."
@@ -402,16 +441,22 @@ undo_change() {
     rc=0
     kubectl patch "deployment/${SVC}" --namespace "$NS" --type=json -p "$patch" >"$OUTF" 2>"$ERRF" || rc=$?
     cap_done "$rc"
-    if [ "$CAP_RC" -eq 0 ]; then return 0; fi
+    # The patch's own status and stderr, kept before any re-read overwrites them.
+    patch_rc="$CAP_RC"
+    patch_err="$CAP_ERR"
+    if [ "$patch_rc" -eq 0 ]; then return 0; fi
+    say_cmd_err "kubectl patch" "$patch_err"
     if ! read_deployment 3; then
-      finish undo-failed false "Rollout of ${THIS_IMAGE} to ${NS}/${SVC} failed after ${R_WAITED} s and the undo was not applied (kubectl patch exited ${CAP_RC} and the workload could not be read). The workload still has ${THIS_IMAGE}, which is not healthy. $(byhand_text) Or run rollback-service."
+      finish undo-failed false "Rollout of ${THIS_IMAGE} to ${NS}/${SVC} failed after ${R_WAITED} s and the undo was not applied (kubectl patch exited ${patch_rc} and the workload could not be read). The workload still has ${THIS_IMAGE}, which is not healthy. $(byhand_text) Or run rollback-service."
     fi
     R_IMAGE="$(dep_image "$DEP")"
+    # The server may have applied the patch before the client got its error: then the undo is applied.
+    if undo_applied "$DEP" "$patch"; then return 0; fi
     if tests_differ "$DEP" "$patch"; then
       finish superseded false "another change replaced this run's values just before the undo; nothing was undone."
     fi
   done
-  finish undo-failed false "Rollout of ${THIS_IMAGE} to ${NS}/${SVC} failed after ${R_WAITED} s and the undo was not applied (kubectl patch exited ${CAP_RC} twice). The workload still has ${R_IMAGE}, which is not healthy. $(byhand_text) Or run rollback-service."
+  finish undo-failed false "Rollout of ${THIS_IMAGE} to ${NS}/${SVC} failed after ${R_WAITED} s and the undo was not applied (kubectl patch exited ${patch_rc} twice). The workload still has ${R_IMAGE}, which is not healthy. $(byhand_text) Or run rollback-service."
 }
 
 # ---- step 8: the settle check --------------------------------------------------------------------
@@ -456,6 +501,7 @@ stamp_commit() {
   kubectl annotate "${KIND}/${SVC}" "jgd.dev/commit=${COMMIT}" --overwrite --namespace "$NS" ${DRY[@]+"${DRY[@]}"} >"$OUTF" 2>"$ERRF" || rc=$?
   cap_done "$rc"
   if [ "$CAP_RC" -ne 0 ]; then
+    say_cmd_err "kubectl annotate" "$CAP_ERR"
     finish unverified false "the rollout is done, but kubectl annotate exited ${CAP_RC}, so the commit annotation was not written. The workload holds ${R_IMAGE:-the new image}."
   fi
   return 0

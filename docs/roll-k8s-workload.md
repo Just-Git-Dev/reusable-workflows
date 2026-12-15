@@ -75,18 +75,22 @@ Action inputs:
 | `commit` | The commit the annotation names. Empty means no annotation. |
 | `app_version` | When set on a Deployment, `APP_VERSION` is set to it. |
 | `helm_release`, `helm_chart`, `helm_values_path`, `helm_extra_args` | Helm path only. `helm_chart` is required under Helm. |
-| `dry_run` | `false` by default. When true, changes nothing. State `dry-run`. |
+| `dry_run` | `false` by default. When true, changes nothing. State `dry-run`. It must be exactly `true` or `false`; `True` or `1` is refused by `mode: validate`, so a typo never starts a real change. |
 | `rollout_timeout_seconds`, `undo_on_failure` | As in the table above (defaults `300` and `true`). |
 | `job_timeout_minutes` | The calling job's `timeout-minutes`. Used for the time budget. |
 | `started_at` | The value `mode: validate` output. Used for the time budget. |
 
 Only `mode` is required; every other input has the default shown above, or is empty. Under `mode:
-roll` on the kubectl path, `namespace`, `svc_name` and `image` must not be empty.
+roll` on the kubectl path, `namespace`, `svc_name` and `image` must not be empty. `namespace` (both
+methods) and `svc_name` (kubectl) must not be empty in `mode: validate` either, so a caller that
+retags or writes a target tag before the roll fails before it writes anything. `promote-image` and
+`rollback-service` therefore need both inputs whenever `deploy_target` is `gke`.
 
 `mode: validate` fails the step when `operation` or `deploy_method` is not one of the values above,
 when `workload_type` is not one of its values on the kubectl path, when `helm_chart` is missing under
-Helm, when `rollout_timeout_seconds` is not a whole number of 0 or more, or when `undo_on_failure` is
-not a boolean. It changes nothing.
+Helm, when `namespace` (or, on kubectl, `svc_name`) is empty, when `rollout_timeout_seconds` is not a
+whole number of 0 or more, when `undo_on_failure` is not a boolean, or when `dry_run` is not exactly
+`true` or `false`. It changes nothing.
 
 The caller must run `validate` before any build, push or retag, so a bad input fails before anything
 is written.
@@ -150,6 +154,10 @@ Steps:
      now holds, state `failed`, exit 1, and does **not** undo: "`<command>` failed. The workload now
      has `<image>`. Nothing was put back, because this run cannot prove which change is its own."
      Without the returned object it cannot prove which change is its own.
+   - Before that closing line, one line `<command>: <last line of kubectl's stderr>` is printed (cleaned,
+     at most 300 characters), for example `kubectl set image: error: unable to find container named
+     "api"`. It is skipped when stderr is empty. The same line is printed when `kubectl annotate` or
+     `kubectl patch` fails and when the Deployment cannot be read (`kubectl get deployment: ...`).
    - Each returned object's `generation` is compared with the picture before it. Exactly one higher
      means only this run changed the Deployment. Anything else means someone else changed it in the
      same moment. The run goes on, but an undo is ruled out (rule 3 below).
@@ -166,10 +174,15 @@ Steps:
    <ns> set image deployment/<svc> <svc>=<earlier image>`. That command does not restore
    `APP_VERSION`." If it was not healthy, the notice says only that nothing is put back on a cancel,
    and prints no command, because there is no working version to go back to.
-5. **Wait, and keep waiting.** `kubectl rollout status deployment/<svc> --timeout=<left>s`. The time
-   left is never 0 (0 would wait forever), and the short sleeps below are capped by the time left.
+5. **Wait, and keep waiting.** `kubectl rollout status deployment/<svc> --timeout=<t>s`, where `t` is
+   the smaller of the time left and 30, and never below 1 (0 would wait forever). The whole wait is
+   still `rollout_timeout_seconds` (or what the job's time allows): it is the sum of the calls and the
+   sleeps. The short calls matter for an identity that may not `list`/`watch`: one long call would
+   see the Deployment only at its end.
    - Exit 0 ends the wait.
-   - On any other exit before the time is up, the run reads the Deployment. A **new**
+   - On any other exit before the time is up, the run reads the Deployment. If it holds this run's
+     image and the four-field test says the rollout is complete, the run remembers it **was seen
+     complete during the wait**. A **new**
      `ProgressDeadlineExceeded` (none in the before picture, and the controller has seen this run's
      generation) ends the wait as a failure Kubernetes itself reported. This early end applies to
      the wait after the change only, never to the settle check (step 8).
@@ -182,12 +195,18 @@ Steps:
    | a | The read failed | `unverified`, exit 1 | No |
    | b | The container's image is not this run's image | `superseded`, exit 1: "another change replaced this run's image: this run set `<X>`, the workload now has `<Y>`. This run's commit is not live. Nothing was written and nothing was undone." | No |
    | c | The wait passed | `rolled-out`, or `unchanged` / `no-replicas` (see [Results](#results)) | No |
-   | d | The wait did not pass, but the Deployment's own status shows the rollout complete (the four-field test) | `unverified`, exit 1: "the wait could not confirm the rollout, but the Deployment reports it complete. The usual cause is an identity that may not `list`/`watch` deployments. Nothing was undone." | No |
+   | d | The wait did not pass, but the Deployment's own status shows the rollout complete (the four-field test), or it was seen complete during the wait and the image is still this run's | `unverified`, exit 1: "the wait could not confirm the rollout, but the Deployment reports it complete. The usual cause is an identity that may not `list`/`watch` deployments. Nothing was undone." When it was seen complete during the wait, the sentence ends with "It was seen complete during the wait." A healthy rollout that later loses one pod is therefore never undone. | No |
    | e | The wait did not pass, the status is incomplete, and every rule below holds | Diagnostics first, then step 7 | **Yes** |
    | f | The wait did not pass, the status is incomplete, and some rule below does not hold | `failed`, exit 1, diagnostics, and the sentence of the lowest-numbered rule that does not hold (when several fail, only that one is printed) | No |
 
-7. **Undo: one request** (see below). Accepted: step 8. Rejected because a tested field changed:
-   `superseded`, nothing undone. Rejected otherwise, after one retry from a fresh read: `undo-failed`.
+7. **Undo: one request** (see below). Accepted: step 8. A request that fails but already took effect
+   (the client got an error, the server applied the patch) is recognised: after a failed patch and a
+   successful read, if the Deployment already holds the earlier values (the image of the container
+   named `svc_name` is the earlier image, and every `APP_VERSION` entry the patch touches is as in
+   the before picture), the undo counts as applied and the run goes on to step 8. Otherwise: rejected
+   because a tested field changed: `superseded`, nothing undone. Rejected otherwise, after one retry
+   from a fresh read: `undo-failed`. The messages name the exit status of the patch itself and print
+   the last line of its stderr, not the status of the read after it.
 8. **Settle check.** The same wait loop as step 5, for at most
    `rollout_timeout_seconds` and never longer than the time the job has left (at least 10 s), then a
    read. So one API blip is not reported as unsettled. In this loop a missed-deadline condition
@@ -208,9 +227,15 @@ call wide.
 
 Nothing is rolled back automatically. The run waits, goes red, and prints how to recover.
 
-1. **Does Helm wait?** The action adds `--wait` unless `helm_extra_args` already holds a `--wait`
+1. **Does Helm wait?** `helm_extra_args` is split exactly as a command line is split: on any run of
+   spaces, tabs and newlines, with no `*` expansion, so a flag on the second line counts. The action
+   adds `--wait` unless `helm_extra_args` already holds a `--wait`
    flag. Bare `--wait`, `--wait=true`, `--wait=watcher` and `--wait=legacy` wait. `--wait=false` and
-   `--wait=hookOnly` turn waiting off. The run is then treated like `rollout_timeout_seconds: 0`: a
+   `--wait=hookOnly` turn waiting off. When the action waits (not under `dry_run`, not with
+   `rollout_timeout_seconds: 0`), it **refuses**, before any change (state `refused`, "Nothing was
+   changed"), a `--wait=<value>` that is none of those five, and any `--namespace`, `--namespace=...`,
+   `-n` or `-n...` in `helm_extra_args`: the `namespace` input sets the namespace, and the history
+   would be read from another namespace than the release. The run is then treated like `rollout_timeout_seconds: 0`: a
    warning that names the flag, state `not-waited`, `verified=false`: "**rollout not verified**:
    `<flag>` in `helm_extra_args` turns waiting off."
 2. **Read the newest revision number `L`:** `helm history <release> --namespace <ns> <connection
@@ -225,11 +250,24 @@ Nothing is rolled back automatically. The run waits, goes red, and prints how to
    image=<image> [--values ...] [--wait] <helm_extra_args> --timeout <t>s`.
    - The action's `--timeout` comes last, so it wins. A `--timeout` in `helm_extra_args` produces a
      warning that it is ignored and names `rollout_timeout_seconds`.
-   - Under `dry_run`: `--dry-run`, no `--wait`, no outer limit. With `0`: today's command.
+   - Under `dry_run`: `--dry-run`, no `--wait`, no outer limit. With `0`: today's command. Helm's
+     stdout (the rendered manifest) is printed in the log between `::stop-commands::<random token>`
+     and `::<token>::`, so a manifest line cannot act as a workflow command. **A chart's Secret
+     objects appear in a dry-run log**, as they did before this action existed. A real run never
+     prints Helm's stdout. A failed dry run is state `failed`, "helm upgrade --dry-run failed.
+     Nothing was changed.", with Helm's last error line, no diagnostics and no recovery command.
+   - **At least 30 s of budget** are checked immediately before every `helm upgrade` that waits,
+     after the history read and after the busy sleep. Below 30 s: state `refused`, with the busy
+     sentence below when the release was busy, otherwise "less than 30 s of the job's time is left
+     for helm upgrade; raise timeout_minutes. Nothing was changed." The budget part of `timeout` and
+     `--timeout` is therefore never below 30 (and never 0, which GNU `timeout` reads as no limit).
    - **A busy release.** Helm refuses an upgrade while another operation holds the release
-     ("another operation (install/upgrade/rollback) is in progress"). On that answer the action
+     ("another operation (install/upgrade/rollback) is in progress"). When the action waits, on that
+     answer it
      waits 10 s, reads the newest revision again, and tries again, in that order, while at least 30 s
-     of budget remain (the sleep is never longer than the budget less 30 s). The read comes after the
+     of budget remain (the sleep is never longer than the budget less 30 s). When the action does not
+     wait (`rollout_timeout_seconds: 0`, `--wait=false`), or under `dry_run`, the answer ends the run at
+     once with the same `refused` sentence. The read comes after the
      sleep so that an operation that ends inside those 10 s does not move the revision under this run
      and make a good deploy look `superseded`. Then state `refused`: "another Helm operation on `<release>` is still in progress.
      Nothing was changed. If no run is active, a killed run left it; `helm history` shows it." The
@@ -244,11 +282,30 @@ Nothing is rolled back automatically. The run waits, goes red, and prints how to
 
    Helm does not tell the action which workload it rolled, so there is no image check and no digest.
 5. **Any other exit: red, and the recovery command.** State `failed`. State `unverified` instead when
-   revision `L+1` exists and Helm's error says "forbidden": Helm applied the release but was not
+   revision `L+1` is **seen in the history read after the failure** and Helm's error says
+   "forbidden": Helm applied the release but was not
    allowed to check it, so the workload may be healthy while Helm's history shows the revision as
    failed: "Helm applied revision `<L+1>` but was **not allowed to check it**: it needs read access
-   to every kind in the chart, including **ReplicaSets**." If Helm created no new revision, the run
-   says "Helm created no new revision. **Nothing was changed.**" and prints no rollback command.
+   to every kind in the chart, including **ReplicaSets**." The number is never printed from an
+   unknown `L`.
+
+   What the run may say about new revisions depends on what it could read after the failure:
+   - The history was read after the failure, `L` is known, and its newest revision is not above `L`:
+     "Helm created no new revision. **Nothing was changed.**" No rollback command.
+   - The read says "release: not found" and `L` was 0 (a first install): state `failed`, "the first
+     install of `<release>` failed and no release remains. There is no earlier release to go back
+     to."
+   - Every other case is **unknown** (the read failed, `L` is unknown, or "release: not found" with
+     `L` above 0): state `failed`, the recovery text is printed, and the closing sentence is
+     "helm upgrade of `<release>` failed, and this run could not tell whether Helm created a new
+     revision. See the recovery command above; nothing was rolled back."
+   - The error "another operation (install/upgrade/rollback) is in progress" is state `refused`
+     whether or not the action waits (see step 3).
+   - When `helm_extra_args` holds `--atomic`, `--atomic=true`, `--rollback-on-failure` or
+     `--rollback-on-failure=true`, Helm may have rolled back by itself, so the recovery text and the
+     closing sentence never say "NOT rolled back" or "nothing was rolled back". They say:
+     "helm_extra_args asks Helm to roll back by itself; check helm history `<release>` --namespace
+     `<ns>` to see what is live."
 
    The run prints the status word and the revision (`helm status -o json`, reduced to those two),
    and then:
@@ -416,7 +473,8 @@ mid-wait can leave the release `pending-upgrade`. So the wait must end before th
   the release failed instead of leaving it pending. Where the runner has no `timeout` command, the
   action warns and runs Helm with its own `--timeout` only.
 - **Helm with less than 30 s of budget:** stop before `helm upgrade`, state `refused`, "raise
-  `timeout_minutes`". Not under `dry_run`, with `rollout_timeout_seconds: 0`, or when the caller turned
+  `timeout_minutes`". The check is made again immediately before each `helm upgrade`, after the
+  history read and the busy sleep. Not under `dry_run`, with `rollout_timeout_seconds: 0`, or when the caller turned
   waiting off: those runs do not wait. So no kubectl caller goes red merely for a short
   `timeout_minutes`, but a Helm caller that waits needs at least 30 s left.
 - Why 300 s: Helm's own default `--timeout` is `5m0s`, and 300 s fits inside every default job timeout
@@ -472,6 +530,9 @@ listed.
 **Printed**, with that rule applied:
 
 - the `rollout status` or Helm error line;
+- the last line of kubectl's stderr when a change command or the read of the Deployment fails;
+- under `dry_run` on the Helm path only: Helm's stdout, between `::stop-commands::<token>` and
+  `::<token>::` (see Helm step 3);
 - the Deployment's conditions and ReplicaSet counts;
 - per pod selected by the Deployment's `matchLabels` (Helm: `app.kubernetes.io/instance`): its name,
   phase, and per container ready, restart count, waiting reason, terminated reason and exit code, last
@@ -484,7 +545,8 @@ listed.
 
 **Never printed:** `kubectl describe pod`, the pod spec, the container termination message, the plain
 `helm status` (its NOTES section is where charts print generated passwords), an environment value, and
-a Helm connection token.
+a Helm connection token. A real Helm run does not print Helm's stdout either (only a dry run does,
+and then a chart's Secret objects are in the log).
 
 ## Caveats
 

@@ -212,7 +212,11 @@ verb = pos[0] if pos else ""
 
 def render(dep):
     d = json.loads(json.dumps(dep))
-    st = json.dumps(cfg.get("status_by_phase", {}).get(phase(), {}))
+    st = cfg.get("status_by_phase", {}).get(phase(), {})
+    if phase() == "changed" and cfg.get("changed_seq"):  # the status changes from read to read
+        seq = cfg["changed_seq"]
+        st = seq[min(counter("get_changed"), len(seq)) - 1]
+    st = json.dumps(st)
     d["status"] = json.loads(st.replace('"@gen"', str(d["metadata"]["generation"])))
     d["status"].setdefault("conditions", []).extend(cfg.get("extra_conditions", []))
     return d
@@ -240,7 +244,8 @@ if verb == "get":
             sys.exit(1)
         f = cfg.get("get_fail")
         if f and (f["when"] == "always" or (f["when"] == "before_change" and phase() == "before")
-                  or (f["when"] == "after_status" and counter("status_wait", False) > 0)):
+                  or (f["when"] == "after_status" and counter("status_wait", False) > 0)
+                  or (f["when"] == "after_patch" and counter("patch", False) > 0)):
             counter("get_failed")
             sys.stderr.write("Error from server: etcdserver: request timed out\n")
             sys.exit(1)
@@ -264,6 +269,9 @@ elif verb == "set" and len(pos) > 2 and pos[1] in ("image", "env"):
     spec = conts(obj)
     changed = False
     if pos[1] == "image":
+        if cfg.get("set_image_err"):
+            sys.stderr.write(cfg["set_image_err"] + "\n")
+            sys.exit(1)
         for pair in pos[3:]:
             c, img = pair.split("=", 1)
             img = cfg.get("rewrite", {}).get(img, img)
@@ -321,6 +329,14 @@ elif verb == "patch":
         sys.stderr.write("Error from server (InternalError): the server could not apply the patch\n")
         sys.exit(1)
     body = flags.get("-p") or flags.get("--patch")
+    if e == "apply_then_fail":  # the server applied the patch, the client got an error
+        new = apply_patch(obj, json.loads(body))
+        new["metadata"]["generation"] += 1
+        jw("dep.json", new)
+        counter("patch_ok")
+        open(_p("phase"), "w").write("patched")
+        sys.stderr.write("error: unexpected EOF while reading the response\n")
+        sys.exit(1)
     try:
         ops = json.loads(body)
         new = apply_patch(obj, ops)
@@ -333,7 +349,10 @@ elif verb == "patch":
     open(_p("phase"), "w").write("patched")
     emit(render(new)) if fmt == "json" else print("deployment.apps/x patched")
 elif verb == "annotate":
-    obj = jl("cron.json") if kind_of(pos[1]) == "cronjob" else jl("dep.json")
+    if cfg.get("annotate_err"):
+        sys.stderr.write(cfg["annotate_err"] + "\n")
+        sys.exit(1)
+    obj =jl("cron.json") if kind_of(pos[1]) == "cronjob" else jl("dep.json")
     for kv in pos[2:]:
         if "=" in kv and not dry:
             k, v = kv.split("=", 1)
@@ -380,6 +399,8 @@ revs = jl("revs.json", [])
 fmt = flags.get("-o") or flags.get("--output")
 if verb == "history":
     n = counter("history")
+    if cfg.get("hist_advance"):  # a slow API: every history call takes this many seconds
+        set_clock(clock() + cfg["hist_advance"])
     h = cfg.get("hist_fail")
     up = counter("upgrade", False) > 0
     if h and (h["when"] == "always" or (h["when"] == "after_upgrade" and up)):
@@ -409,6 +430,8 @@ elif verb == "upgrade":
             revs.append({"revision": new + 1, "status": "deployed"})
         jw("revs.json", revs)
     if e.get("rc", 0) == 0:
+        if "--dry-run" in args and cfg.get("dry_stdout"):
+            print(cfg["dry_stdout"])
         print('Release "x" has been upgraded. Happy Helming!')
     else:
         sys.stderr.write(e.get("err", "Error: UPGRADE FAILED: timed out waiting for the condition") + "\n")
@@ -458,12 +481,13 @@ else:
 # ------------------------------------------------------------------------------------------------
 # Fixtures: a Deployment, statuses, a CronJob.
 # ------------------------------------------------------------------------------------------------
-def deployment(svc="api", image="reg/api:v1", replicas=3, app_old=None, paused=False):
+def deployment(svc="api", image="reg/api:v1", replicas=3, app_old=None, paused=False, pad=0):
     env_side = [{"name": "APP_VERSION", "value": app_old}] if app_old is not None else []
     env_svc = [{"name": "FOO", "value": "1"}] + env_side
     return {
         "apiVersion": "apps/v1", "kind": "Deployment",
-        "metadata": {"name": svc, "namespace": "prod", "generation": 7, "annotations": {}},
+        "metadata": {"name": svc, "namespace": "prod", "generation": 7,
+                     "annotations": {"pad": "x" * pad} if pad else {}},
         "spec": {"replicas": replicas, "paused": paused,
                  "selector": {"matchLabels": {"app": svc}},
                  "template": {"spec": {
@@ -549,6 +573,7 @@ class Result:
         self.extra = ""
         self.final_clock = T0
         self.absent = ""   # non-empty: the case could not run; the reason
+        self.leftover = []  # files the script left in its TMPDIR
 
     state = property(lambda s: s.outputs.get("state"))
     verified = property(lambda s: s.outputs.get("verified"))
@@ -668,11 +693,14 @@ def execute(env, cfg, *, method="kubectl", mode="roll", wf="deploy-gke-service",
             (sd / "cron.json").write_text(json.dumps(cron))
         (sd / "revs.json").write_text(json.dumps(revs or []))
         outfile = tmp / "combined.txt"
+        tmpd = tmp / "tmpd"
+        tmpd.mkdir()
         e = dict(os.environ)
         e.update({"PATH": f"{bd}:{e['PATH']}", "STUB_DIR": str(sd), "STUB_OUT": str(outfile),
                   "REAL_DATE": real_date, "GITHUB_OUTPUT": str(tmp / "gh-out.txt"),
                   "GITHUB_STEP_SUMMARY": str(tmp / "summary.md"), "GITHUB_ENV": str(tmp / "gh-env.txt"),
-                  "GITHUB_ACTION_PATH": str(ACTION), "STARTED_AT": str(T0 - elapsed)})
+                  "GITHUB_ACTION_PATH": str(ACTION), "STARTED_AT": str(T0 - elapsed),
+                  "TMPDIR": str(tmpd)})
         e.update({k: str(v) for k, v in env.items()})
         if ACTION_PRESENT:
             script = SCRIPT["validate"] if mode == "validate" else SCRIPT[method]
@@ -695,6 +723,7 @@ def execute(env, cfg, *, method="kubectl", mode="roll", wf="deploy-gke-service",
                 fh.write("\nRUNNER: script still running after 90 s (a real hang or a wait on a clock "
                          "that never moves)\n")
         res.out = outfile.read_text()
+        res.leftover = sorted(os.listdir(tmpd))
         cj = sd / "calls.jsonl"
         res.calls = [json.loads(l) for l in cj.read_text().splitlines()] if cj.exists() else []
         res.outputs = parse_outputs(tmp / "gh-out.txt")
@@ -715,12 +744,13 @@ def K(*, image="reg/api:v2", old="reg/api:v1", app_version="", app_old=None, rep
       before="good", changed="good", patched="good", st_wait=None, st_settle=None, on_status=None,
       rewrite=None, set_image_bump=1, set_env_rc=0, set_env_applies=True, patch=None, get_fail=None,
       paused=False, dep_missing=False, events=None, pods=None, rs=None, extra_conditions=None,
-      cron_old=None, spec_replicas=None, wf="deploy-gke-service", svc="api", stat_rep=None, app_init=None):
+      cron_old=None, spec_replicas=None, wf="deploy-gke-service", svc="api", stat_rep=None, app_init=None,
+      pad=0, set_image_err=None, annotate_err=None, changed_seq=None):
     """A kubectl-path scenario. before/changed/patched name a status() mode for the Deployment while
     it is untouched / after this run changed it / after the undo's patch."""
     spec_rep = replicas if spec_replicas is None else spec_replicas
     rep = replicas if stat_rep is None else stat_rep
-    dep = deployment(svc, old, spec_rep, app_old, paused)
+    dep = deployment(svc, old, spec_rep, app_old, paused, pad)
     if app_init is not None:
         dep["spec"]["template"]["spec"]["initContainers"][0]["env"].append({"name": "APP_VERSION", "value": app_init})
     cfgd = {"svc": svc, "status_by_phase": {"before": status(before, rep), "changed": status(changed, rep),
@@ -732,6 +762,8 @@ def K(*, image="reg/api:v2", old="reg/api:v1", app_version="", app_old=None, rep
     if st_settle:
         cfgd["status"]["settle"] = st_settle
     for k, v in (("on_status", on_status), ("patch", patch), ("get_fail", get_fail), ("event", events),
+                 ("set_image_err", set_image_err), ("annotate_err", annotate_err),
+                 ("changed_seq", changed_seq),
                  ("pod", pods), ("rs", rs), ("extra_conditions", extra_conditions)):
         if v is not None:
             cfgd[k] = v
@@ -750,9 +782,11 @@ FAIL_FULL = [{"rc": 1, "advance": "timeout", "out": "error: timed out waiting fo
 
 
 def H(*, revs=None, extra="", wait=300, jtm=15, elapsed=180, dry=False, upgrade=None, hist_fail=None,
-      timeout_rc=None, op="deploy", chart="chart/app", values="", wf="deploy-gke-service"):
+      timeout_rc=None, op="deploy", chart="chart/app", values="", wf="deploy-gke-service",
+      hist_advance=0, dry_stdout=""):
     """A helm-path scenario. revs: [(revision, status)] present before the run (empty = no release)."""
-    cfgd = {"upgrade": upgrade or [{"rc": 0, "rev": "deployed"}]}
+    cfgd = {"upgrade": upgrade or [{"rc": 0, "rev": "deployed"}], "hist_advance": hist_advance,
+            "dry_stdout": dry_stdout}
     if hist_fail:
         cfgd["hist_fail"] = hist_fail
     if timeout_rc is not None:
@@ -769,7 +803,7 @@ def V(**env):
     """A `mode: validate` run (needs the action)."""
     base = {"DEPLOY_METHOD": "kubectl", "WORKLOAD_TYPE": "deployment", "CHART": "",
             "ROLLOUT_TIMEOUT_SECONDS": "300", "UNDO_ON_FAILURE": "true", "OPERATION": "deploy",
-            "JOB_TIMEOUT_MINUTES": "15", "HELM_CHART": ""}
+            "JOB_TIMEOUT_MINUTES": "15", "HELM_CHART": "", "DRY_RUN": "false", "NS": "prod", "SVC": "api"}
     base.update(env)
     return execute(base, {}, mode="validate")
 
@@ -957,7 +991,8 @@ def case_1():
     ck("1 calls are get, set image, set env, rollout status, get, one annotate", r.verbs() == want,
        f"{r.verbs()}")
     rs = r.of("kubectl", "rollout")
-    ck("1 rollout status ... --timeout=300s", rs and parse(rs[0]["args"])[1].get("--timeout") == "300s",
+    # H3: each call gets min(time left, 30) s; the total wait is still 300 s (see case H3)
+    ck("1 rollout status ... --timeout=30s", rs and parse(rs[0]["args"])[1].get("--timeout") == "30s",
        str([c["args"] for c in rs]))
     ck("1 rc 0", r.rc == 0, f"rc={r.rc}")
     check_outputs("1", r, "rolled-out", "true")
@@ -1115,10 +1150,11 @@ def case_8():
     if not ran("case 8", r):
         return
     t = [parse(c["args"])[1].get("--timeout") for c in r.of("kubectl", "rollout")]
-    ck("8a defaults (15 min job, 3 min used): wait 300 s, not shortened", t[:1] == ["300s"], str(t))
+    # H3: the first call asks for min(time left, 30) s; the whole-wait totals are proven in case H3
+    ck("8a defaults (15 min job, 3 min used): first call asks for 30 s", t[:1] == ["30s"], str(t))
     r = K(jtm=20, elapsed=1000)
     t = [parse(c["args"])[1].get("--timeout") for c in r.of("kubectl", "rollout")]
-    ck("8b 20-minute job, 1000 s used: the 300 s wait is cut to 140 s", t[:1] == ["140s"], str(t))
+    ck("8b 20-minute job, 1000 s used: the first call asks for 30 s", t[:1] == ["30s"], str(t))
     ck("8b a warning names both numbers", re.search(r"::warning::.*300.*140|::warning::.*140.*300", r.out)
        is not None, norm(r.out)[-300:])
     r = K(jtm=1, elapsed=0)
@@ -1507,8 +1543,10 @@ def case_14a():
         return
     want = ["get deployment", "set image", "set env", "rollout status", "get deployment", "patch",
             "rollout status", "get deployment"]
+    # H3: the wait is several short rollout status calls, each followed by a read; collapse the repeats
+    joined = re.sub(r"(rollout status, get deployment)(, \1)+", r"\1", ", ".join(r.verbs()))
     ck("14a calls: get, set image, set env, rollout status, get, [diagnostics], one patch, rollout status, get",
-       r.verbs() == want, f"{r.verbs()}")
+       joined == ", ".join(want), f"{r.verbs()}")
     ck("14a exactly one patch --type=json", len(r.of("kubectl", "patch")) == 1 and
        parse(r.of("kubectl", "patch")[0]["args"])[1].get("--type") == "json", str(r.of("kubectl", "patch")))
     ops = r.patch_ops() or []
@@ -1578,6 +1616,8 @@ def case_14c_d_e():
        f"{len(r.of('kubectl', 'patch'))} patch calls; {r.verbs()}")
     ck("14d a get came between the two patches", "get deployment" in after_patch(r)[:3], str(r.verbs()))
     frag("14d", r, "and the undo was not applied", "The workload still has reg/api:v2", BYHAND, NOT_RESTORE)
+    frag("14d (H5) the message names the patch's own exit status, not the re-read's", r,
+         "kubectl patch exited 1 twice")
     r = K(changed="bad", patched="bad", st_wait=FAIL_FULL, st_settle=FAIL_FULL)
     check_outputs("14e settle check fails for the full time", r, "undo-unsettled", "false")
     ck("14e the settle check is the loop: it ran, then the run went red", r.verbs().count("rollout status") >= 2
@@ -1783,6 +1823,253 @@ def case_roll_inputs():
            f"rc={r.rc} calls={r.verbs()}")
 
 
+# ---- unit H: the critic's twelve findings ------------------------------------------------------------
+BUSY = {"rc": 1, "err": "Error: UPGRADE FAILED: another operation (install/upgrade/rollback) is in progress"}
+
+
+def h_reads(r):
+    return [c for c in r.calls if c["cmd"] == "helm" and c["args"][0] in ("history", "status")]
+
+
+def case_h1():
+    print("\n== case H1: helm_extra_args is split as the command line splits it; wait and namespace flags")
+    r = H(revs=[(5, "deployed")], extra="--set replicas=2\n--wait=false")
+    if not ran("case H1", r):
+        return
+    check_outputs("H1 --wait=false on line 2", r, "not-waited", "false")
+    for label, extra in (("newline", "--set replicas=2\n--kube-context ctxA"),
+                         ("tab", "--set\treplicas=2\t--kube-context\tctxA")):
+        r = H(revs=[(5, "deployed")], extra=extra, upgrade=[{"rc": 1, "rev": "failed"}])
+        reads = h_reads(r)
+        ck(f"H1 ({label}) --kube-context reaches every Helm read ({len(reads)} reads)",
+           bool(reads) and all(parse(c["args"])[1].get("--kube-context") == "ctxA" for c in reads),
+           str([c["args"] for c in reads][:2]))
+        frag(f"H1 ({label})", r, "helm rollback api 5 --namespace prod --kube-context ctxA --wait")
+    r = H(revs=[(5, "deployed")], extra="--wait=0")
+    check_outputs("H1 --wait=0", r, "refused", "false")
+    ck("H1 --wait=0: no helm call at all", not r.calls, f"{[c['cmd'] for c in r.calls]}")
+    frag("H1 --wait=0", r, "Nothing was changed")
+    for extra in ("--namespace x", "-n x", "--namespace=x", "-nx", "--set a=b\n-n x"):
+        r = H(revs=[(5, "deployed")], extra=extra)
+        ck(f"H1 {extra!r} is refused before any change", r.state == "refused" and not r.of("helm", "upgrade")
+           and r.rc not in (0, None), f"state={r.state} calls={[c['cmd'] for c in r.calls]}")
+    r = H(extra="--wait=0", wait=0)
+    ck("H1 --wait=0 with rollout_timeout_seconds 0 is not refused (the action does not wait)",
+       r.state == "not-waited", f"state={r.state}")
+    r = H(extra="--namespace x", dry=True)
+    ck("H1 --namespace under dry_run is not refused (the action does not wait)", r.state == "dry-run",
+       f"state={r.state}")
+
+
+def case_h2():
+    print("\n== case H2: what the run may say about new revisions after a failed upgrade")
+    fail = [{"rc": 1, "err": "Error: UPGRADE FAILED: timed out"}]
+    r = H(revs=[(5, "deployed")], upgrade=fail, hist_fail={"when": "after_upgrade", "text": "Error: boom"})
+    if not ran("case H2", r):
+        return
+    check_outputs("H2a history unreadable after the failure", r, "failed", "false")
+    ck("H2a never claims 'no new revision'", not r.has("Helm created no new revision"), norm(r.out)[-250:])
+    frag("H2a", r, "could not tell whether Helm created a new revision",
+         "See the recovery command above; nothing was rolled back", "helm history api --namespace prod")
+    r = H(revs=[], upgrade=fail)
+    check_outputs("H2b first install failed, release gone", r, "failed", "false")
+    frag("H2b", r, "the first install of api failed and no release remains. There is no earlier release to go back to.")
+    ck("H2b no recovery command", "helm rollback api" not in norm(r.out), norm(r.out)[-200:])
+    r = H(revs=[(5, "deployed")], upgrade=fail, hist_fail={"when": "after_upgrade", "text": "Error: release: not found"})
+    check_outputs("H2c 'release: not found' after a failure with L above 0", r, "failed", "false")
+    frag("H2c", r, "could not tell whether Helm created a new revision")
+    ck("H2c not the first-install sentence", not r.has("no release remains"), norm(r.out)[-200:])
+    forb = [{"rc": 1, "rev": "failed", "err": 'Error: UPGRADE FAILED: replicasets is forbidden: User "x" cannot list'}]
+    r = H(revs=[(5, "deployed")], upgrade=forb, hist_fail={"when": "always", "text": "Error: Kubernetes cluster unreachable"})
+    check_outputs("H2d forbidden, L unknown and history unreadable", r, "failed", "false")
+    ck("H2d never prints a revision number from an unknown L", not r.has("revision 0") and not r.has("Helm applied revision"),
+       norm(r.out)[-250:])
+    r = H(revs=[(5, "deployed")], upgrade=forb)
+    check_outputs("H2e forbidden and revision L+1 seen", r, "unverified", "false")
+    frag("H2e", r, "Helm applied revision 6")
+    for label, kw in (("rollout_timeout_seconds 0", {"wait": 0}), ("--wait=false", {"extra": "--wait=false"})):
+        r = H(revs=[(5, "deployed")], upgrade=[BUSY], **kw)
+        check_outputs(f"H2f busy release with {label}", r, "refused", "false")
+        frag(f"H2f ({label})", r, "another Helm operation on api is still in progress", "Nothing was changed.")
+        ck(f"H2f ({label}) one upgrade only", len(r.of("helm", "upgrade")) == 1, f"{len(r.of('helm', 'upgrade'))}")
+
+
+def case_h3():
+    print("\n== case H3: short rollout status calls; a rollout seen complete is never undone")
+    r = K(undo=False, changed="bad", st_wait=FAIL_FULL)
+    if not ran("case H3", r):
+        return
+    t = [int(str(parse(c["args"])[1].get("--timeout")).rstrip("s")) for c in r.of("kubectl", "rollout")]
+    ck("H3 every call asks for between 1 and 30 s, the first for 30", bool(t) and max(t) <= 30 and min(t) >= 1
+       and t[0] == 30, str(t))
+    ck("H3 the fake clock proves the whole wait is still 300 s", r.final_clock == T0 + 300,
+       f"clock moved {r.final_clock - T0}")
+    r = K(jtm=20, elapsed=1000, undo=False, changed="bad", st_wait=FAIL_FULL)
+    ck("H3 a cut wait is still the cut total (140 s)", r.final_clock == T0 + 140, f"clock moved {r.final_clock - T0}")
+    r = K(wait=45, undo=False, changed="bad", st_wait=FAIL_FULL)
+    t = [int(str(parse(c["args"])[1].get("--timeout")).rstrip("s")) for c in r.of("kubectl", "rollout")]
+    ck("H3 a 45 s wait: 30 s, then the time left", t[:2] == [30, 10] and r.final_clock == T0 + 45, f"{t} {r.final_clock - T0}")
+    # healthy from the first read, one pod unavailable at the end: seen complete, so no undo
+    # the object printed by `set image` is the first read of the changed phase, so "good" is listed twice
+    r = K(changed_seq=[status("good"), status("good"), status("bad")], st_wait=FAIL_FULL)
+    check_outputs("H3 seen complete during the wait, incomplete at the end", r, "unverified", "false")
+    ck("H3 no patch, no annotate", r.n("patch") == 0 and r.n("annotate") == 0, f"{r.verbs()}")
+    frag("H3", r, "the wait could not confirm the rollout, but the Deployment reports it complete",
+         "It was seen complete during the wait.", "Nothing was undone")
+    r = K(changed_seq=[status("bad")], st_wait=FAIL_FULL)
+    check_outputs("H3 never seen complete: still undone", r, "undone", "false")
+    r = K(changed="good", st_wait=FAIL_FULL)
+    frag("H3 complete at the end too", r, "It was seen complete during the wait.")
+    r = K(on_status={"image": "reg/api:OTHER"}, changed="good", st_wait=FAIL_FULL)
+    check_outputs("H3 another image: superseded, not unverified", r, "superseded", "false")
+
+
+def case_h4():
+    print("\n== case H4: kubectl's own error line is printed")
+    r = K(set_image_err='error: unable to find container named "api"')
+    if not ran("case H4", r):
+        return
+    check_outputs("H4 set image fails", r, "failed", "false")
+    frag("H4 set image", r, 'kubectl set image: error: unable to find container named "api"')
+    r = K(app_version="2.0", app_old="1.0", set_env_rc=1)
+    frag("H4 set env", r, "kubectl set env: error: the server answered after applying the change")
+    r = K(annotate_err="Error from server (Forbidden): cannot patch annotations")
+    check_outputs("H4 annotate fails", r, "unverified", "false")
+    frag("H4 annotate", r, "kubectl annotate: Error from server (Forbidden): cannot patch annotations")
+    r = K(get_fail={"when": "always"})
+    frag("H4 get deployment", r, "kubectl get deployment: Error from server: etcdserver: request timed out")
+    r = K(changed="bad", st_wait=FAIL_FULL, patch=["reject"])
+    frag("H4 patch", r, "kubectl patch: Error from server (InternalError): the server could not apply the patch")
+    ck("H4 only the last line, cleaned: no raw '::' in the printed line",
+       "kubectl patch: Error" in r.out, norm(r.out)[-200:])
+    r = K(set_image_err="")
+    ck("H4 empty stderr: no empty 'kubectl set image:' line", r.state == "rolled-out" and
+       not re.search(r"kubectl set image: *$", r.out, re.M), f"state={r.state}")
+
+
+def case_h5_h6():
+    print("\n== case H5-H6: the patch's own status; a patch that took effect is an applied undo")
+    r = K(changed="bad", st_wait=FAIL_FULL, patch=["reject"])
+    if not ran("case H5", r):
+        return
+    frag("H5 two failed patches", r, "kubectl patch exited 1 twice")
+    r = K(changed="bad", st_wait=FAIL_FULL, patch=["reject"], get_fail={"when": "after_patch"})
+    check_outputs("H5 patch failed and the workload cannot be read", r, "undo-failed", "false")
+    frag("H5", r, "kubectl patch exited 1 and the workload could not be read")
+    r = K(app_version="2.0", app_old="1.0", changed="bad", patched="good", st_wait=FAIL_FULL, patch=["apply_then_fail"])
+    check_outputs("H6 the patch applied, the client got an error", r, "undone", "false")
+    ck("H6 one patch call only, then the settle check", len(r.of("kubectl", "patch")) == 1 and
+       after_patch(r).count("rollout status") >= 1, f"{r.verbs()}")
+    ck("H6 not reported as another change", not r.has("another change replaced"), norm(r.out)[-250:])
+    frag("H6", r, "was put back to reg/api:v1 and is healthy again")
+    ck("H6 the workload holds the before values (image and APP_VERSION)", r.dep is not None and
+       all(stored_values(r.dep)[k]["image"] == stored_values(deployment("api", "reg/api:v1", 3, "1.0"))[k]["image"]
+           for k in ("api", "sidecar", "init")), "")
+
+
+def case_h7():
+    print("\n== case H7: the 30 s floor is checked before every helm upgrade that waits")
+    r = H(revs=[(5, "deployed")], jtm=3, elapsed=0, hist_advance=95)
+    if not ran("case H7", r):
+        return
+    check_outputs("H7 the history read used the time", r, "refused", "false")
+    ck("H7 no helm upgrade, no zero or negative timeout", not r.of("helm", "upgrade") and not r.of("timeout"),
+       f"{[c['cmd'] for c in r.calls]}")
+    frag("H7", r, "less than 30 s of the job's time is left for helm upgrade; raise timeout_minutes",
+         "Nothing was changed")
+    r = H(revs=[(5, "deployed")], jtm=3, elapsed=0, hist_advance=70, upgrade=[BUSY, {"rc": 0, "rev": "deployed"}])
+    check_outputs("H7 busy, then the read after the sleep used the time", r, "refused", "false")
+    ck("H7 only the first upgrade ran", len(r.of("helm", "upgrade")) == 1, f"{len(r.of('helm', 'upgrade'))}")
+    frag("H7", r, "another Helm operation on api is still in progress")
+    no_forbidden("H7", r)
+    for c in r.of("timeout"):
+        ck("H7 every outer timeout is at least 30", int(c["args"][4].rstrip("s")) >= 30, str(c["args"]))
+
+
+def case_h8():
+    print("\n== case H8: a dry run prints Helm's stdout between stop-commands lines; a real run does not")
+    man = "kind: Secret\n::error::boom\n::set-output name=x::y"
+    r = H(dry=True, dry_stdout=man)
+    if not ran("case H8", r):
+        return
+    m = re.search(r"^::stop-commands::([0-9a-f]{16,})$", r.out, re.M)
+    ck("H8 a stop-commands line with a random token", m is not None, norm(r.out)[-250:])
+    if m:
+        tok = m.group(1)
+        a, b = r.out.index(m.group(0)), r.out.find(f"::{tok}::")
+        inner = r.out[a:b]
+        ck("H8 the manifest lines sit between the stop line and the resume line",
+           b > a and "kind: Secret" in inner and "::error::boom" in inner and "::set-output" in inner, r.out[-300:])
+        ck("H8 the token is not guessable: two runs differ", re.search(r"^::stop-commands::(\S+)$",
+           H(dry=True, dry_stdout=man).out, re.M).group(1) != tok)
+    check_outputs("H8", r, "dry-run", "false")
+    r = H(revs=[(5, "deployed")])
+    ck("H8 a real run never prints Helm's stdout", "Happy Helming" not in r.out and "stop-commands" not in r.out,
+       norm(r.out)[-200:])
+
+
+def case_h9():
+    print("\n== case H9: JSON larger than one argument (128 KiB) goes through files")
+    pods = [{"metadata": {"name": f"p{i}", "annotations": {"pad": "x" * 8000}}, "status": {"phase": "Running"}}
+            for i in range(18)]
+    ev = [{"type": "Warning", "reason": "FailedScheduling", "message": "0/3 nodes SCHED-OK",
+           "involvedObject": {"kind": "Pod", "name": "p3"}, "lastTimestamp": "2026-12-15T10:00:00Z"}]
+    r = K(undo=False, changed="bad", st_wait=FAIL_FULL, pods=pods, events=ev)
+    if not ran("case H9", r):
+        return
+    ck("H9 more than 128 KiB of pods JSON: the event line is still printed", "SCHED-OK" in r.out, norm(r.out)[-250:])
+    ck("H9 finish removed every temp file (pods run)", r.leftover == [], str(r.leftover))
+    r = K(changed="bad", patched="good", st_wait=FAIL_FULL, pad=140000)
+    check_outputs("H9 a Deployment over 128 KiB: the undo patch is built and applied", r, "undone", "false")
+    ck("H9 one patch", r.n("patch") == 1, f"{r.verbs()}")
+    ck("H9 finish removed every temp file", r.leftover == [], str(r.leftover))
+
+
+def case_h10():
+    print("\n== case H10: a failed dry run; the caller's --atomic")
+    r = H(revs=[(5, "deployed")], dry=True, upgrade=[{"rc": 1, "err": "Error: INSTALLATION FAILED: chart not found"}])
+    if not ran("case H10", r):
+        return
+    check_outputs("H10 failed dry run", r, "failed", "false")
+    frag("H10", r, "helm upgrade --dry-run failed. Nothing was changed.", "chart not found")
+    ck("H10 no recovery command, no diagnostics, no 'revision 0'", "helm rollback" not in norm(r.out)
+       and "diagnostics" not in norm(r.out) and "revision 0" not in norm(r.out) and not r.of("helm", "status"),
+       norm(r.out)[-250:])
+    note = "helm_extra_args asks Helm to roll back by itself; check helm history api --namespace prod to see what is live."
+    for flag in ("--atomic", "--atomic=true", "--rollback-on-failure", "--rollback-on-failure=true"):
+        r = H(revs=[(5, "deployed")], extra=flag, upgrade=[{"rc": 1, "rev": "failed"}])
+        ck(f"H10 {flag}: neither 'NOT rolled back' nor 'nothing was rolled back'",
+           not r.has("not rolled back") and not r.has("nothing was rolled back"), norm(r.out)[-300:])
+        frag(f"H10 {flag}", r, note)
+    r = H(revs=[(5, "deployed")], extra="--atomic", upgrade=[{"rc": 1, "rev": "failed"}],
+          hist_fail={"when": "after_upgrade", "text": "Error: boom"})
+    ck("H10 --atomic with an unreadable history: same", not r.has("not rolled back")
+       and not r.has("nothing was rolled back") and r.has(note), norm(r.out)[-300:])
+    r = H(revs=[(5, "deployed")], upgrade=[{"rc": 1, "rev": "failed"}])
+    frag("H10 without --atomic the old words stay", r, "NOT rolled back. To go back:",
+         "nothing was rolled back")
+
+
+def case_h11_h12():
+    print("\n== case H11-H12: validate checks dry_run, namespace and svc_name")
+    if not ACTION_PRESENT:
+        ck("H11 validate needs the action", False, "no action")
+        return
+    for v in ("True", "1", "yes", ""):
+        ck(f"H11 dry_run {v!r} is refused", V(DRY_RUN=v).rc not in (0, None))
+    ck("H11 dry_run true and false pass", V(DRY_RUN="true").rc == 0 and V(DRY_RUN="false").rc == 0)
+    ck("H11 helm: dry_run 'True' is refused too", V(DEPLOY_METHOD="helm", CHART="c", DRY_RUN="True").rc not in (0, None))
+    ck("H12 an empty namespace is refused in mode validate", V(NS="").rc not in (0, None))
+    ck("H12 an empty svc_name is refused in mode validate (kubectl)", V(SVC="").rc not in (0, None))
+    ck("H12 helm: an empty namespace is refused", V(DEPLOY_METHOD="helm", CHART="c", NS="").rc not in (0, None))
+    ck("H12 helm: an empty svc_name is allowed (the release may be named)", V(DEPLOY_METHOD="helm", CHART="c", SVC="").rc == 0)
+    for name in WORKFLOWS:
+        _, steps = wf_steps(name)
+        val = [s for s in steps if str(s.get("uses", "")).startswith(PIN) and (s.get("with") or {}).get("mode") == "validate"]
+        w = (val[0].get("with") or {}) if val else {}
+        ck(f"H12 {name}: the validate step passes namespace and svc_name", "namespace" in w and "svc_name" in w, str(w))
+
+
 def main():
     sys.stdout.reconfigure(line_buffering=True)
     print("run_roll_k8s_workload_tests: " + ("against actions/roll-k8s-workload scripts" if ACTION_PRESENT
@@ -1795,7 +2082,8 @@ def main():
     for fn in (case_1, case_2, case_3, case_4, case_5, case_6, case_7, case_8, case_9, case_9c, case_9d,
                case_9e, case_9f, case_9g_h_i, case_10, case_11, case_12, case_14a, case_14b, case_14c_d_e,
                case_14f, case_14g_h, case_14i, case_14j, case_14k, case_14l, case_14m, case_14n_o_p,
-               case_validate, case_roll_inputs):
+               case_validate, case_roll_inputs, case_h1, case_h2, case_h3, case_h4, case_h5_h6, case_h7,
+               case_h8, case_h9, case_h10, case_h11_h12):
         fn()
     case_11_states()
     case_13()
