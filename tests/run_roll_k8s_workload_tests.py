@@ -2214,6 +2214,9 @@ def case_p5():
     r = f('could not get information about the resource Ingress "api" in namespace "prod": ingresses "api" ' +
           who % ("get", "ingresses"))
     check_outputs("P5 the read just before the apply was refused", r, "failed", "false")
+    for hook, state in (("pre-upgrade", "failed"), ("pre-install", "failed"), ("post-upgrade", "unverified")):
+        r = f(f"{hook} hooks failed: jobs.batch " + who % ("list", "jobs"))
+        check_outputs(f"P5 {hook} hooks failed on a refused read", r, state, "false")
     r = f('pods "api" is forbidden: exceeded quota: q')
     check_outputs("P5 a quota refusal", r, "failed", "false")
     r = f("replicasets.apps " + who % ("list", "replicasets"), extra="--atomic")

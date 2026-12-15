@@ -254,7 +254,8 @@ notice_before_wait() {
 
 # wait_rollout <wait|settle> <seconds>: runs `rollout status` again until it passes or the time is up.
 # Only in mode wait does a new ProgressDeadlineExceeded end it early. WAIT_OK, WAIT_END (passed, deadline,
-# time) and WAIT_LINE are the result. Sleeps never exceed the time left; --timeout is never below 1.
+# time) and WAIT_LINE are the result. --timeout is never below 1. Slow reads and the last ask can carry the
+# total a few seconds past <seconds>; the job's budget keeps 60 s for that.
 # With 5 s or less left it sleeps only until 2 s are left and then always asks once more, so a rollout that
 # becomes healthy in the last seconds is seen. `last`: 0 not there yet, 1 that ask is owed, 2 it was made; after
 # it, a call that fails at once is repeated each second until the time is up.

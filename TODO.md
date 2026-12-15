@@ -238,6 +238,10 @@ Found while building `plans/2026-12-15-gke-rollout-wait.md`; none built there. U
       run with Google login (a `dry_run` deploy in a calling repository, by its owning session); the same
       run also checks that every later gcloud step reads the new path.
       (`.github/workflows/deploy-gke-service.yml`, `.github/workflows/deploy-cloud-run.yml`)
+- [ ] **`--dry-run` in `helm_extra_args` with `dry_run` false and `rollout_timeout_seconds: 0` is a green deploy that
+      changed nothing**, and the workflow then records a GitHub Deployment for it. With a wait the same flag is red
+      (`unverified`). Refuse it and point at the `dry_run` input; that is a new refusal, so decide the release
+      level first. (`actions/roll-k8s-workload/helm-args.sh`)
 - [ ] **Two rollouts per deploy when `app_version` is set** (the image and the `APP_VERSION` env change are two
       patches). (`actions/roll-k8s-workload/`)
 - [ ] **`azure/setup-helm` pins no Helm version in four workflows**, so the Helm major is whatever the action

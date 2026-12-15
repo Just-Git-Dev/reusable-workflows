@@ -305,13 +305,15 @@ Nothing is rolled back automatically. The run waits, goes red, and prints how to
 5. **Any other exit: red, and the recovery command.** State `failed`. State `unverified` instead when
    revision `L+1` is **seen in the history read after the failure** and Helm's error is a **refused
    read**: it says "forbidden", every refused verb in it is `get`, `list` or `watch`, and it does not
-   say "could not get information about the resource". Helm applied the release but was not
+   say "could not get information about the resource", "pre-upgrade hooks failed" or "pre-install hooks
+   failed". Helm applied the release but was not
    allowed to check it, so the workload may be healthy while Helm's history shows the revision as
    failed: "Helm applied revision `<L+1>` but was **not allowed to check it**: it needs read access
    to every kind in the chart, including **ReplicaSets**." The number is never printed from an
    unknown `L`. A refused write ("cannot create resource ...") is state `failed`: Helm did not apply
    the whole release. So is "could not get information about the resource": Helm reads each object
-   just before it applies it, and that read was refused.
+   just before it applies it, and that read was refused. So are the two hook errors: those hooks run
+   before Helm applies anything.
 
    What the run may say about new revisions depends on what it could read after the failure:
    - The history was read after the failure, `L` is known, and its newest revision is not above `L`:
@@ -529,7 +531,7 @@ shows up after the change, as state `unverified`.
 | `helm history` | The release records `helm upgrade` already reads |
 
 A Helm deployer that lacks read access to ReplicaSets goes red with state `unverified`. It needs that
-access, or the caller can pass `--wait=hookOnly`.
+access, or the caller can pass `--wait=false`.
 
 Google's predefined `roles/container.developer` holds all of these.
 

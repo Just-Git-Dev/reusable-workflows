@@ -2,8 +2,9 @@
 
 ## Index
 
-207 entries total — 73 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+208 entries total — 74 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-15` — [roll-k8s-workload: the ten findings of the second v8.0.0 review (patch, v8.0.1)](#2026-12-15--roll-k8s-workload-the-ten-findings-of-the-second-v800-review-patch-v801)
 - `2026-12-15` — [X3: deploy-gke-service and promote-image refuse reserved tag names](#2026-12-15--x3-deploy-gke-service-and-promote-image-refuse-reserved-tag-names)
 - `2026-12-15` — [X2: the forward-only guard refuses when GitHub's API cannot be read (deploy-gke-service, promote-image)](#2026-12-15--x2-the-forward-only-guard-refuses-when-githubs-api-cannot-be-read-deploy-gke-service-promote-image)
 - `2026-12-15` — [X1: the Google credentials file is moved out of the Docker build context (deploy-gke-service, deploy-cloud-run)](#2026-12-15--x1-the-google-credentials-file-is-moved-out-of-the-docker-build-context-deploy-gke-service-deploy-cloud-run)
@@ -211,6 +212,22 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-15 — roll-k8s-workload: the ten findings of the second v8.0.0 review (patch, v8.0.1)
+
+**Symptom.** v8.0.0 shipped with ten known findings, none a false green, a wrong undo or a zero timeout. The three that mattered: (1) `promote-image` wrote the target tag and only then refused a flag in `helm_extra_args`, saying "Nothing was changed"; (2) the usage example in the docs was refused by the action itself; (3) a direct caller without `started_at` retried a busy Helm release until the job died. The rest: a rollout healthy in the last seconds of the wait was red; a refused write was reported as "applied but not allowed to check"; `--atomic=1` was not recognised; a lost undo request was reported as "not applied" when nobody knew; two tests proved nothing; the docs offered `--wait=hookOnly` without a version; and `--dry-run=none` in `helm_extra_args` could turn a dry run into a real upgrade.
+
+**Root cause.** Mostly one: `mode: validate` and `mode: roll` each had their own idea of a valid input, so a check added to one was missing from the other. The others are single wrong rules, each named in the contract now.
+
+**Why it wasn't caught.** The tests ran the scripts with a hand-written environment, so nothing compared what `action.yml` and the workflows pass with what a script needs, and nothing ran the docs' example.
+
+**Fix.** `helm-args.sh` is the one reader of `helm_extra_args`, used by both modes, and the four workflows pass `helm_release`, `helm_extra_args` and `dry_run` to the validate step. An unknown budget bounds the busy retry by `rollout_timeout_seconds`. The wait always asks once more in its last seconds. "Applied but not allowed to check" needs a refused `get`, `list` or `watch`, no refused write, and not Helm's own read before an apply ("could not get information about the resource", `pkg/kube/client.go` in Helm 3.19.0 and 4.0.0).
+
+**Two choices that differ from the review.** Under `dry_run`, `--dry-run=client`, `=server` and `=true` in `helm_extra_args` still pass; only values that may not be a dry run are refused, because `--dry-run=server` worked in v8.0.0 and a patch must not break it. And `--wait=hookOnly` is not "Helm 4 only": Helm 4.0.x refuses it too. It needs 4.1.0 or later (read from `pkg/cmd/flags.go` at 19 tags, 4.0.0 to 4.3.3).
+
+**Stricter for direct callers of the action (found by the review of this fix).** A Helm caller that uses the action itself, not one of the four workflows, can now be refused by `mode: validate` where v8.0.0 passed: when the release is named only on the roll step, or when `dry_run: true` is set only on the roll step and `helm_extra_args` on both holds a flag that is allowed only in a dry run. The fix for the caller is to pass the same Helm inputs to both steps. The action cannot tell "not passed" from "passed empty", so it cannot warn the one and refuse the other without a new input. The release notes must name this.
+
+**Prevention.** Cases P1-P10 in `tests/run_roll_k8s_workload_tests.py`. P1 builds the validate step's environment from `action.yml` itself and compares each workflow's validate and roll inputs; P2 runs the docs' example. Eleven mutants, each putting one old defect back, were run once by hand; the suite goes red on every one.
 
 ## 2026-12-15 — X3: deploy-gke-service and promote-image refuse reserved tag names
 

@@ -123,11 +123,14 @@ atomic_note() {
 # refused_read: succeeds when Helm's error is a refused READ, so the release was applied and only the check
 # failed. Kubernetes writes `... is forbidden: User "x" cannot <verb> resource "y" ...`. One refused write means
 # the release was not applied in full. "could not get information about the resource" is the read Helm makes
-# just before it applies an object, so that object was not applied either.
+# just before it applies an object, so that object was not applied either. Pre-upgrade and pre-install hooks run
+# before Helm applies anything.
 refused_read() {
   local verb seen=1
   [[ "$UPGRADE_ERR" == *forbidden* ]] || return 1
-  if [[ "$UPGRADE_ERR" == *"could not get information about the resource"* ]]; then return 1; fi
+  case "$UPGRADE_ERR" in
+    *"could not get information about the resource"* | *"pre-upgrade hooks failed"* | *"pre-install hooks failed"*) return 1 ;;
+  esac
   while read -r _ verb; do
     case "$verb" in
       get | list | watch) seen=0 ;;

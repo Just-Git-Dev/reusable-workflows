@@ -216,7 +216,7 @@ result.
 | helm `--wait` (new) | read access to every kind the chart creates, **including ReplicaSets** |
 
 A helm deployer that works today can go red until it may read ReplicaSets. The
-alternative is `--wait=hookOnly` in `helm_extra_args`, which turns the wait off.
+alternative is `--wait=false` in `helm_extra_args`, which turns the wait off.
 Google's predefined `roles/container.developer` holds all of these.
 
 Set `enforce_forward_only: true` (with `environment`) to **reject an out-of-order
