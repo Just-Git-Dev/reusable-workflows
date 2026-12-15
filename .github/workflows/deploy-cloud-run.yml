@@ -323,6 +323,11 @@ jobs:
             echo "::error::tag '$TAG' is not a vX.Y.Z semver tag (set require_semver:false to allow)" >&2
             exit 1
           fi
+          # With a prebuilt 'image' digest no tag is written, so its name does not matter.
+          if [ -z "$IMAGE" ] && [[ "$TAG" =~ ^(k[0-9]+-|proven-|noworkload-) ]]; then
+            echo "::error::image_tag '$TAG' starts with a reserved prefix (k<digits>-, proven- or noworkload-). Choose another tag." >&2
+            exit 1
+          fi
           BASE="${REGION}-docker.pkg.dev/${PROJECT}/${GAR_REPO}/${IMAGE_NAME}"
           REF="${IMAGE:-${BASE}:${TAG}}"
           # tags is a newline-separated list for docker/build-push-action.

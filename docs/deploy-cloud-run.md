@@ -80,7 +80,7 @@ Two things this depends on, both worth confirming per repo before converting:
 | `gar_repo` | input (req) | — | Artifact Registry repo (e.g. `backend`) |
 | `image_name` | input (req) | — | image name in the repo (may differ from service) |
 | `service` | input | `''` | Cloud Run service name. **Required unless `build_only: true`** |
-| `image_tag` | input | `''` | tag to build/deploy; empty ⇒ triggering ref name |
+| `image_tag` | input | `''` | tag to build/deploy; empty ⇒ triggering ref name. Names starting with `k<digits>-`, `proven-` or `noworkload-` are reserved and refused (not checked when `image` is set, because then no tag is written) |
 | `checkout_ref` | input | `''` | git ref to build from; empty ⇒ the resolved image tag. Set it when the image tag isn't a git ref (e.g. app-version `0.1.8` vs git tag `v0.1.8`) |
 | `require_semver` | input | `true` | reject a non-`vX.Y.Z` tag |
 | `also_tag_latest` | input | `true` | also push `:latest` |

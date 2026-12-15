@@ -499,6 +499,16 @@ RESERVED_ROWS = (
      {"REGION": "r", "GAR_PROJECT": "p", "GAR_REPO": "repo", "IMAGE_NAME": "img",
       "SOURCE_TAG": "src", "REQUIRE_SEMVER": "false", "WAIT_SECONDS": "0",
       "TIMEOUT_MINUTES": "30", "GITHUB_REF_NAME": ""}),
+    ("deploy-cluster-keyed", WORKFLOWS / "deploy-cluster-keyed.yml", "deploy", "Resolve image ref",
+     "IN_TAG", "image_tag",
+     {"REGISTRY_TYPE": "gcr", "IN_REGISTRY": "", "REGISTRY_PROJECT": "p", "REGISTRY_REPO": "",
+      "IN_IMAGE_NAME": "", "SVC_NAME": "api", "GITHUB_SHA": "a" * 40}),
+    # require_semver false: with it on, the semver check already refuses these names.
+    ("deploy-cloud-run", DEPLOY, "deploy", "Resolve tag + image ref",
+     "IN_TAG", "image_tag",
+     {"FALLBACK_TAG": "v1.2.3", "REQUIRE_SEMVER": "false", "REGION": "r", "PROJECT": "p", "GAR_REPO": "repo",
+      "IMAGE_NAME": "img", "ALSO_LATEST": "false", "BUILD_ONLY": "false", "SERVICE": "svc", "IMAGE": "",
+      "DOCKER_TARGET": "", "BUILD_ARGS": ""}),
 )
 
 
@@ -520,11 +530,20 @@ def reserved_tag_cases():
                   r["rc"] == 0 and "reserved prefix" not in r["out"], f"rc={r['rc']} {r['out']}")
         r = run_body(body, {**extra, var: ""})
         if name == "image_tag":
-            check(f"{label}: an empty {name} passes (falls back to the SHA)",
+            check(f"{label}: an empty {name} passes (falls back to the SHA or the ref name)",
                   r["rc"] == 0 and "reserved prefix" not in r["out"], f"rc={r['rc']} {r['out']}")
         else:
             check(f"{label}: an empty {name} is not refused as reserved (existing empty check)",
                   "reserved prefix" not in r["out"], f"rc={r['rc']} {r['out']}")
+    label, wf, job, step, var, name, extra = RESERVED_ROWS[-1]
+    body = extract_step(step, wf, job)
+    r = run_body(body, {**extra, var: "", "FALLBACK_TAG": "proven-api"})
+    check(f"{label}: a reserved ref name used as the tag is refused too",
+          r["rc"] == 1 and "reserved prefix" in r["out"], f"rc={r['rc']} {r['out']}")
+    r = run_body(body, {**extra, var: "proven-api",
+                        "IMAGE": "r-docker.pkg.dev/p/repo/img@sha256:" + "a" * 64})
+    check(f"{label}: with a prebuilt image digest no tag is written, so the name is not checked",
+          r["rc"] == 0 and "reserved prefix" not in r["out"], f"rc={r['rc']} {r['out']}")
 
 
 REF = "Resolve tag + image ref"

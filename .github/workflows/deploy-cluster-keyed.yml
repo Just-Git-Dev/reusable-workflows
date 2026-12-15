@@ -299,6 +299,10 @@ jobs:
           fi
 
           TAG="${IN_TAG:-$GITHUB_SHA}"
+          if [[ "$TAG" =~ ^(k[0-9]+-|proven-|noworkload-) ]]; then
+            echo "::error::image_tag '$TAG' starts with a reserved prefix (k<digits>-, proven- or noworkload-). Choose another tag." >&2
+            exit 1
+          fi
           {
             echo "registry=$REG"
             echo "image=${BASE}:${TAG}"

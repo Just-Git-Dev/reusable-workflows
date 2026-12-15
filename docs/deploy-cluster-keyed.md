@@ -46,7 +46,7 @@ clouds — never overwrite one another.
 
 | Group | Inputs |
 |---|---|
-| registry | `registry_type` (req), `image_registry`, `registry_project`, `registry_repo`, `registry_region`, `image_name` (⇒ `svc_name`), `image_tag` (⇒ SHA) |
+| registry | `registry_type` (req), `image_registry`, `registry_project`, `registry_repo`, `registry_region`, `image_name` (⇒ `svc_name`), `image_tag` (⇒ SHA; names starting with `k<digits>-`, `proven-` or `noworkload-` are reserved and refused) |
 | cluster | `cluster_type` (auto), `cluster_name`, `cluster_region`, `cluster_project`, `azure_resource_group` |
 | deploy | `namespace` (req), `svc_name` (req), `workload_type` (`deployment`\|`cron`), `deploy_method` (`kubectl`\|`helm`), `helm_*`, `app_version` |
 | rollout | `rollout_timeout_seconds` (number, `300`): longest wait for the new pods to come up. `0` = do not wait: green with a warning, nothing is ever put back. A healthy service that needs longer must raise it. `undo_on_failure` (boolean, `true`): **kubectl only**; when the rollout is proven failed, put the earlier image and `APP_VERSION` back. `false` = go red and leave the workload as it is. No effect on helm. See [What a green run means](#what-a-green-run-means) |

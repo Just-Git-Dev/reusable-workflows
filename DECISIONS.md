@@ -218,7 +218,7 @@
 
 **Why.** Owner addition, 2026-12-15: a later design will use those prefixes for its own tags. Refusing a name that worked before belongs in a major release, so it ships in v8.0.0.
 
-**Scope, and an open question.** X3 covers `deploy-gke-service` and `promote-image` only, because the approved plan names those two. `rollback-service` is rightly out (it writes no tag, and refusing a `rollback_tag` could block a rollback), and so is `promote-image`'s `source_tag`. Open owner question: whether `deploy-cluster-keyed` (`image_tag`) and `deploy-cloud-run` (`image_tag`) follow. Both write a caller's tag, so a reserved name can still be created through them today. This is recorded in `TODO.md` under "Decisions needed"; nothing was built for it.
+**Scope, widened the same day.** The approved plan named `deploy-gke-service` and `promote-image`. Owner ruling, 2026-12-15: `deploy-cluster-keyed` and `deploy-cloud-run` refuse the same names in `image_tag`, in this same major, because both also write a caller's tag and adding the refusal later would need another major. So all four workflows that write a caller-chosen tag refuse them. In `deploy-cloud-run` the resolved tag is checked, the ref-name fallback included, except when `image` names a prebuilt digest: then no tag is written. `rollback-service` is out (it writes no tag, and refusing a `rollback_tag` could block a rollback), and so is `promote-image`'s `source_tag`.
 
 **Tests.** `tests/run_deploy_env_tests.py`: per workflow, the three prefixes refused, `k8s-x`, `kiosk-1`, `v1.2.3`, a 40-hex SHA and `Proven-x` pass, empty input passes. The promote cases run with `REQUIRE_SEMVER=false`; with the default `true` the semver check already refuses these names and the test would be green on the old file.
 

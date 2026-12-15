@@ -274,10 +274,6 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
   inputs default to empty (= the workflow's own default) and a chain passes them on as they came.
   Needed before group 0 adds the override inputs. Text: `plans/2026-12-11-workflow-contract.md`,
   "PR-5: owner questions".
-- **X3 reserved tag names: do `deploy-cluster-keyed` and `deploy-cloud-run` follow?** v8.0.0 refuses `k<digits>-`,
-  `proven-` and `noworkload-` tags in `deploy-gke-service` (`image_tag`) and `promote-image` (`target_tag`) only.
-  `image_tag` of the other two also writes a caller's tag, so a reserved name can still be created through
-  them. Open; nothing built. Text: DECISIONS "X3: deploy-gke-service and promote-image refuse reserved tag names".
 - **PR5-Q1: should a chain workflow check all its callees' permissions at its start?** Blocks
   nothing today (recommended: no, each workflow checks itself). Same section of the plan.
 
