@@ -33,7 +33,9 @@ The workflow never deletes a service account, never creates a key and never gran
 
 F6 also owns the runtime accounts. It accepts `<d>-run` beside `<d>-deployer`, each only for a
 `cloud_run: <d>` in the register, and the register must list both for every service. Any other name is
-still refused. `create-service-account` writes the description as `[project-owned] ` plus the
+still refused. The name rule is a new function, used only in the mode
+(`repos_protected.is_project_owned_name`); `is_project_sa` stays as it is, because F5 uses it too.
+`create-service-account` writes the description as `[project-owned] ` plus the
 register's text.
 
 | Live state of a registered name | Enforce | Report |
@@ -46,11 +48,13 @@ register's text.
 The refusal reads:
 
 ```
-error: payments-api-run: an account of this name already exists and is not marked [project-owned]: F6 never adopts an account. Rename the service in the register, or have the account's owner retire it first
+error: payments-api-run: an account of this name already exists and is not marked [project-owned]: F6 never adopts an account. Rename the service in the register, have the account's owner delete it first, or put the marker back if F6 made it
 ```
 
-It is not retried and there is no flag to override it. If a person removed the marker from an account
-F6 made, the same error appears; the project's owner puts the 16 bytes back by hand.
+It is not retried and there is no flag to override it. The last case is an account F6 made whose
+marker a person removed: the project's owner puts the 16 bytes back by hand. After a deletion F6 can
+create the name again at once; it is a new identity
+([§12.7](repos-register.md#127-turning-it-on-or-off)).
 
 **Marked accounts the register does not list.** After the registered entries, F6 lists every live
 account whose description starts with the marker and whose name is not in `service_accounts:`, sorted
@@ -63,55 +67,30 @@ the warnings do not change the exit code, so a leftover account cannot block a b
 the mode the fetch step fails when the live list does not contain the workflow's own `service_account`:
 `error: register: the live account list of <project> does not hold <repo-admin email>: the read cannot be trusted`.
 
-**Second check before writing.** The apply step re-checks the whole plan, from the register and not
-from the planner: a write must name a `<d>-run` or `<d>-deployer` of a registered service, and a
-created or updated description must start with the marker. One bad action means nothing is applied.
-Without the key the check stays `-deployer` only.
+**Second check before writing.** The Plan step writes `owned.json` from the register, not from the
+planner's output: `{"names": ["payments-api-deployer", "payments-api-run", ...]}`, the `<d>-run` and
+`<d>-deployer` of every `cloud_run`. Without the key it writes `{}`. The apply step checks the whole
+plan against it before the first write. Every create or update must name an account in `names`, and
+every description it writes must start with the marker. Else nothing is applied:
+`::error::refusing <n> write(s) on an account the register does not own, or with a description that lacks the marker; nothing applied`.
+With no file, or no `names` in it, today's check holds (`-deployer` only, today's message).
 
-## The weekly report run
+<a id="report_only"></a>
 
-The access side's audit counts marked accounts as the project's and does not judge them, so this run
-is what notices one that nobody registered. It is the same workflow with `report_only: true` (added in
-v8.2.0).
+## The weekly report run (`report_only`)
 
-`report_only: true` treats every entry as `mode: report`, whatever the register says. It can only
-lower a run to a report; nothing can raise one, so moving to `enforce` still takes a register change
-([repos-register.md §4](repos-register.md#4-report-vs-enforce)). The apply step does not run. It works
-without the mode too; there it simply finds no `unregistered-account`.
+`report_only: true` (added in v8.2.0) never writes and fails on a finding. F5, F6, F7 and F8 all have
+it, and one weekly caller runs the four: meaning, exit codes and caller are in
+[repos-register.md §12.8](repos-register.md#128-report_only-and-the-weekly-run).
 
-The job summary starts with
-`Examined **N** registered and **M** live service account(s); **D** difference(s), **U** marked but not registered.`
-and then lists every plan entry.
+For F6 the findings are a `drift` and, in the mode, an `unregistered-account`. The access side's audit
+counts marked accounts as the project's and does not judge them, so this run is what notices one that
+nobody registered. The job summary starts with
+`Examined **N** registered and **M** live service account(s); report_only: **D** difference(s), **X** extra.`
 
-| Exit code of a `report_only` run | When |
-|---|---|
-| `0` | every registered account is `in-sync` and no marked account is unregistered |
-| `1`, after the summary is written | at least one `drift` or one `unregistered-account`; the error is `report_only: <D> difference(s), <U> marked account(s) not in the register` |
-| `1`, no plan | the register is refused, a registered name is held by an unmarked account, or the live list cannot be trusted |
-
-It fails, where a normal run only warns, because nobody reads the summary of a green weekly run.
-With `report_only: false` (the default) exit codes are as before.
-
-```yaml
-name: service-accounts-weekly
-on:
-  schedule: [{cron: '17 4 * * 1'}]
-  workflow_dispatch:
-permissions:
-  contents: read
-  id-token: write
-jobs:
-  report:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-service-accounts.yml@vX.Y.Z
-    with:
-      workload_identity_provider: projects/123/locations/global/workloadIdentityPools/p/providers/github
-      service_account: repo-admin@example-proj.iam.gserviceaccount.com
-      project_id: example-proj
-      report_only: true
-```
-
-A scheduled run uses the default branch, so it passes the "`main` only" check. If the `repo-admin`
-environment has required reviewers, the weekly run waits for one.
+Without the mode F6 plans no `unregistered-account`. If a live account carries the marker all the same
+(the key was taken out of the register), a `report_only` run warns once per account, from the fetch
+step so that it shows even when the register is refused, and the exit code does not change: `<name> is marked [project-owned] but the register does not set defaults.accounts: project-owned`.
 
 ## Modes
 
@@ -127,7 +106,7 @@ the write actions run in plan order and the first failure stops the job.
 | `service_account` | yes | | the repo-admin SA email |
 | `project_id` | yes | | GCP project the service accounts live in |
 | `register_path` | no | `repos.yaml` | register file in the caller repo |
-| `report_only` | no | `false` | added in v8.2.0: boolean; `true` reports only and fails on a finding ([The weekly report run](#the-weekly-report-run)) |
+| `report_only` | no | `false` | added in v8.2.0: boolean; `true` reports only and fails on a finding ([The weekly report run](#report_only)) |
 | `environment` | no | `repo-admin` | GitHub environment holding the approval gate |
 
 ## Caller example

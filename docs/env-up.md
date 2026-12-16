@@ -107,8 +107,10 @@ So "report → enforce" is the **project's one-time adoption step** (a register 
 report run), done once per project, before its first `env-up`. A project already in `enforce`
 for prod brings up every new environment in `enforce` directly, which is ruling 24's "stage is born
 in the end state". The doctor refuses a run whose register would make the chain a no-op
-(checks A5a and A5b). This keeps the existing rule; nothing is superseded. (F6's `report_only` input,
-added in v8.2.0, can only lower a run to a report, never raise one, and env-up does not pass it.)
+(checks A5a and A5b). This keeps the existing rule; nothing is superseded. (The `report_only` input of
+F5 to F8, added in v8.2.0, can only lower a run to a report, never raise one, and env-up does not pass
+it.) In `accounts: project-owned` there is no report step first: the register starts in `enforce`
+([repos-register.md §12.7](repos-register.md#127-turning-it-on-or-off)).
 
 **D3. One register; F5-F8 act on one environment per call, F9 on all.** The register (`repos.yaml`) is project-wide; what
 changes per environment is the GCP project (`project_id`, `project_number`, `pool`) and the
@@ -198,22 +200,33 @@ The order, with what each step does in the mode:
 | 1 | F9 | unchanged |
 | 2 | F6 | creates `<d>-run` and `<d>-deployer`, marked |
 | 3 | F5 | login links on `<d>-deployer`; waits for an account F6 just made |
-| 4 | F7 | per service: who may act as `<d>-run`, then the placeholder service, then its grants, then `public` or `invokers`; waits for a new account or grant |
-| 5 | F8 | unchanged; a missing `<d>-run` is an error |
+| 4 | F7 | who may act as each `<d>-run`, for all services; then per service the placeholder, its grants, then `public` or `invokers`; waits for a new account or grant |
+| 5 | F8 | unchanged, but a missing `<d>-run` is an error; waits for a new account |
 | 6, 7 | domain mappings, Turnstile | unchanged |
-| 8 | verdict | V1 also covers `<d>-run`; V2 reads the lines F7 wrote |
+| 8 | verdict | V1 also covers `<d>-run`; V2 reads the lines F7 wrote; waits for both |
 
-- **The first run ends green.** D6 does not apply: no line is left for the access side to add, so
-  there is no second access run and no second env-up.
-- **Waiting is the called workflow's job.** F5 and F7 try 6 times, 20 seconds apart, then fail naming
-  propagation ([§12.5](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation)). env-up
-  adds no retry. A run that stops there is started again and converges: each step plans only what is
+- **The first run normally ends green.** D6 does not apply: no line is left for the access side to
+  add, so there is no second access run. Only a propagation delay over 7 minutes, or a real fault,
+  stops it.
+- **Waiting: 22 tries, 20 seconds apart (7 minutes), one progress line a minute**
+  ([§12.5](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation)). F5, F7 and F8 wait
+  inside their own jobs. The verdict waits for V1 and V2 in the same way, with one shared count: each
+  round reads the account list and the `<d>-run` policies that are not complete yet, and the 22nd
+  round gives the V1 or V2 error. It ends as soon as both hold. V3 and V4 do not wait. The doctor does
+  not wait either: what it finds missing was never asked for by this run, and an answer after 7
+  minutes would help nobody. When the access side was applied only minutes ago, start env-up again.
+- **Job limits.** `doctor-github` (10 minutes) and `doctor-gcp` (15) stay. `verdict` goes from 15 to
+  30: 7 minutes of sleep plus 22 rounds of reads. F7's own limit goes to 60. A calling job has no
+  limit of its own to change.
+- A run that stops on propagation is started again and converges: each step plans only what is
   missing.
+- A login link can need the same few minutes before an app's first deploy or sync can use it. env-up
+  cannot test that; a first app run that is refused right after env-up is simply run again.
 - **A re-run on a finished environment writes nothing**, as in the default layout. Reported extras
   (an `unregistered-account` or `unregistered-binding`) are warnings: they do not fail env-up, and
   they are not writes.
-- env-up never passes `report_only` to F6. The weekly report is a separate caller
-  ([repos-service-accounts.md](repos-service-accounts.md#the-weekly-report-run)).
+- env-up never passes `report_only`. The weekly report of F5 to F8 is a separate caller
+  ([repos-register.md §12.8](repos-register.md#128-report_only-and-the-weekly-run)).
 - **Register facts.** `actions/env-up/register_facts.py` gains three read-only commands over the
   deploy register; the output of `services` and `a5` does not change. `accounts <register>` prints
   `project-owned`, or nothing. `act-as <register>` prints one `<d> <account>` line per
@@ -375,13 +388,25 @@ B7, B8 to B11. B5 and B6 are listed as skipped: `<d>-run` is F6's to create, and
 
 | # | Check | Detected by (read-only) | Fix printed |
 |---|---|---|---|
-| B4, in the mode | as above, and it also asks `iam.serviceAccounts.list` (F6 lists accounts) | the same `testIamPermissions` call | when `list`, `create` or `get` on `iam.serviceAccounts` is missing: "access-provisioning repo: `repo-admin` in `<P>`'s config needs `roles/iam.serviceAccountCreator`; run its Provision". Any other permission: the B4 fix above |
-| B12 | no wanted account name is taken by someone else | per `d`, for `d-run` and then `d-deployer`: `gcloud iam service-accounts describe <name>@P.iam.gserviceaccount.com --project P --format=json`. `NOT_FOUND` passes (F6 will create it). Found with a description that starts with `[project-owned] ` passes. Found without it fails | "`<name>` already exists in `<P>` and is not marked `[project-owned]`: rename the service in the register, or have the account's owner retire it first. F6 never adopts an account" |
-| B13 | every shared account the register names exists | for each name `register_facts.py outside-accounts` prints: `gcloud iam service-accounts describe`. `NOT_FOUND` fails. Skipped when there is none | "access-provisioning repo: declare `<name>` in `<P>`'s config and run its Provision (the register names it in `also_deployed_by` or `invokers`)" |
+| B4, in the mode | as above, and it also asks `iam.serviceAccounts.list` (F5 to F8 and B12 list accounts) | the same `testIamPermissions` call | when `list`, `create` or `get` on `iam.serviceAccounts` is missing, the **creator fix**: "access-provisioning repo: `repo-admin` in `<P>`'s config needs `roles/iam.serviceAccountCreator`; run its Provision". For any other permission: the B4 fix above, naming only those. Both kinds missing: one error line, the creator fix, then "; and ", then the B4 fix |
+| B12 | no wanted account name is taken by someone else | one read: `gcloud iam service-accounts list --project P --format=json`. Then per `d`, `d-run` and then `d-deployer`: not in the list passes (F6 will create it); in the list with a description that starts with `[project-owned] ` passes; in the list without it fails | "rename the service in the register, have the account's owner delete it first, or put the marker back if F6 made it. F6 never adopts an account" (found: "`<name>` already exists in `<P>` and is not marked `[project-owned]`") |
+| B13 | every shared account the register names exists | each name `register_facts.py outside-accounts` prints is in the list B12 read. Skipped when there is none | "access-provisioning repo: declare `<name>` in `<P>`'s config and run its Provision; if that ran minutes ago, start env-up again" (found: "`<name>` does not exist in `<P>`, and the register names it in `also_deployed_by` or `invokers`") |
 
-B12 asks before anything is written what F6 would refuse later, after F9 had already run. A read that
-fails for any other reason is `CANNOT-VERIFY`, as everywhere. That includes a name deleted in the last
-30 days: Google answers `PERMISSION_DENIED ... (or it may not exist)` for it.
+B12 asks before anything is written what F6 would refuse later, after F9 had already run. It fails as
+`CANNOT-VERIFY` with "the accounts of `<P>`" when the list cannot be read, and when the list does not
+hold `SA` itself (then nothing it says can be trusted). The fix printed for both is the creator fix.
+B13 makes no read of its own, so it has no `CANNOT-VERIFY`.
+
+**A name deleted in the last 30 days does not block env-up.** It is not in the list, so B12 passes
+and F6 creates it again, which Google allows. It is a new identity with none of the old roles
+([repos-register.md §12.7](repos-register.md#127-turning-it-on-or-off)). `describe` would answer
+`PERMISSION_DENIED ... (or it may not exist)` for such a name; that is why B12 reads the list.
+
+**Skipped checks.** In the mode B5 and B6 print `skip B5 (accounts: project-owned)` and
+`skip B6 (accounts: project-owned)`, and the summary gets its own line,
+`doctor: skipped (accounts: project-owned): B5 B6`. `skip` in `actions/env-up/lib.sh` takes the reason
+as an optional second argument. Without it the reason stays `no input`, so every line of today stays
+the same; B13 with no name to check uses that one.
 
 What the doctor deliberately does **not** check, and why:
 
@@ -409,9 +434,12 @@ no fix text names the access-provisioning repo:
 
 | # | Check | Detected by | Fix printed |
 |---|---|---|---|
-| V1 | `<d>-deployer` and `<d>-run` exist and are marked | `gcloud iam service-accounts describe` on each, `--format=json` | "F6 did not create it: read the f6 job log" |
-| V2 | every act-as line F7 writes is live | the policy of `d-run@P...` holds `roles/iam.serviceAccountUser` for `SA`, for `d-deployer@P...` and for each account `register_facts.py act-as` prints for `d` | "F7 did not write it: read the f7 job log, then re-run env-up" |
+| V1 | `<d>-deployer` and `<d>-run` exist and are marked | one `gcloud iam service-accounts list`, as in B12 | missing (found: "`<name>` does not exist in `<P>`"): "F6 did not create it: read the f6 job log". Not marked (found: "`<name>` exists in `<P>` but is not marked `[project-owned]`"): "the marker went away after the f6 job: put it back if F6 made the account, then re-run env-up". `CANNOT-VERIFY` ("the accounts of `<P>`"): "read the f6 job log, then re-run env-up" |
+| V2 | every act-as line F7 writes is live | the policy of `d-run@P...` holds `roles/iam.serviceAccountUser` for `SA`, for `d-deployer@P...` and for each account `register_facts.py act-as` prints for `d` | found: "`<account>` may not act as `<d>-run`"; fix: "F7 did not write it: read the f7 job log, then re-run env-up". `CANNOT-VERIFY` ("the policy of `<d>-run`"): the same fix |
 | V3 | as above | as above | "F7 did not create `<d>`: read the f7 job log, then re-run env-up" |
+
+V1 and V2 wait as D10 says. An unmarked account is not waited for. An error other than "not found" on
+the policy read is `CANNOT-VERIFY` at once.
 
 The closing line reads "every account, act-as line, service and secret is present in `<P>`". The
 verdict needs `SA` (the `service_account` input) in its step `env:` for V2. Callers (`public`,
@@ -559,21 +587,31 @@ per-test table. Add the runner to `make step-bodies`. Each case is first seen fa
 **Mode `accounts: project-owned` (D10, added in v8.2.0):**
 
 21. Key absent: cases 1 to 20 pass unchanged, and the output names neither B12 nor B13.
-22. Mode on, empty project (no `<d>-run`, no `<d>-deployer`, no service): the doctor passes, lists B5
-    and B6 as skipped, and the stub log holds no `get-iam-policy` on `<d>-run`.
-23. B12: `<d>-run` exists without the marker → fails B12 naming it; the same for `<d>-deployer`; both
-    marked → passes; a description `[project-owned]x` (no space) or `[Project-owned] x` → fails;
-    `PERMISSION_DENIED` → `CANNOT-VERIFY`.
-24. B13: a name in `also_deployed_by` that does not exist → fails B13 naming it; an `invokers` name
-    ending `-run` is not asked; no outside names → B13 skipped.
+22. Mode on, empty project (no `<d>-run`, no `<d>-deployer`, no service): the doctor passes, prints
+    `doctor: skipped (accounts: project-owned): B5 B6`, and the stub log holds no `get-iam-policy` on
+    `<d>-run`.
+23. B12: `<d>-run` in the list without the marker → fails B12 naming it; the same for `<d>-deployer`;
+    both marked → passes; a description `[project-owned]x` (no space) or `[Project-owned] x` → fails.
+    The list read is refused, or does not hold `SA` → `CANNOT-VERIFY` with the creator fix. The stub
+    log holds one `list` and no B12 `describe`.
+23a. A recently deleted `<d>-run`: not in the list, while the stub answers `describe` with
+    `PERMISSION_DENIED ... (or it may not exist)` → B3 and B12 pass.
+24. B13: a name in `also_deployed_by` that is not in the list → fails B13 naming it, without a sleep;
+    an `invokers` name ending `-run` is not asked; no outside names → `skip B13 (no input)`.
 25. B4 in the mode asks `iam.serviceAccounts.list`; without the key it does not. `list` missing → the
-    fix names `roles/iam.serviceAccountCreator`.
+    creator fix; `run.services.create` missing → today's fix; both missing → one `::error::` line with
+    both fixes, the creator fix first.
 26. Verdict in the mode: all lines present → exit 0; the line missing for `SA`, for the deployer, or
-    for an `also_deployed_by` account → V2, each with the F7 fix and no mention of the
-    access-provisioning repo; `<d>-run` missing → V1.
+    for an `also_deployed_by` account → V2 naming that account; `<d>-run` missing → V1; unmarked → V1
+    with the marker text and no wait; the policy read is refused → V2 `CANNOT-VERIFY`. No text in the
+    output holds "access-provisioning".
+26a. Verdict wait (`REPOS_RETRY_SLEEP_SECONDS=0`): the act-as line appears in round 5 → exit 0, two
+    progress lines; it never appears → 22 rounds, then one V2 error; V1 and V2 both late → still 22
+    rounds at most.
 27. Two registers: the key in the deploy register turns the mode on; the key only in the environment
     register does not.
-28. Order by `needs:` is the same as case 15; the F6 call passes no `report_only`.
+28. Order by `needs:` is the same as case 15; no call passes `report_only`; `verdict` has
+    `timeout-minutes: 30` and `SA` in its step `env:`.
 
 **Idempotence (DoD item "env-up re-run on a finished stage: zero writes"):** proven live, not in
 a step test: the second run on a finished environment shows `in-sync` only in every F-job summary,
