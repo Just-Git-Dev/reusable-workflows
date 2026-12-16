@@ -1,6 +1,8 @@
-Planned for v8.1.0, not released: no workflow calls this action yet, and the key format is fixed only from v8.1.0.
-
 # image-key
+
+Available from v8.1.0, which also fixes the key format. No reusable workflow calls this action yet:
+you can call it from your own workflow, but `deploy-gke-service` and `promote-image` do not look for
+an image by its key.
 
 A **composite action** that computes a **content key** for a Docker image: a short name that
 depends on what a commit gives a build. Two commits that send Docker the same files, with the same
