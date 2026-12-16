@@ -232,11 +232,9 @@ Found while building `plans/2026-12-15-gke-rollout-wait.md`; none built there. U
 - [ ] **`make shellcheck` scans only `actions/`, not `tests/live/`**, so `tests/live/roll_k8s_live.sh` is never
       shellchecked. Widen the file list in the `shellcheck` target (keep its zero-files guard).
       (`Makefile`, `tests/live/roll_k8s_live.sh`)
-- [ ] **X1 cleanup check: does the login action's own cleanup delete the credentials file at its new path?**
-      Not verified. `deploy-gke-service` and `deploy-cloud-run` now move `gha-creds-*.json` to
-      `$RUNNER_TEMP` after login, and the action's after-step may look for it at the old path. Needs one real
-      run with Google login (a `dry_run` deploy in a calling repository, by its owning session); the same
-      run also checks that every later gcloud step reads the new path.
+- [x] **Closed 2026-12-16: the login action's own cleanup deletes the credentials file at its new path.**
+      Read in the logs of three green runs of `deploy-cloud-run` v8.0.1 in a calling organisation
+      (`DECISIONS.md`, entry X1). `deploy-gke-service` has the same move step but has not run for real yet.
       (`.github/workflows/deploy-gke-service.yml`, `.github/workflows/deploy-cloud-run.yml`)
 - [ ] **`--dry-run` in `helm_extra_args` with `dry_run` false and `rollout_timeout_seconds: 0` is a green deploy that
       changed nothing**, and the workflow then records a GitHub Deployment for it. With a wait the same flag is red
@@ -307,6 +305,22 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
       `probe.health_body` uptime check (opt-in, it keeps instances warm), the `gofr-http-client` /
       `gofr-pubsub` / `gofr-cron` packs once their metrics exist to verify against, `absence`,
       raw `promql:` (GMP-only), the drift WARN for hand-written policies, and `render_dynatrace`.
+- [ ] `actions/image-key/key.py` — run the base-image check against BuildKit's own parser in CI, on the
+      current stable release, as `buildx-live` does for the matcher. Done once by hand for v0.35.2
+      (2026-12-16); without a job, a later change in BuildKit's parser goes unseen.
+- [ ] **Standard alerts on every useful GoFr metric, on each backend** (owner, 2026-12-16: backlog;
+      extends the v2.11 slice above, plan both together). Today the catalog covers HTTP, SQL and Redis
+      and renders to Google Managed Prometheus; Dynatrace is a documented mapping only
+      (`docs/alertspec.md` "Portability"). Not covered, though GoFr's source has the metrics: outbound HTTP
+      (`app_http_service_response`, `app_http_retry_count`, `app_http_circuit_breaker_state`), pub/sub
+      (`app_pubsub_*`), cron (`app_cron_job_*`), file stores (`app_file_stats`), the other datasources
+      (`app_mongo_stats` and its siblings), gRPC and GraphQL. Before a pack is written: prove the series
+      reaches the backend on one live service, and prefer thresholds relative to the service's normal
+      level for volume spikes. For `app_file_stats` (facts from the GoFr side, 2026-12-16): alert on `type`
+      `CREATE`, `CREATE_WITH_OPTIONS` or `OPEN`; not on `provider="FILE"` (reads and writes of every
+      store carry it today; gofr-dev/gofr#4902, not merged yet, gives them the real store name); `WRITE` counts Go calls, not objects; there is no
+      bucket label; S3 and SFTP record nothing yet. A GoFr metric sees only GoFr services, so bucket
+      cost alerts stay on the cloud provider's metric.
 - [ ] `.github/workflows/service-alerts.yml` — the data check fails a rule whose service had no
       traffic for a whole day only when EVERY service in it is empty; a per-service gap is only a
       warning. Revisit if quiet services turn out to hide real breakage.

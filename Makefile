@@ -28,7 +28,7 @@ CI_ONLY_CHECKS := venv catalog docs-coverage doc-anchors version-sweep stamp-tes
   v1-selftest doc-examples plan-fixtures secret-plan-fixtures repos-plan-fixtures \
   concurrency-groups step-bodies release-gate refresh-api-spec release-flow image-identity \
   compile-actions tools-promtool alertgen alert-catalog ci-gate-tests preflight-suite \
-  needs-green secrets-selftest k8s-live
+  needs-green secrets-selftest k8s-live buildx-live
 # Everything ci.yml must call. Derived; no aggregate target runs it.
 CHECKS := $(PREPUSH_CHECKS) $(CI_ONLY_CHECKS)
 
@@ -228,6 +228,7 @@ step-bodies: venv
 	$(PY) tests/run_action_steps_tests.py
 	$(PY) tests/run_roll_k8s_workload_tests.py
 	$(PY) tests/run_k8s_wait_coverage_tests.py
+	$(PY) tests/test_image_key.py
 
 release-gate: venv
 	$(PY) tests/run_check_release_gate_tests.py
@@ -288,6 +289,12 @@ preflight-suite: venv
 # images, then exports RW_NODE_IMAGE, RW_BUSYBOX, RW_HELM3_DIR and RW_HELM4_DIR, which the script requires.
 k8s-live:
 	bash tests/live/roll_k8s_live.sh
+
+# The live check of the image key's file matcher against Docker itself: a real build of `FROM scratch` +
+# `COPY . /` per case, whose output must list what the matcher lists (tests/dockerignore_parity.py). CI only:
+# ci.yml's job buildx-live sets up the pinned Buildx, and the script needs a Docker daemon with it.
+buildx-live: venv
+	$(PY) tests/dockerignore_parity.py
 
 # The gate's own tests: ci.yml == the Makefile lists, and the pre-push hook guards.
 ci-gate-tests: venv

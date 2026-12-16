@@ -24,9 +24,9 @@ WORK="${RW_WORK:-${RUNNER_TEMP:-$ROOT/.scratch}/k8s-live}"
 CHART_DIR="$ROOT/tests/live/chart"
 WRAPPER_DIR="$ROOT/tests/live/bin"
 CLUSTER=rw-live
-# 12 kubectl cases + 3 Helm cases for each of Helm 3 and Helm 4 + 3 Helm 3 only (ReplicaSets forbidden,
-# --wait=false on line 2, dry run).
-EXPECTED_CASES=21
+# 12 kubectl cases + 2 cases of kubectl and kubelet behaviour (not of the action) + 3 Helm cases for each
+# of Helm 3 and Helm 4 + 3 Helm 3 only (ReplicaSets forbidden, --wait=false on line 2, dry run).
+EXPECTED_CASES=23
 
 : "${RW_NODE_IMAGE:?RW_NODE_IMAGE is not set (the kind node image, by digest)}"
 : "${RW_BUSYBOX:?RW_BUSYBOX is not set (busybox, by digest)}"
@@ -493,6 +493,55 @@ case_helm_dry_run() {
   expect "no release was created" "$(helm history "$rel" --namespace "$ns" -o json 2>&1 | grep -c 'release: not found')" 1
 }
 
+# ---------------------------------------------------------------- kubectl and kubelet behaviour
+# These two cases test kubectl and the kubelet, not the action: callers of the action rely on both.
+
+# `kubectl get <absent> --ignore-not-found -o json` is a clean "not there" (exit 0, nothing printed), and
+# the same call by an identity that may not read the kind is an error, not a "not there".
+case_get_absent_ignore_not_found() {
+  local ns=$CASE_ID rc=0 got err="$CASE_DIR/get.err" kcfg="$CASE_DIR/limited.kubeconfig"
+  kc create namespace "$ns" >/dev/null
+  got="$(kc -n "$ns" get deployment absent --ignore-not-found -o json 2>"$err")" || rc=$?
+  expect "exit code for an absent object" "$rc" 0
+  expect "output for an absent object" "$got" ""
+  limited_kubeconfig "$ns" "$kcfg" '  - {apiGroups: [""], resources: ["configmaps"], verbs: ["get"]}'
+  rc=0
+  got="$("$REAL_KUBECTL" --kubeconfig "$kcfg" -n "$ns" get deployment absent --ignore-not-found -o json 2>"$err")" || rc=$?
+  expect_nonzero "exit code for an identity that may not read" "$rc"
+  expect "no object printed for that identity" "$got" ""
+  expect_in "the refusal says forbidden" "$err" "forbidden"
+}
+
+# An image written name:tag@sha256:<digest> is pulled by the node itself, by the digest (the tag is not
+# consulted), and the pod's imageID carries that digest.
+case_image_tag_and_digest() {
+  local ns=$CASE_ID digest="${RW_BUSYBOX#*@}" image pod id
+  image="busybox:1.37@$digest"
+  kc create namespace "$ns" >/dev/null
+  kc -n "$ns" apply -f - >/dev/null <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: $ns}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: api}}
+  template:
+    metadata: {labels: {app: api}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - {name: api, image: "$image", imagePullPolicy: IfNotPresent, command: ["sleep", "3600"]}
+EOF
+  expect_true "rollout complete" kc -n "$ns" rollout status deployment/api --timeout=180s
+  expect "image on the object" "$(live_image "$ns")" "$image"
+  pod="$(kc -n "$ns" get pods -l app=api -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)"
+  id="$(kc -n "$ns" get pod "$pod" -o jsonpath='{.status.containerStatuses[0].imageID}' 2>/dev/null)"
+  case "$id" in
+    *"$digest"*) expect "the pod's imageID carries the digest" ok ok ;;
+    *) expect "the pod's imageID carries the digest" "$id" "...$digest" ;;
+  esac
+}
+
 # ---------------------------------------------------------------- the runner
 
 run_case() { # id description function
@@ -580,6 +629,8 @@ main() {
   run_case recreate "Recreate strategy: a broken image is undone" case_recreate
   run_case history-zero "revisionHistoryLimit 0: a broken image is undone" case_history_limit_zero
   run_case settle-deadline "the settle check after a missed-deadline undo is not ended by the old condition" case_settle_after_missed_deadline
+  run_case get-absent "kubectl get of an absent object with --ignore-not-found: exit 0, empty; an identity that may not read still fails" case_get_absent_ignore_not_found
+  run_case image-tag-digest "an image written name:tag@digest is pulled by the node, and the pod's imageID carries the digest" case_image_tag_and_digest
 
   local v
   for v in 3 4; do

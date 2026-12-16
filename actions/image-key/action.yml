@@ -1,0 +1,83 @@
+name: Image key
+description: >-
+  Computes a content key for a Docker image from a commit's tree, the ignore file's view of it and
+  the build recipe, so an image is built once per content and not once per commit. Reads git only;
+  builds nothing and needs no credentials. Fails closed: every refusal is one error line and no
+  output. See docs/image-key.md.
+
+# A thin wrapper: the logic is key.py (stdlib-only Python), tested by tests/test_image_key.py; its
+# ignore-file matcher is judged against Docker by tests/dockerignore_parity.py.
+
+inputs:
+  context:
+    description: "The build context, a directory of the repository."
+    required: false
+    default: '.'
+  dockerfile:
+    description: "The Dockerfile, relative to the context. `..` is allowed while the path stays inside the repository."
+    required: false
+    default: 'Dockerfile'
+  target:
+    description: "The Dockerfile stage to build, exactly as the build step is given it. Empty means the last stage."
+    required: false
+    default: ''
+  platforms:
+    description: "Comma- or newline-separated list."
+    required: false
+    default: 'linux/amd64'
+  build_args:
+    description: "One NAME=value per line."
+    required: false
+    default: ''
+  commit:
+    description: "The commit to read. Empty means HEAD."
+    required: false
+    default: ''
+  check_base:
+    description: "`true` or `false`: fail when a Dockerfile refers to an image that is not pinned by digest. Never changes the key."
+    required: false
+    default: 'true'
+  allow_unpinned_base:
+    description: "`true` or `false`: turn the base-image failure into a warning."
+    required: false
+    default: 'false'
+  exported_dir:
+    description: "An absolute path outside the repository. When set, its files are compared with the commit's tree and a difference fails the run."
+    required: false
+    default: ''
+
+outputs:
+  key:
+    description: "The first 32 hex characters of the sha256 of the manifest."
+    value: ${{ steps.run.outputs.key }}
+  tag:
+    description: "`k1-` followed by the key."
+    value: ${{ steps.run.outputs.tag }}
+  files_keyed:
+    description: "The number of file records in the manifest."
+    value: ${{ steps.run.outputs.files_keyed }}
+  files_ignored:
+    description: "The number of files under the context that are not keyed."
+    value: ${{ steps.run.outputs.files_ignored }}
+  paths_file:
+    description: "A file in the runner's temporary directory listing every path of the commit's tree from the repository root, separated by NUL."
+    value: ${{ steps.run.outputs.paths_file }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        IN_CONTEXT: ${{ inputs.context }}
+        IN_DOCKERFILE: ${{ inputs.dockerfile }}
+        IN_TARGET: ${{ inputs.target }}
+        IN_PLATFORMS: ${{ inputs.platforms }}
+        IN_BUILD_ARGS: ${{ inputs.build_args }}
+        IN_COMMIT: ${{ inputs.commit }}
+        IN_CHECK_BASE: ${{ inputs.check_base }}
+        IN_ALLOW_UNPINNED_BASE: ${{ inputs.allow_unpinned_base }}
+        IN_EXPORTED_DIR: ${{ inputs.exported_dir }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/key.py"

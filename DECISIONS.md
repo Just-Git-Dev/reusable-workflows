@@ -2,8 +2,9 @@
 
 ## Index
 
-208 entries total — 74 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+209 entries total — 75 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-16` — [image-key: the content key follows Docker's own file walk, judged against real builds in CI](#2026-12-16--image-key-the-content-key-follows-dockers-own-file-walk-judged-against-real-builds-in-ci)
 - `2026-12-15` — [roll-k8s-workload: the ten findings of the second v8.0.0 review (patch, v8.0.1)](#2026-12-15--roll-k8s-workload-the-ten-findings-of-the-second-v800-review-patch-v801)
 - `2026-12-15` — [X3: deploy-gke-service and promote-image refuse reserved tag names](#2026-12-15--x3-deploy-gke-service-and-promote-image-refuse-reserved-tag-names)
 - `2026-12-15` — [X2: the forward-only guard refuses when GitHub's API cannot be read (deploy-gke-service, promote-image)](#2026-12-15--x2-the-forward-only-guard-refuses-when-githubs-api-cannot-be-read-deploy-gke-service-promote-image)
@@ -213,6 +214,51 @@
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
 
+## 2026-12-16 — image-key: the content key follows Docker's own file walk, judged against real builds in CI
+
+- **What.** A new action, `actions/image-key`, names a Docker image by what goes into its build, so the same content is
+  built once. No workflow calls it yet; planned for v8.1.0.
+- **Why the `.dockerignore` is the only skip list.** A separate list could name a file the image does contain, and an old
+  image would be reused with stale content and no sign of it. A file Docker is never sent cannot be in the image.
+- **Why a port of Docker's walk.** The first design used "the last line that matches the path or a parent wins". A review
+  of Docker's source before the build found that Docker decides what to send with a different rule, and opens files with
+  that simpler one. With `*`, `!app/config`, `app`, Docker sends `app/config` but it arrives **empty** in a green build.
+  Confirmed by a real build in CI (PR 269). So the key follows the walk, and an ignore file where the two rules disagree
+  on a file is refused.
+- **Why a CI job that builds.** Agreement with Docker cannot be shown by testing our own function against itself.
+  `buildx-live` compares the matcher with what Buildx really sent, against the current stable BuildKit, with two wrong
+  matchers as controls.
+- **Found by that job.** Docker fails the build when a pattern holds a control character; the matcher accepted it. It is
+  now refused.
+
+**Review before the merge (same day): one way to reuse a stale image, and several Dockerfile forms that hid an image.**
+
+- **Symptom.** With `*` and `!vendor/lib/src` in the ignore file and a submodule at `vendor/lib`, two commits that pin
+  different submodule commits got the same key. Separately, the base check passed an unpinned image after a byte order
+  mark, after a line ending in two backslashes, after `<<WORD` inside quotes, in a `--mount` written with quotes or
+  `From=`, and in the `//`, JSON and after-`#!` forms of the syntax line.
+- **Root cause.** Git lists a submodule as one entry, so a walk over the commit's tree cannot see a `!` line reach inside
+  it. The base check split lines on spaces instead of reading them as Docker's parser does.
+- **Why it wasn't caught.** The submodule test had no ignore file, and the Docker comparison uses an empty stand-in. The
+  base check's tests held only tidy Dockerfiles, written from our own idea of the syntax and not from Docker's source.
+- **Fix.** With any `!` line, every submodule under the context is keyed by its pin. The base check is now a port of
+  BuildKit v0.35.2's line, flag, mount and heredoc rules, and refuses when the end of an instruction cannot be told.
+  Nothing had been released.
+- **A second review caught the first version of that port.** It missed `<< EOF` with a space, which Docker accepts: a
+  Python heredoc with `from os import` was refused, and a stage name inside a heredoc could hide an unpinned image. The
+  lexer that reads that blank had not been among the sources ported. It is now, and the check was compared with
+  BuildKit's own parser on 1.2 million random Dockerfiles with no unpinned image passed.
+- **Also changed.** A `target` input, because two stages of one Dockerfile got the same key; added now because the key
+  format is fixed from v8.1.0. `exported_dir` compares the executable bit and link text. The page says the build must use
+  only the commit's files, and lists what is not covered (remote `ADD`, named contexts, the checkout's LFS and submodule
+  settings).
+- **Prevention.** Tests for the forms above, a test that `action.yml` passes every input `key.py` reads, and the Docker
+  comparison no longer counts a network or disk failure as agreement.
+- **Not verified.** The base check was compared with BuildKit's parser, not with a real build, and that comparison does
+  not run in CI (`TODO.md`).
+- **Red runs on the branch.** 49780249331: by design, the tests were pushed before the action. 49785894656: the
+  control-character difference above, fixed in the next push.
+
 ## 2026-12-15 — roll-k8s-workload: the ten findings of the second v8.0.0 review (patch, v8.0.1)
 
 **Symptom.** v8.0.0 shipped with ten known findings, none a false green, a wrong undo or a zero timeout. The three that mattered: (1) `promote-image` wrote the target tag and only then refused a flag in `helm_extra_args`, saying "Nothing was changed"; (2) the usage example in the docs was refused by the action itself; (3) a direct caller without `started_at` retried a busy Helm release until the job died. The rest: a rollout healthy in the last seconds of the wait was red; a refused write was reported as "applied but not allowed to check"; `--atomic=1` was not recognised; a lost undo request was reported as "not applied" when nobody knew; two tests proved nothing; the docs offered `--wait=hookOnly` without a version; and `--dry-run=none` in `helm_extra_args` could turn a dry run into a real upgrade.
@@ -268,6 +314,8 @@
 - **Prevention.** `tests/run_creds_out_of_context_tests.py` (in `make step-bodies`): a wiring check over every workflow that the move step stands between the auth action and any later image build, which prints how many workflows, jobs and builds it examined and fails on zero; and a behaviour check that the step body leaves no `gha-creds-*.json` in a fake workspace, leaves a file in the temp directory and three lines in the environment file, and does nothing when the variable is unset.
 
 **NOT verified.** That the login action's own cleanup (its after-step) deletes the file at its new path. That the later gcloud steps take the path only from those three environment variables. Both need one real run with Google login, a `dry_run` deploy in a calling repository by its owning session. The cleanup question is in `TODO.md`.
+
+**Verified 2026-12-16, for `deploy-cloud-run`.** Three green runs of v8.0.1 in a calling organisation (one build-only, two stage deploys). Each log shows the three variables change to the runner's temp directory, the later steps run with the new path, and the login action end with "Removed exported credentials at" the new path. `deploy-gke-service` has the same step and has not run for real yet.
 
 ## 2026-12-15 — GKE and Kubernetes deploys wait for the rollout, go red on failure, and undo on kubectl; v8.0.0 (major)
 
