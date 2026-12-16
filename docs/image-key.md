@@ -115,8 +115,9 @@ exists is refused, because it would silently switch the second one off.
 | Rename | The old path leaves and the new path arrives, so the key changes |
 
 **Directories are keyed.** A pattern such as `docs/**` excludes what is inside `docs` but not
-`docs` itself, so Docker sends an empty `docs/`. The manifest therefore holds one record for every
-directory of the tree that is not excluded and has no kept file below it. Without it, adding or
+`docs` itself, so Docker sends an empty `docs/`. The manifest therefore holds one record, written
+`040000 tree -\t<path>\0`, for every directory Docker is sent that has no kept file, link or
+submodule below it. Without it, adding or
 removing the last file of a directory would leave the key unchanged while the image gained or lost
 a directory.
 
@@ -157,16 +158,18 @@ parent directory excludes it, and the last matching line wins" would drop `app/c
 image could then be reused after that file changed.
 
 **A second rule.** Docker opens the files it was sent with a different, simpler rule: the one
-just quoted. Where the two rules disagree on any path of the tree, a file can arrive **empty** in
-a build that stays green. The action therefore **refuses** such an ignore file and names the first
-path where they differ.
+just quoted. Where the two rules disagree on a file, that file can arrive **empty** in a build that
+stays green. The action therefore **refuses** an ignore file where they disagree on any regular
+file under the context, in either direction, and names the first one. Directories and links are not
+opened, so they are not part of this check.
 
 **Accepted:** plain names, `*`, `**`, `?`, `!` lines and `#` comments. Letter case counts. Lines
 end at a line feed, and a carriage return before it is dropped. A form feed or any other
 character inside a line is part of the pattern.
 
-**Refused**, with the line number: a character class (`[`), a backslash escape, a lone `]` and a
-bare `!`.
+**Refused**, with the line number: a character class (`[`), a backslash escape, a lone `]`, a bare
+`!`, and a wildcard in the same pattern as `{n}` or `{n,m}`, which cannot be matched exactly as
+Docker does.
 
 **A known limit.** A Dockerfile that names its own frontend with `# syntax=` may read the ignore
 file differently from the default one. Only the default frontend is tested.
@@ -174,7 +177,7 @@ file differently from the default one. Only the default frontend is tested.
 ## The base-image check
 
 With `check_base: true` (the default) the action fails when a Dockerfile refers to an image that
-is not pinned by digest (`@sha256:`):
+is not pinned by digest (`@sha256:` and 64 hex digits):
 
 - in `FROM`, `COPY --from=<image>`, and `RUN --mount=...,from=<image>`;
 - in the `# syntax=` line, and in a `BUILDKIT_SYNTAX` build argument, which is treated as one.
@@ -225,12 +228,13 @@ output written**. A message escapes `%`, carriage return and line feed. The refu
 
 - an ignore file with a refused pattern, or one where Docker's two rules disagree;
 - an empty `<dockerfile>.dockerignore` while `<context>/.dockerignore` exists;
-- a Dockerfile or an ignore file that is a symbolic link, because the key would see only the link
+- a Dockerfile or an ignore file that is a symbolic link or a submodule, because the key would not see its
   text;
-- a missing Dockerfile, or a Dockerfile path that leaves the repository;
+- a `commit` that is not in the checkout;
+- a missing Dockerfile, an absolute one, or a path that leaves the repository;
 - a refused `context`, `platforms` or `build_args`, as listed above;
 - `check_base` or `allow_unpinned_base` that is not exactly `true` or `false`;
-- an `exported_dir` that is relative or inside the repository;
+- an `exported_dir` that is relative, inside the repository or not a directory;
 - an unpinned base image, when `check_base` is on and `allow_unpinned_base` is off;
 - an `exported_dir` that does not match the commit's tree.
 

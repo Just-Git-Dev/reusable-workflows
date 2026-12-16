@@ -181,6 +181,61 @@
       "runs": "composite",
       "uses": "Just-Git-Dev/reusable-workflows/actions/image-identity"
     },
+    "image-key": {
+      "action": "actions/image-key",
+      "inputs": {
+        "allow_unpinned_base": {
+          "default": "false",
+          "description": "`true` or `false`: turn the base-image failure into a warning.",
+          "required": false
+        },
+        "build_args": {
+          "default": "",
+          "description": "One NAME=value per line.",
+          "required": false
+        },
+        "check_base": {
+          "default": "true",
+          "description": "`true` or `false`: fail when a Dockerfile refers to an image that is not pinned by digest. Never changes the key.",
+          "required": false
+        },
+        "commit": {
+          "default": "",
+          "description": "The commit to read. Empty means HEAD.",
+          "required": false
+        },
+        "context": {
+          "default": ".",
+          "description": "The build context, a directory of the repository.",
+          "required": false
+        },
+        "dockerfile": {
+          "default": "Dockerfile",
+          "description": "The Dockerfile, relative to the context. `..` is allowed while the path stays inside the repository.",
+          "required": false
+        },
+        "exported_dir": {
+          "default": "",
+          "description": "An absolute path outside the repository. When set, its files are compared with the commit's tree and a difference fails the run.",
+          "required": false
+        },
+        "platforms": {
+          "default": "linux/amd64",
+          "description": "Comma- or newline-separated list.",
+          "required": false
+        }
+      },
+      "name": "Image key",
+      "outputs": {
+        "files_ignored": "The number of files under the context that are not keyed.",
+        "files_keyed": "The number of file records in the manifest.",
+        "key": "The first 32 hex characters of the sha256 of the manifest.",
+        "paths_file": "A file in the runner's temporary directory listing every path of the commit's tree from the repository root, separated by NUL.",
+        "tag": "`k1-` followed by the key."
+      },
+      "runs": "composite",
+      "uses": "Just-Git-Dev/reusable-workflows/actions/image-key"
+    },
     "preconditions": {
       "action": "actions/preconditions",
       "inputs": {
