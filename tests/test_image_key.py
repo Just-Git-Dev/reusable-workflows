@@ -632,7 +632,7 @@ def export_of(repo, drop=(), add=None, links=None):
     d = TMP / f"exp{_n[0]}"
     _n[0] += 1
     d.mkdir()
-    for line in git(repo, "ls-tree", "-r", "--full-tree", head(repo)).splitlines():
+    for line in filter(None, git(repo, "ls-tree", "-r", "-z", "--full-tree", head(repo)).split("\0")):
         meta, path = line.split("\t", 1)
         mode = meta.split()[0]
         if path in drop:
