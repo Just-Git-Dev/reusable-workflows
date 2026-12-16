@@ -5,7 +5,8 @@
 
 Creates the Pub/Sub topics and subscriptions an app needs, and says who may publish and who may
 pull, from one committed file: the **manifest**. The app repo owns the manifest. The same file
-serves every environment.
+serves every environment whose accounts have the same names (`api-run` in each project). An environment
+whose accounts are named differently needs its own file: point `manifest_path` at it.
 
 It **never deletes** anything, **never publishes** a message, and **never makes a project-level
 grant**. A second run on an unchanged manifest writes nothing.
@@ -125,10 +126,11 @@ environment. The environment's facts arrive as inputs:
 | push address | input `service_urls`, a JSON object: `{"worker": "https://worker-abc.example.run.app"}` |
 | Google's Pub/Sub agent | derived: `service-<project number>@gcp-sa-pubsub.iam.gserviceaccount.com`; the number is read from the project, never passed in |
 
-The caller gets the URL from whatever created the service, for example the `service_url` output of
-[deploy-cloud-run](deploy-cloud-run.md), or an environment variable. This workflow does not look the
-URL up, so its account needs no Cloud Run permission. It cannot tell whether the URL belongs to
-`gcp_project`; the summary prints it so a reader can.
+**The service must exist before this workflow runs**, because its URL is an input. A placeholder revision
+is enough: the URL stays the same when the real image is deployed. The caller reads the URL in a small job
+of its own and passes it on ([example](#example-caller)). This workflow does not look the URL up, so its
+account needs no Cloud Run permission. It cannot tell whether the URL belongs to `gcp_project`; the summary
+prints it so a reader can.
 
 ### Validation
 
@@ -150,7 +152,7 @@ problem stops the run with exit 1, and nothing has been called. Each line starts
 | exactly one of `push` and `pull` | `needs exactly one of push or pull` |
 | `topic` and `dead_letter.topic` are declared in `topics` | `topic '<value>' is not declared in topics` |
 | `dead_letter.topic` differs from `topic` | `a subscription cannot dead-letter to its own topic` |
-| numbers and durations are in range | `<key> must be between <low> and <high>` |
+| numbers and durations are in range; `true` and `false` are not numbers | `<key> must be between <low> and <high>` / `<key> must be a whole number` |
 | `push.path` matches `^/[A-Za-z0-9._~/-]*$` | `'<value>' is not a path` |
 | `push.service` has a URL in `service_urls` | `service '<value>' has no URL in the service_urls input` |
 
@@ -160,6 +162,15 @@ A dead-letter topic that no subscription reads is allowed, with a `::warning::`:
 `service_urls` itself: a JSON object; each key matches `^[a-z][a-z0-9-]*$`; each value is `https://`
 and a host, with no path, query or trailing slash. A key no subscription uses is ignored with a
 `::notice::`.
+
+The inputs are checked in the same pass, each message starting `::error::`:
+
+| Input | Message |
+|---|---|
+| `service_urls` is not a JSON object, or repeats a key | `service_urls must be a JSON object of service name to URL` |
+| a bad key or URL in it | `service_urls: '<key>' is not a service name` / `service_urls.<key>: '<value>' must be https:// and a host, nothing after it` |
+| `manifest_path` is empty, absolute, or has `..` | `manifest_path '<value>' must be a relative path without ..` |
+| `gcp_project` does not match `^[a-z][a-z0-9-]{4,28}[a-z0-9]$` | `gcp_project '<value>' is not a project id` |
 
 ## What it may grant
 
@@ -196,14 +207,18 @@ job of whoever owns the service's access, for example the register's `invokers` 
 ## What a run does
 
 1. Validate the inputs. Check out only the manifest, at `checkout_ref`. Validate the manifest.
-2. Log in. Read the project number if any subscription has a `dead_letter`.
-3. **Check its own permissions**, before any write (`testIamPermissions`, read-only): the
+2. Log in.
+3. **Check its own permissions**, before any other call (`testIamPermissions`, read-only): the
    [role's list](#required-iam) on the project, and `iam.serviceAccounts.actAs` on every `signer`.
    A missing one stops the run: `<service_account> lacks <permissions> on <resource>. Nothing was
    written.` An answer that cannot be read also stops it: `could not check <resource> (HTTP <code>).
    Nothing was written.`
-4. Read every declared topic, subscription and access policy. Build the plan. "Not found" means
-   "create it"; any other failed read stops the run.
+4. Read the project number if any subscription has a `dead_letter`, then every declared topic,
+   subscription and access policy. Build the plan. "Not found" means "create it": `gcloud` exits 1 for
+   every error, so this is only an exit code other than 0 **and** `NOT_FOUND` on its error output. Any
+   other failed read stops the run: `could not read <resource>. Nothing was written.`, then Google's error.
+   Access policies are read over REST with `options.requestedPolicyVersion=3`, because `gcloud pubsub`
+   does not ask for version 3 and a conditional line could then come back without its condition.
 5. Refuse what cannot be converged (next section). Nothing has been written yet.
 6. Print the plan. A dry run ends here.
 7. Write, in this order: create or update topics; publisher grants, the agent's grant on dead-letter
@@ -211,10 +226,14 @@ job of whoever owns the service's access, for example the register's `invokers` 
 8. **Read everything back** and build the plan again. It must be empty. If not, the run fails:
    `read-back differs from the manifest: <items>`.
 
-A grant adds one member and keeps every other line of the policy. A grant that fails because an
-account "does not exist" is tried 6 times, 20 seconds apart, because a new account can take minutes to
-be known everywhere and Google creates its Pub/Sub agent lazily. Then the run fails: `<member> is
-still unknown after 2 minutes. A new account can need longer: re-run.` Every other error fails at once.
+A grant adds one member and keeps every other line of the policy. A grant whose error output contains
+`does not exist` is tried 6 times, 20 seconds apart, because a new account can take minutes to be known
+everywhere. Every other error fails at once. After the sixth try the run fails:
+
+- an app account: `<member> is still unknown after 2 minutes. A new account can need longer: re-run.`
+- Google's Pub/Sub agent: `Google's Pub/Sub agent <member> does not exist in <project>. Re-running may not
+  create it. An owner runs: gcloud beta services identity create --service=pubsub.googleapis.com
+  --project=<project>. Then re-run.` This workflow's account may not run that itself.
 
 If a write fails half way, earlier writes stay. Re-run: the run picks up where it stopped.
 
@@ -222,7 +241,41 @@ If a write fails half way, earlier writes stay. Re-run: the run picks up where i
 
 Every key of the manifest is converged, and a key left out means its default. So removing
 `dead_letter` or `retry` switches that setting off, and removing a topic's `message_retention` clears
-it. The dry run shows each such change as `would update`.
+it. The dry run shows each such change as `would update`, with the old and the new value.
+
+**An update of `push`, `retry` or `dead_letter` always passes every flag of that group**, also the ones that
+do not change. `gcloud` replaces the whole group: an update that names only the endpoint would erase the
+signer and the audience, and the pushes would go out unsigned.
+
+### Changing who signs a push
+
+A live push subscription whose signer, audience or endpoint differs from the manifest is **converged, not
+refused**. Google changes these in place, on the same subscription, so waiting messages stay, and the manifest
+is meant to be the truth. Refusing would leave only a hand edit, or a second subscription that delivers everything
+twice for a while.
+
+The danger is the receiving service. If it does not accept the new signer yet, every push fails from that
+moment. Messages are retried, and after `max_delivery_attempts` they go to the dead-letter topic. This
+workflow has no Cloud Run permission, so it cannot check. **The order is the caller's job:**
+
+1. The service accepts **both** signers: `roles/run.invoker` for the new one
+   ([repos-deploy-scope](repos-deploy-scope.md)) and, if the app checks the token itself, the new account
+   and audience in its own list. Wait a few minutes, since a new grant takes time to be known.
+2. Dry-run this workflow and read the change.
+3. Run it. Watch that pushes arrive.
+4. Take the old signer's access away.
+
+A dry run and a real run both print the old and the new value, and a warning, before anything is written:
+
+```text
+would update subscription worker-orders-poke (signer old-push@my-other-project.iam.gserviceaccount.com -> pubsub-push)
+::warning::subscription worker-orders-poke: the signer changes. The service 'worker' must already accept pubsub-push, or pushes fail from now on.
+```
+
+The old signer is shown by name when it is an account of `gcp_project`, and as a full address when it is not.
+A live push with **no** signer shows `signer none ->
+pubsub-push` and follows the same order. A changed audience or endpoint prints the same way, with its own
+name in the warning.
 
 ### Settings fixed at creation
 
@@ -235,8 +288,12 @@ place. Add a subscription under a new name, then delete the old one by hand.`
 
 It also refuses a live subscription that uses a feature the manifest cannot describe (a message
 filter, message transforms, unwrapped push, export to BigQuery, Bigtable or Cloud Storage, exactly-once
-delivery, or a detached subscription), and an access policy with a conditional line on a declared topic
-or subscription. Message: `<resource> uses <feature>, which this workflow does not manage`.
+delivery, or a detached subscription), a topic with a schema, its own encryption key or an ingestion source,
+and an access policy with a conditional line, or with a role name containing `_withcond_`, on a declared
+topic or subscription. Message: `<resource> uses <feature>, which this workflow does not manage`.
+
+**Left as it is, and not reported:** labels, "keep acknowledged messages" on a subscription, and any role on a
+topic or subscription other than publisher and subscriber.
 
 ## Inputs
 
@@ -330,7 +387,11 @@ points are from general knowledge and are proved by the first real run:
 - that Google's Pub/Sub agent may sign as the `signer` with the project role Google gives it, so no
   extra "token creator" grant is needed. If pushes arrive without a token, this is the cause;
 - which `audience` Cloud Run accepts. The service's own URL is the documented choice, hence the
-  default. An app that checks the token itself must expect the same value.
+  default. An app that checks the token itself must expect the same value;
+- the words `NOT_FOUND` and `does not exist` in `gcloud`'s errors. If they differ, the run stops; it never
+  creates or grants by mistake;
+- that `gcloud beta services identity create` makes the Pub/Sub agent. The command is in this `gcloud`
+  version; its effect was not run.
 
 ## Example caller
 
@@ -347,7 +408,28 @@ permissions:
   contents: read
 
 jobs:
+  url:
+    runs-on: ubuntu-latest
+    environment: stage
+    permissions:
+      id-token: write
+    outputs:
+      worker: ${{ steps.read.outputs.worker }}
+    steps:
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASER_SA }}     # an account that may read the service
+      - id: read
+        shell: bash
+        run: |
+          URL="$(gcloud run services describe worker --project=my-project-staging \
+                   --region=asia-southeast1 --format='value(status.url)')"
+          [ -n "$URL" ] || { echo "::error::service worker has no URL yet"; exit 1; }
+          echo "worker=$URL" >> "$GITHUB_OUTPUT"
+
   pubsub:
+    needs: url
     permissions:
       contents: read
       id-token: write
@@ -357,13 +439,18 @@ jobs:
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}
       service_account: pubsub-provisioner@my-project-staging.iam.gserviceaccount.com
       environment: stage
-      service_urls: '{"worker": "${{ vars.WORKER_URL }}"}'
+      service_urls: '{"worker": "${{ needs.url.outputs.worker }}"}'
       dry_run: ${{ inputs.dry_run }}
 ```
 
-`vars` here is read in the calling job, so `WORKER_URL` is a repo or organisation variable, never the
-environment's. In a deploy, run this job before the services that publish, and take the URL from a job
-output.
+`vars` in the `pubsub` job is read in a calling job, which is in no environment, so `GCP_WIF_PROVIDER` must be a
+repository or organisation variable
+([why](deploy-cloud-run.md#secrets-and-variables-of-the-environment)).
+
+**In a deploy**, run both jobs *before* the real images go out, so a service never publishes to a topic that
+does not exist. That works even when the push target is also a publisher, as long as its service already
+exists. On the very first deploy, create a placeholder service first. Do not take the URL from that same
+deploy's `service_url` output: the topics would then come after the service that needs them.
 
 ## Keeping the manifest and the code in step
 
@@ -381,11 +468,13 @@ access policies.
 The logic sits inline in `bootstrap-pubsub.yml`: a called workflow cannot see this repo's scripts at
 run time (the same reason as in [cleanup-gar-images](cleanup-gar-images.md#tests)). The manifest is
 parsed with the runner's own Python and PyYAML, as `deploy-cloud-run.yml` does, using a loader that
-refuses a repeated key. Reads and writes use `gcloud`; only the permission checks use `curl`.
+refuses a repeated key. Reads and writes use `gcloud`. The permission checks and the reads of access policies
+use `curl`.
 
 ## Test cases
 
-The tests extract that code and run it against a fake `gcloud` and `curl` that record every call.
+In a new file, `tests/run_bootstrap_pubsub_tests.py`. The tests extract that code and run it against a fake
+`gcloud` and `curl` that record every call.
 
 1. Empty project: every topic, subscription and grant is created, in the order of step 7.
 2. Some topics exist: only the missing ones are created.
@@ -407,3 +496,17 @@ The tests extract that code and run it against a fake `gcloud` and `curl` that r
 15. Read-back differing from the manifest fails the run.
 16. The same manifest with another `gcp_project` and `service_urls` changes only accounts, agent and
     endpoints.
+17. **A live push with another signer.** Dry run: no write call, one `would update` line with the old and the new
+    signer, the warning, and `pending` counts it. Real run: one update that passes endpoint, signer **and**
+    audience, then a read-back that matches. The same for another audience, another endpoint, a signer from
+    another project (full address shown), and no signer at all (`none`).
+18. A changed endpoint, `retry` or `dead_letter`: the update passes every flag of that group.
+19. No permission to read the project: the run stops in step 3 with its message, and the project number was
+    never asked for.
+20. A failed read whose text says `NOT_FOUND` means "create"; the same exit code with `PERMISSION_DENIED`, or
+    with no text, stops the run.
+21. A policy with a condition, and one with a `_withcond_` role, are refused. The policy read asks for version 3.
+22. Google's agent unknown after 6 tries: the message with the `services identity create` command, not "re-run"
+    alone.
+23. Each bad input in the input table: its message, no cloud call. `ack_deadline_seconds: true` is refused.
+24. A topic with a schema, an encryption key or ingestion is refused; a live label is kept and not mentioned.

@@ -55,8 +55,45 @@ not arrive must never read as "remove them all". Setting both is refused:
 **Numbers and codes are never printed.** Anyone who knows one can sign in as that test user. Both are
 masked before anything else runs, stay out of command lines (the request body goes on standard input),
 and a response body is never echoed, not even on an error: only the HTTP code and Google's
-`error.status` are. The log and summary show counts only. A bad entry is named by position:
-`test_phone_numbers entry 3: not a phone number in +<country><number> form`.
+`error.status` are. The log and summary show counts only. A bad entry is named by position, counted from 1.
+
+**A test code must not occur inside an output.** The codes are masked, and GitHub drops a job output that
+contains a masked value. So a code `123456` would silently empty an `app_id` that happens to hold those six
+digits. The run checks every output against every number and code **before it writes**, and refuses:
+`::error::a test code also occurs in output <name>: choose another code. Nothing was written.` The code and
+the output's value are not printed.
+
+**If the secret lives in a GitHub environment**, pass it by name and set `environment`. GitHub documents that
+this works; the [proof run](deploy-cloud-run.md#the-proof-run) confirms it before anything is built on it. If it
+does not arrive, the refusal above fires, and the fallback is a repository secret of the same name, with the
+caller's line unchanged. What arrives and what does not:
+[Secrets and variables of the Environment](deploy-cloud-run.md#secrets-and-variables-of-the-environment).
+
+### Messages for a bad input
+
+Every problem is printed, then the run stops with exit 1, before any login. Each starts `::error::`.
+
+| Problem | Message |
+|---|---|
+| the secret is not JSON, or not an object | `test_phone_numbers is not a JSON object of number to code` |
+| more than 10 entries | `test_phone_numbers has <n> entries, at most 10` |
+| a bad number | `test_phone_numbers entry <i>: not a phone number in +<country><number> form` |
+| a bad code, or a code that is not text | `test_phone_numbers entry <i>: the code must be 6 digits, in quotes` |
+| the same number twice | `test_phone_numbers entry <i>: this number is listed twice` |
+| `gcp_project` is not a project id | `gcp_project '<value>' is not a project id` |
+| `authorized_domains` is empty | `authorized_domains is empty` |
+| a bad domain, upper case included (it is refused, not lowered) | `authorized_domains: '<value>' is not a lower-case hostname (no scheme, port, path or *)` |
+| a bad region | `sms_allowed_regions: '<value>' is not a two-letter region code in upper case` |
+| an unknown provider | `required_providers: '<value>' is not google.com or phone` |
+
+### Messages when Google does not answer as expected
+
+| Problem | Message |
+|---|---|
+| the permission check cannot be read | `could not check <service_account> on project <gcp_project> (HTTP <code>). Nothing was written.` |
+| any other read fails, except the "not found" cases in [When a console step is missing](#when-a-console-step-is-missing) | `could not read <what> (HTTP <code>, <error.status>). Nothing was written.` |
+| the `PATCH` fails | `could not update the sign-in settings (HTTP <code>, <error.status>). Re-running is safe.` |
+| the read-back itself fails | `updated, but could not read the settings back (HTTP <code>). Re-run to check.` |
 
 ## What a run does
 
@@ -65,6 +102,7 @@ and a response body is never echoed, not even on an error: only the HTTP code an
    read-only). A gap: `<service_account> lacks <permissions> on project <gcp_project>. Nothing was written.`
 3. Read the Firebase project (`GET firebase.googleapis.com/v1beta1/projects/<p>`). Not found → stop.
 4. List its web apps (all pages, deleted ones ignored) and choose one. None, several or no match → stop.
+   Read that app's config, and check that no output is empty and that none holds a test number or code.
 5. Read the sign-in settings (`GET identitytoolkit.googleapis.com/v2/projects/<p>/config`). Not found → stop.
 6. Check `required_providers`: `phone` from `signIn.phoneNumber.enabled` in step 5's answer;
    `google.com` from `enabled` in `.../defaultSupportedIdpConfigs/google.com`. That second answer can hold
@@ -75,7 +113,7 @@ and a response body is never echoed, not even on an error: only the HTTP code an
    `PATCH`. No other setting is ever sent.
 9. Read the config again and compare all three. A difference fails the run:
    `read-back differs: <setting names>`, with no test number shown.
-10. Read the chosen web app's config and set the outputs.
+10. Set the outputs from the config read in step 4.
 
 Lists are compared as sets, so order does not matter. "No SMS region" is written as
 `{"allowlistOnly": {"allowedRegions": []}}`. It reads back as correct when `allowlistOnly` is present with
@@ -106,7 +144,9 @@ would update SMS regions: not set -> none
 ```
 
 When the numbers differ the line is `would update test phone numbers: 2 live, 3 wanted`, or, for equal
-counts, `would update test phone numbers: 3, entries differ`. A real run prints `updated ...`, then
+counts, `would update test phone numbers: 3, entries differ`. A live SMS policy that allows every region by
+default shows as `would update SMS regions: every region except 2 -> none` (`every region -> none` if it
+blocks none). A real run prints `updated ...`, then
 `read back: 3 settings match`.
 
 ## Outputs
@@ -165,9 +205,8 @@ by the first real run:
 - which HTTP code answers for a project where Firebase or Authentication was never started. The workflow
   treats `404` as "not started" and any other failure as "could not read", naming the code;
 - the limit of 10 test numbers, and the console's button names;
-- that a secret held only in the calling repo's environment reaches this workflow when passed by name.
-  [env-up](env-up.md#open-points-for-the-builder) records one consumer where that pattern worked. If it
-  does not arrive, the empty-secret refusal above fires.
+- that a secret held only in the calling repo's environment reaches this workflow when passed by name. GitHub
+  documents it; the [proof run](deploy-cloud-run.md#the-proof-run) settles it earlier than the first real run.
 
 ## Example caller
 
@@ -209,8 +248,8 @@ jobs:
 
 ## Test cases
 
-The logic is inline in the workflow file; the tests extract it and run it against a fake `curl` and
-`gcloud` that record every call.
+In a new file, `tests/run_ensure_firebase_auth_tests.py`. The logic is inline in the workflow file; the tests
+extract it and run it against a fake `curl` and `gcloud` that record every call.
 
 1. All three settings differ: one `PATCH`, its `updateMask` names the three; read-back; `changed` is `true`.
 2. One setting differs: the mask names only that one.
@@ -228,3 +267,10 @@ The logic is inline in the workflow file; the tests extract it and run it agains
 12. A Google provider answer holding a client secret: the secret appears nowhere.
 13. A missing permission, or a permission answer that is not 200: stops before any write.
 14. Read-back differing: exit 1, setting named, no value of a test number shown.
+15. A code that occurs inside `messaging_sender_id`, and one inside `app_id`: exit 1 before any `PATCH`, the
+    output named, neither the code nor the value shown. On a dry run too.
+16. Each row of the two message tables: its message. For the first table: no login and no call. Two bad domains
+    and a bad region in one run print three lines.
+17. `Stage-App.example.com`: refused, not lowered.
+18. Live SMS policy `allowByDefault` with two blocked regions: the plan line above, and the `PATCH` sets none.
+19. A failed `PATCH`: exit 1, code and status shown, `changed` is `false`, the response body appears nowhere.

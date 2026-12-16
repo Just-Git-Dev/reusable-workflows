@@ -58,6 +58,8 @@ behaviour, exactly.
 
 Only what is particular to this workflow:
 
+- Every step that calls Cloud Run gets both `RUN_SERVICE_ACCOUNT` and `RUN_CREDENTIALS_FILE`, and fails with the
+  sync's message when the account is set and the file is missing.
 - The second login and the check come right after the first login, **before** a key is generated.
 - "Every Cloud Run call" includes the reads in the step that rolls the secret back after a failed roll.
   That step's secret calls stay with `service_account`.
@@ -187,3 +189,17 @@ jobs:
   the upsert uses `awk`, not `sed`, for the same reason.
 - The private key is masked in logs and the local copies are removed in an
   `always()` step.
+
+## Test cases for v8.2.0
+
+In `tests/run_two_logins_tests.py`, shared with [sync-bundle-key](sync-bundle-key.md#test-cases-for-v820):
+
+1. `run_service_account` empty: the recorded calls are the same as v8.1.0's, and the new steps are skipped.
+2. Set: every `gcloud run` call uses the second file, those of the step that undoes the secret after a failed
+   roll included; every `gcloud secrets` call uses none.
+3. Set with no credentials file: exit 1, and no key was generated.
+4. A failed check: exit 1, and no key was generated and no version added.
+5. `bootstrap: true` and a service that does not exist: a warning, and the run goes on. Another gap on the same
+   run still stops it. `bootstrap: false`: `not found`, exit 1.
+6. The roll and keep-set bodies are identical to the sync's, `run_gcloud` included.
+7. `environment` empty: the job has no environment, as today. Set: the job runs in it.

@@ -65,7 +65,7 @@ Two things this depends on, both worth confirming per repo before converting:
   serve two environments.
 - **GAR retention must not delete `:<sha>` before the release retags it.**
   `cleanup-gar-images` protects these via its
-  [sha retention window](cleanup-gar-images.md#sha-retention-build-once-promote-to-prod),
+  [sha retention window](cleanup-gar-images.md#the-model),
   on by default. If you sweep GAR some other way, teach it the same rule first —
   otherwise a slow release cycle silently destroys the promotion source.
 
@@ -95,6 +95,9 @@ Two things this depends on, both worth confirming per repo before converting:
 | `extra_deploy_flags` | input | `''` | legacy: flags as one space-separated string — word-split, so a space inside any value breaks argv. Prefer `deploy_flags` |
 | `image` | input | `''` | deploy a **prebuilt** image instead of building: digest reference only (`…@sha256:<64 hex>`), a tag is refused. See [Deploy a prebuilt image](#deploy-a-prebuilt-image-image-v410) |
 | `build_only` | input | `false` | build **and push**, then stop — no Cloud Run mutation, no Deployment record. See below |
+| `reuse_existing_image` | input | `false` | **added in v8.2.0.** With `build_only`: if `image_tag` already exists in the registry, use that image and do not build. See [Build once, reuse on a re-run](#build-once-reuse-on-a-re-run) |
+| `release_tag` | input | `''` | **added in v8.2.0.** A second tag, `vX.Y.Z`, for the same image. Refused if it already names another one. Needs `reuse_existing_image` |
+| `github_environment` | input | `''` | **added in v8.2.0.** The GitHub Environment of the calling repo the job runs in. Empty = none, as today. **Not the same as `environment`**, which is only a label. See [Running in a GitHub Environment](#running-in-a-github-environment) |
 | `dry_run` | input | `false` | build only — **no push**, no Cloud Run mutation |
 | `build_cache` | input | `false` | restore/save the BuildKit `type=gha` layer cache. Off by default — see [Build cache](#build-cache) |
 | `env_file`, `generated_env`, `env_secret`, `env_mount_path`, `secret_keys_file`, `pin_env`, `manifest_retention_days` | input | see [Runtime config (v4)](#runtime-config-v4) | env file, bundle pin, labels and manifest |
@@ -115,6 +118,27 @@ Example: `with: { build_cache: true }` on a release workflow whose default-branc
 
 `image` — the fully-qualified image reference built (the input digest reference when the `image` input is set). Set for `build_only` runs too — it is the whole point of them.
 `service_url` — the Cloud Run URL after the deploy. Empty for `build_only` / `dry_run`.
+`image_digest` — **added in v8.2.0.** The image's digest alone, `sha256:<64 hex>`, with no registry path.
+
+| The run | `image_digest` |
+|---|---|
+| built an image (with or without `build_only`) | the digest that was pushed |
+| found the image already there (`reuse_existing_image`) | the digest in the registry, on a dry run too |
+| was given `image` | that image's digest, as read back from Artifact Registry, on a dry run too |
+| `dry_run` and would have built | **empty**: nothing was pushed, so no digest can be deployed |
+
+It is bare on purpose. GitHub drops a job output that contains a masked value, and a full reference holds
+the project id, which some repos keep as a secret. To deploy it, put the path in front:
+
+```yaml
+      image: asia-southeast1-docker.pkg.dev/my-project-registry/backend/api@${{ needs.build.outputs.image_digest }}
+```
+
+An empty digest makes that reference invalid, and `image` refuses it. The `image` output is unchanged: a
+*tag* reference after a build, so do not deploy from it when the exact bytes matter.
+
+For the builder: one expression on the job output, no new step, so no existing run can newly fail:
+`${{ steps.reuse.outputs.digest || steps.verify.outputs.digest || (!inputs.dry_run && steps.build.outputs.digest) || '' }}`.
 
 ## Example — strict image flip (config owned by a provision workflow)
 
@@ -179,7 +203,7 @@ a warning, exited 0, the job went green, and the service answered 403 to every r
 
 - **To make a service public:** add `public: true` to its `deploys` entry in the org's `project`
   repo `repos.yaml` and run `repos-deploy-scope` (F7) there
-  ([repos-register.md](repos-register.md#6-features-f1-f9-adopt-any-one-alone)). The grant and any
+  ([repos-register.md](repos-register.md#6-features-f1-f9-each-works-alone)). The grant and any
   domain mapping both run from the `project` repo; the service repo only deploys code.
 - **Read-back:** when `deploy_mode: deploy` and `deploy_flags` (or `extra_deploy_flags`) carries
   `--allow-unauthenticated`, the step **Check public access** reads the service's IAM policy after
@@ -257,6 +281,320 @@ stamped on the service is the commit the image came from.
 | Config manifest artifact | yes | no |
 | Retags the image | no | yes (server-side) |
 | Pick it when | the service has runtime config (v4) or you need the manifest / live-commit marker | you only need to retag and flip the image |
+
+## Build once, reuse on a re-run
+
+> **Added in v8.2.0.** Both inputs are off by default, and a run without them is today's run, exactly.
+
+Building one commit twice gives two digests. So a re-run that builds again ships bytes nobody tested, and
+moves the tag away from the ones that were. With `build_only: true`:
+
+- `reuse_existing_image: true`: if `image_tag` is in the registry, that image is used and nothing is built.
+- `release_tag: v1.4.0`: the same image also gets this tag, if the tag is free or already on it.
+
+The run reads both tags after login and before any build:
+
+| `image_tag` | `release_tag` | Result |
+|---|---|---|
+| absent | not given, or absent | build, push `image_tag`, then add `release_tag` |
+| absent | exists | **refused**: `release_tag` names an image that was not built as `image_tag` |
+| exists | not given | reuse; nothing is written |
+| exists | absent | reuse, then add `release_tag` (a run that failed half way ends here when re-run) |
+| exists | exists, same digest | reuse; nothing is written |
+| exists | exists, another digest | **refused** |
+
+- `::error::release_tag <tag> already exists on <digest>, not on <image_tag> (<digest or "absent">). A released tag is never moved. Nothing was written.`
+- Only a "not found" answer means absent, by the same match as
+  [`promote-image`](promote-image.md#re-running-a-release-skip_existing_tag). Any other failed read stops
+  the run: `::error::could not read tag <tag> (not a "not found" answer). Nothing was written.`
+- `release_tag` is added with `gcloud artifacts docker tags add` on the **digest**, then read back. If it is
+  not on that digest the run fails.
+- That command moves an existing tag by deleting it and making it again, which needs
+  `artifactregistry.tags.delete`. `roles/artifactregistry.writer` does not hold it, so an account with only
+  that role cannot move the tag even if it appeared a second ago. Do not swap in `gcloud container images
+  add-tag`, which is meant to overwrite.
+
+Refused before login, with `::error::` and the text shown:
+
+| Setting | Text |
+|---|---|
+| `reuse_existing_image` without `build_only` | `reuse_existing_image needs build_only: true` |
+| ... with an empty `image_tag` | `reuse_existing_image needs image_tag: a branch name as the tag would reuse an old image for new code` |
+| ... with `also_tag_latest: true` (the default) | `reuse_existing_image needs also_tag_latest: false: a reused image may be older than :latest` |
+| `release_tag` without `reuse_existing_image` | `release_tag needs reuse_existing_image: true` |
+| `release_tag` not `vX.Y.Z` | `release_tag '<tag>' is not vX.Y.Z` |
+| `release_tag` equal to `image_tag` | `release_tag and image_tag are the same` |
+
+`require_semver` looks at `image_tag` only, so a `sha-` tag needs `require_semver: false`.
+
+**Put the commit in `image_tag`.** The run cannot tell which commit, build arguments or Dockerfile an existing
+image came from. It trusts the name.
+
+**Dry run:** both tags are read, the same refusals apply, and the run says what it would do.
+
+**Why inputs here, and not a step in the caller.** The check must sit between the login and the build, and a
+job that calls a workflow cannot add steps to it. A separate caller job would need its own login, and the tags
+could change between the two jobs. `promote-image` already adds a tag safely, but as another job after the
+build, so it cannot stop the rebuild.
+
+## Build in one project, deploy in another
+
+> **The inputs used here are added in v8.2.0.** Deploying by digest from another project's registry is not new.
+
+One registry, in the production project, feeds both environments. Staging builds into it and runs the image;
+production later runs the same bytes. Two calls do it: `build_only` into the registry's project, then
+`image` into the target project.
+
+```yaml
+name: Stage
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 'Full SHA of a commit on main'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.s.outputs.commit }}
+      image_tag: ${{ steps.s.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: s
+        shell: bash
+        env:
+          ASKED: ${{ inputs.commit }}
+        run: |
+          COMMIT="${ASKED:-$(git rev-parse HEAD)}"
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::not a full commit SHA"; exit 1; }
+          git merge-base --is-ancestor "$COMMIT" origin/main || { echo "::error::not on main"; exit 1; }
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "image_tag=sha-${COMMIT:0:12}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: source
+    permissions:
+      contents: read
+      id-token: write
+      deployments: write     # the called job asks for it on every run, so the caller must allow it
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.1.0
+    with:
+      build_only: true
+      reuse_existing_image: true
+      github_environment: stage
+      gcp_project: my-project-registry          # where the image goes
+      gar_repo: backend
+      image_name: api
+      checkout_ref: ${{ needs.source.outputs.commit }}
+      image_tag: ${{ needs.source.outputs.image_tag }}
+      release_tag: ${{ github.ref_type == 'tag' && github.ref_name || '' }}   # a hand dispatch adds none
+      require_semver: false
+      also_tag_latest: false
+      wif_provider: ${{ vars.STAGE_GCP_WIF_PROVIDER }}
+      service_account: ${{ vars.STAGE_GCP_RELEASER_SA }}
+
+  deploy:
+    needs: [source, build]
+    permissions:
+      contents: read
+      id-token: write
+      deployments: write
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.1.0
+    with:
+      image: asia-southeast1-docker.pkg.dev/my-project-registry/backend/api@${{ needs.build.outputs.image_digest }}
+      github_environment: stage
+      gcp_project: my-project-staging           # where the service runs
+      service: api
+      gar_repo: backend                         # required, not used with `image`
+      image_name: api
+      checkout_ref: ${{ needs.source.outputs.commit }}
+      image_tag: ${{ needs.source.outputs.image_tag }}
+      require_semver: false
+      also_tag_latest: false
+      environment: api-staging                  # the record's label, not the Environment
+      enforce_forward_only: true
+      wif_provider: ${{ vars.STAGE_GCP_WIF_PROVIDER }}
+      service_account: ${{ vars.STAGE_GCP_RELEASER_SA }}
+
+  record:
+    needs: [source, build, deploy]              # and the caller's own health check
+    runs-on: ubuntu-latest
+    permissions:
+      deployments: write
+    steps:
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.source.outputs.commit }}
+          DIGEST: ${{ needs.build.outputs.image_digest }}
+        run: |
+          ID="$(jq -n --arg ref "$COMMIT" --arg digest "$DIGEST" \
+                 '{ref: $ref, environment: "stage", auto_merge: false, required_contexts: [],
+                   payload: {image_digest: $digest}}' \
+               | gh api "repos/$GITHUB_REPOSITORY/deployments" --input - --jq .id)"
+          gh api "repos/$GITHUB_REPOSITORY/deployments/$ID/statuses" -f state=success -F auto_inactive=false
+```
+
+What must be set, and why:
+
+- **`checkout_ref` in both calls.** Without it the run checks out `image_tag`, and `sha-...` is not a git ref.
+  The deploy call needs it too: the commit it checks out is the one it stamps as live.
+- **`require_semver: false` in both.** It is checked even with `image`, and a hand dispatch has no version.
+- **`also_tag_latest: false`.** Required in the build call. In the deploy call it only avoids a notice.
+- **Access.** The account needs `roles/artifactregistry.writer` on that one registry repository, and
+  `roles/run.developer` in the target project. The target project's Cloud Run service agent needs
+  `roles/artifactregistry.reader` on the same repository, or the new revision cannot fetch its image.
+
+How the two calls behave:
+
+| | Build call | Deploy call |
+|---|---|---|
+| Queue ([Concurrency](#concurrency)) | per image and tag, so two runs of one commit never build at once, and other images never wait | `my-project-staging` + `api`, the same queue as any other deploy of that service |
+| Forward-only | never runs with `build_only` | runs. Its record is this repo's, and its fallback label is read from the service in `my-project-staging`: both are the target's |
+| Deployment record | none | one, on the commit, under `api-staging` |
+
+Builds can finish out of order. The newer version then deploys first, and forward-only refuses the older one.
+A re-run of the live version passes.
+
+**Production** repeats the deploy call with its own project, account and label, and with the digest from the
+staging record. Checking first that the version tag and the `sha-` tag still name that digest is the caller's
+job: this workflow deploys the digest it is given and compares it with no tag.
+
+## Running in a GitHub Environment
+
+> **Added in v8.2.0.** The input is `github_environment`, here and in [run-db-job](run-db-job.md).
+
+Use it when the deploy account accepts a login only from one GitHub Environment. A job that `uses:` a
+workflow cannot declare `environment:` itself, so the called job does. It is always an Environment of **the
+repository that calls**, never of this one.
+
+| Input | What it is |
+|---|---|
+| `github_environment` | the real Environment the job runs in. Decides who the login token says it is, and which protection rules apply |
+| `environment` | a label: the name on this workflow's Deployment record, and what forward-only reads. It puts the job in no Environment |
+
+**Empty (the default) = today's behaviour, exactly.** No Environment, the same login token
+(`repo:<owner>/<repo>:ref:refs/...`), and no deployment made by GitHub. The job gets `null`, not an empty
+name, because GitHub does not document what an empty name does. A scheduled `cleanup-gar-images` run that
+leaves the same kind of input empty logs in and leaves no deployment (read on 2026-12-16).
+
+**When it is set:**
+
+- The token's subject becomes `repo:<owner>/<repo>:environment:<name>`, so the Google side must trust that one.
+- The Environment's rules apply. Its branch and tag rule is compared with the ref that **started** the run, so
+  a release by tag needs a tag rule such as `v*`; a rule for `main` alone refuses it.
+- The Environment must already exist with its rule ([repos-environments](repos-environments.md)): GitHub
+  creates a missing one with no rule at all.
+
+### GitHub's own deployment is switched off
+
+A job in an Environment normally makes GitHub write a deployment of its own, named after the Environment, on
+the commit that *started* the run. That is not always the commit being deployed, and a build or a database job
+would leave one too. So the Environment is declared with GitHub's `deployment: false`, and the only record is
+the one this workflow writes:
+
+```yaml
+environment: ${{ inputs.github_environment != '' && fromJSON(format('{{"name":{0},"deployment":false}}', toJSON(inputs.github_environment))) || null }}
+```
+
+Reviewers, wait timers and branch rules still apply. An Environment with a *custom protection rule app* does
+not work with it: GitHub fails the job.
+
+**To prove before the release.** GitHub documents `deployment: false` written out in the file. It does not show
+the whole value coming from one expression, as above. The [proof run](#the-proof-run) settles it. If GitHub
+rejects the form, or a deployment appears, use
+`${{ inputs.github_environment != '' && inputs.github_environment || null }}`, the form of the other workflows
+here, and say on this page that GitHub adds one deployment per job. Nothing else changes: the next two rules
+are there for that case too.
+
+### Three kinds of deployment record, kept apart
+
+1. **This workflow's**, under the label `environment`. Forward-only takes the newest successful one as "live".
+2. **GitHub's own**, under an Environment's name, from any *other* job of yours that runs in it.
+3. **Your own**, if you write one, for example with the digest in `payload`.
+
+**Give `environment` a name that no Environment has**, such as `api-staging`, and one per service. Otherwise
+forward-only reads kind 2 as live: a job in `stage` that ran first in the same run would make an old commit
+look like the live one, and the guard would let it through. With `enforce_forward_only: true` the run is
+refused before login when the two are equal, ignoring case: `::error::environment and github_environment are
+both '<name>'. Forward-only would read GitHub's own deployments as live. Use another label for environment.`
+It cannot see the names your other jobs use.
+
+**Find your own record by its `payload`, never by "newest" or by state.** A new `success` status can mark
+older ones under the same name `inactive` (GitHub does that unless `auto_inactive` is `false`). So accept a
+record when its `payload` holds the digest and *any* of its statuses was `success`.
+
+### Secrets and variables of the Environment
+
+**`deploy-cloud-run` and `run-db-job` take no secret**, so nothing has to reach them. The rest of this section
+is for the workflows here that do, such as [ensure-firebase-auth](ensure-firebase-auth.md).
+
+| How the caller gives it | Does an Environment-only value arrive? |
+|---|---|
+| `my_secret: ${{ secrets.MY_SECRET }}`, and the called job runs in that Environment | **Yes, by GitHub's documentation**: "You can pass a secret by name even if it only exists in the environment." One consumer's key arrived this way, but an organisation-level copy could not be ruled out ([env-up](env-up.md#open-points-for-the-builder)). The proof run settles it |
+| not passed by name | **No.** The called job sees an empty value and GitHub shows no error. Both failed runs of 2026-10-21 were this case: nothing was passed ([sync-bundle-key](sync-bundle-key.md#payload_source-environment-is-unproven)) |
+| `secrets: inherit`, caller in another organisation | not available |
+| a variable, `${{ vars.X }}` under `with:` | **No.** It is read in the calling job, which is in no Environment, so it gives the repository's or organisation's variable, or nothing |
+
+**The fallback that works today:** keep the value as a *repository* secret of the same name. The caller's line
+stays the same. The cost is that every workflow in that repository can then read it.
+
+### The proof run
+
+The smallest test that settles both open points, with no cloud login. It belongs in the first step of a
+rollout, before anything is built on either. Put this file on a branch of this repository; it is not released:
+
+```yaml
+name: Probe environment
+on:
+  workflow_call:
+    inputs:
+      github_environment: { type: string, default: '' }
+    secrets:
+      probe: { required: false }
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.github_environment != '' && fromJSON(format('{{"name":{0},"deployment":false}}', toJSON(inputs.github_environment))) || null }}
+    permissions:
+      id-token: write
+      deployments: read
+    steps:
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROBE: ${{ secrets.probe }}
+        run: |
+          echo "secret length: ${#PROBE}"
+          curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=probe" \
+            | jq -r '.value | split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | . + ("=" * ((4 - length % 4) % 4)) | @base64d | fromjson | .sub'
+          gh api "repos/$GITHUB_REPOSITORY/deployments?per_page=100" --jq 'length'
+```
+
+In a private repository of another organisation, make an Environment `probe-env` limited to one branch, with one
+secret `PROBE_ENV_ONLY` of 20 characters. No other secret may have that name, which is what rules out an
+organisation copy. Call the file by commit SHA twice, passing `probe: ${{ secrets.PROBE_ENV_ONLY }}` both times,
+from a job that grants `contents: read`, `id-token: write` and `deployments: read`:
+
+| Call | Must print |
+|---|---|
+| `github_environment: ''` | length 0, a subject with `:ref:`, deployment count *n* |
+| `github_environment: probe-env` | **length 20**, a subject ending `:environment:probe-env`, the same count *n* |
+
+Then read the count once more after both runs, since GitHub could add the record late. Delete the Environment
+and the branch, and record both run links in `DECISIONS.md`.
 
 ## Live-commit stamping
 
@@ -379,16 +717,48 @@ describe with no label, or a service that does not exist yet, means "no baseline
 
 ### Why the deploy job has no `environment:`
 
-Deploy jobs deliberately declare no job-level `environment:`. They need no environment secrets
+By default the deploy job declares no job-level `environment:`. It needs no environment secrets
 (WIF is keyless; the bundle is pinned in Secret Manager), and an environment restricted to
-`main` is expected to reject a tag-triggered job (unverified at the time of writing). The
-`environment` **input** keeps its meaning: the name of the GitHub Deployment record and the
-forward-only lineage.
+`main` rejects a tag-triggered job (GitHub compares the rule with the ref that started the run).
+Since v8.2.0 a caller whose account may log in only from an Environment can name one with
+[`github_environment`](#running-in-a-github-environment). The `environment` **input** keeps its
+meaning: the name of the GitHub Deployment record and the forward-only lineage.
 
 ## Concurrency
 
-Keyed on `<project>-<service>` with `cancel-in-progress: false` — a deploy is
-never cancelled mid-flight by a newer run.
+Always `cancel-in-progress: false` — a deploy is never cancelled mid-flight by a newer run. The key starts
+with `gcp_project`, then:
+
+| Run | Rest of the key |
+|---|---|
+| a deploy | `service` |
+| `build_only` | `build-` and the commit that **started** the run, whatever `checkout_ref` and `image_name` are. So two images built by one run wait for each other, and a third can be cancelled: GitHub keeps one run waiting per queue |
+| `build_only` with `reuse_existing_image` (added in v8.2.0) | `image-<gar_repo>/<image_name>:<image_tag>`. Different images never wait; the same image is never built twice at once |
+
+## Test cases for v8.2.0
+
+In a new file, `tests/run_deploy_split_tests.py`, against a fake `gcloud`, `gh` and `docker` that record every
+call. "As today" means compared with the v8.1.0 workflow file.
+
+1. None of the new inputs: the job's Environment is `null`; the concurrency key, the step conditions and every
+   `gcloud` call are as today, for a deploy, a `build_only` run and a run with `image`.
+2. `github_environment` set: the job's `environment:` is the expression above, character for character. Same
+   check for `run-db-job.yml`.
+3. `enforce_forward_only` with `environment: Stage` and `github_environment: stage`: refused before login.
+   Without `enforce_forward_only`, or with another label: passes.
+4. Each row of the refusal table for `reuse_existing_image` and `release_tag`: exit 1, its text, no login.
+5. Each row of the two-tag table: built or not, which tags were written, exit code.
+6. Reading a tag fails with a permission error or a 500: exit 1, no build, no tag written.
+7. `release_tag` reads back on another digest: exit 1.
+8. No path runs `gcloud container images add-tag`, and none adds a tag to a *tag* reference.
+9. Dry run: each row of the two-tag table gives the same refusal or a "would" line, and nothing is written.
+10. `image_digest`: each row of its table, the dry run whose build step still reports a digest included.
+11. The concurrency key for two images of one commit with `reuse_existing_image`: different. For the same image
+    and tag started by two different commits: the same.
+12. The worked example passes `actionlint`, and its two calls use only inputs that exist.
+
+An existing check must change with this: `tests/run_deploy_env_tests.py`, "environment" not in the deploy job.
+It becomes: the deploy job's Environment is exactly the expression above.
 
 ## Dry run
 

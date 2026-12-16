@@ -36,7 +36,48 @@ Everything else is deleted once it is more than `grace_period_days` **older than
 the oldest image kept by rules 3–4**.
 
 If **zero** live digests resolve, the workflow aborts rather than treating the
-whole repo as garbage.
+whole repo as garbage. It also deletes nothing when it
+[cannot read everything that runs](#what-runs-must-be-readable).
+
+### What runs must be readable
+
+> **Changed in v8.2.0, for every caller.** This is the one change in v8.2.0 that reaches a caller who sets
+> nothing new. Before it, a failed listing or describe was skipped without a word, and the run stopped only
+> when *no* image resolved at all. So an image that only an unread service or job was running could be deleted.
+
+Before it plans anything, the sweep reads every Cloud Run service and job. **If any part of that cannot be
+read, the run deletes nothing and fails**, on a dry run too. It reads all it can first, then prints one line
+per problem, each followed by Google's own error:
+
+`::error::could not read running images in <project>/<region>: <what> (as <service_account>). Nothing was deleted.`
+
+| `<what>` | When |
+|---|---|
+| `the list of services` / `the list of jobs` | the call failed, any page of it failed, or the answer is not a service or job list |
+| `service <name>` / `job <name>` | its entry has no image for the first container |
+| `service <name>, image <ref>` / `job <name>, image <ref>` | the image is in this repository and its tag does not resolve to a digest |
+
+This reading comes before any unlock and any delete.
+
+**When everything is readable, nothing changes:** with `live_image_projects` empty, the delete plan and the
+summary are the ones v8.1.0 makes.
+
+What a healthy caller gets:
+
+| `gcp_project` has | Result |
+|---|---|
+| services and no jobs, or jobs and no services | the sweep runs, as before. A listing that *succeeds* and is empty is not a problem |
+| no services and no jobs, or none that run an image from this repository | the run fails with `No live digests resolved for <repo>. Aborting for safety.`, exactly as before |
+| the Cloud Run API switched off | the run fails, now with the message above. It already failed before v8.2.0: both listings failed, so no image resolved |
+| an account that may list services but not jobs, or the reverse | **newly red.** It used to be green and blind to the other half. Give the account `roles/run.viewer`, which [this page always asked for](#required-iam) |
+| a call that fails once | **newly red** for that run. Nothing is lost: the next run deletes what this one did not |
+
+**How the lists are read.** `gcloud run services list` and `gcloud run jobs list` make one request and drop the
+"there is more" token, so a long list could be cut short unseen. The sweep therefore calls the same regional
+Cloud Run v1 API itself, with the account's own access token, and repeats the call with `continue=<token>`
+until an answer has no `metadata.continue`. A non-200 answer, an answer that is not a JSON object with a
+`kind`, a token seen twice, or a non-empty `unreachable` list counts as "could not read". The image is taken
+from the list entry itself, at the same field as before, so there is no second call per service.
 
 ### The fail-safe: no releases means nothing is deleted
 
@@ -142,7 +183,7 @@ warning rather than passing quietly.
 | `dry_run` | no | `true` | `true` prints the plan and deletes nothing |
 | `fail_on_inert` | no | `false` | `true` ends the run **red** if any image has zero release-tagged images. Fails last, dry runs included; see [Making an inert sweep fail](#making-an-inert-sweep-fail) |
 | `allow_inert_images` | no | `''` | comma-separated image names (last path segment of the package) exempt from `fail_on_inert`; they keep the warning only |
-| `live_image_projects` | no | `''` | **added in v8.2.0.** JSON list of up to 3 more projects to read running images from, each with its own login. Empty = `gcp_project` only, as today. See [Images that run in another project](#images-that-run-in-another-project-live_image_projects) |
+| `live_image_projects` | no | `''` | **added in v8.2.0.** JSON list of up to 3 more projects to read running images from, each with its own login. Empty = `gcp_project` only. See [Images that run in another project](#images-that-run-in-another-project-live_image_projects) |
 | `environment` | no | `''` | the calling repo's GitHub environment the job runs in. Empty = no environment (existing callers unchanged); see [Running in an environment](#running-in-an-environment) |
 
 The repo path is derived as `<gcp_region>-docker.pkg.dev/<gcp_project>/<gar_repo>`.
@@ -179,27 +220,46 @@ from. The sweep must then know what staging runs, or it deletes an image staging
 |---|---|---|
 | `project`, `wif_provider`, `service_account` | yes | |
 | `region` | no | `gcp_region` |
+| `allow_empty` | no | `false`. `true` = this project may have no service and no job yet |
 
-Checked before any login; each problem stops the run: not a JSON list, more than 3 entries, an unknown or
-empty key, the same `project` and `region` twice, or an entry equal to `gcp_project` and `gcp_region`. To
-read a project in two regions, give it two entries.
+Checked before any login. Every problem is printed, then the run stops. Each line starts
+`::error::live_image_projects: `.
 
-**Empty (`''` or `[]`, the default) = today's behaviour:** same calls, same delete plan, same summary.
+| Problem | Message after that |
+|---|---|
+| not a JSON list | `not a JSON list` |
+| more than 3 entries | `<n> entries, at most 3` |
+| an entry is not an object | `entry <i> is not an object` |
+| an unknown key | `entry <i>: unknown key '<key>'` |
+| a required key is missing or empty, or a value is not text | `entry <i>: <key> must be a non-empty string` |
+| `allow_empty` is not `true` or `false` | `entry <i>: allow_empty must be true or false` |
+| the same `project` and `region` twice | `entry <i>: <project>/<region> is listed twice` |
+| `gcp_project` in `gcp_region` | `entry <i>: <project>/<region> is already read as gcp_project` |
+
+`<i>` counts from 1. To read a project in two regions, give it two entries.
+
+**Empty (`''` or `[]`, the default) = `gcp_project` only:** no extra login, the same delete plan and the same
+summary as v8.1.0. What *is* new for every caller is
+[the stop on anything unreadable](#what-runs-must-be-readable).
 
 ### What changes when it is set
 
 - **The images each listed project runs are kept**, by the same rule as for `gcp_project`: the image of the
   first container in each Cloud Run Service's and Job's current template, if it is in this registry
   repository. Images from elsewhere are skipped, as today.
-- **Anything unreadable means nothing is deleted and the run fails**, on a dry run too. That covers a login,
-  the list of services, the list of jobs, one service or job, an empty image, and an image tag that
-  does not resolve. It holds for `gcp_project` as well as the listed ones. All reading happens before the
-  plan is made, so before any unlock or delete. Message: `::error::could not read running images in
-  <project>/<region>: <what> (as <service_account>). Nothing was deleted.`
+- **The rule for [anything unreadable](#what-runs-must-be-readable) covers each listed project** in the same
+  way, with the same messages. A login that fails shows the Google login action's own error and stops the job
+  there, before the plan; our message is not printed for it.
 - The existing stop, "no live digests resolved", still looks at `gcp_project` alone. A listed project's
   images cannot hide that production's came back empty.
-- A listed project that reads fine and runs nothing is allowed, since it may not be deployed yet. It gets a
-  `::warning::<project>/<region> was read and runs 0 services and 0 jobs.`
+- **A listed project with 0 services and 0 jobs fails the run**, because a wrong `region` is expected to look
+  just like that: `::error::<project>/<region> was read and has 0 services and 0 jobs. Check the region. If
+  nothing is deployed there yet, set "allow_empty": true on its entry. Nothing was deleted.`
+- With `"allow_empty": true` that becomes `::warning::<project>/<region> has 0 services and 0 jobs
+  (allow_empty).` and the sweep goes on. **Remove the key once the project has a service.** Until then the
+  run says so: `::notice::<project>/<region> is no longer empty: remove allow_empty.` `allow_empty` never
+  excuses a failed read: a project with the Cloud Run API off still fails. Leave such a project out of the
+  list, or switch the API on.
 - The step summary gains a section that names **every** project read:
 
 ```text
@@ -209,9 +269,9 @@ read a project in two regions, give it two entries.
 - `my-project-staging` (asia-southeast1): 3 service(s), 1 job(s), 3 image(s) from this repository
 ```
 
-**Access.** Each entry's account needs `run.services.list`, `run.services.get`, `run.jobs.list` and
-`run.jobs.get` on its own project (`roles/run.viewer` has them), and nothing on the registry: a tag is turned
-into a digest with the main login, which can already read the repository.
+**Access.** Each entry's account needs `run.services.list` and `run.jobs.list` on its own project
+(`roles/run.viewer` has them), and nothing on the registry: a tag is turned into a digest with the main
+login, which can already read the repository.
 
 ### Why a list with a fixed ceiling
 
@@ -226,9 +286,10 @@ the workflow file. Three ways were weighed:
 
 How: a first step validates the list and sets plain outputs per slot. Slot *n*'s login runs only if its
 output is set, after the main login, with `export_environment_variables: false`, so the main login stays the
-default for every other step. The collecting step runs `gcloud run ...` for that project with
-`CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` set to that slot's credentials file, for that command only. A last
-`always()` step deletes those files.
+default for every other step. For that project the collecting step gets its access token from `gcloud auth
+print-access-token` with `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` set to that slot's credentials file, for
+that command only. If the slot is in use and the file is missing or empty, it fails; it never falls back to
+the main login. A last `always()` step deletes those files.
 
 All logins happen in one job, so they share one GitHub environment: **each account must accept a login from
 the same repository and `environment`.**
@@ -236,8 +297,8 @@ the same repository and `environment`.**
 ### Limits, the same for every project read
 
 Only the first container of a service's or job's *current template* is seen. An older revision that still
-gets traffic, or a second container's image, is not. And with an empty list, a failed service or job listing
-in `gcp_project` is not always noticed, as before v8.2.0: the run stops only when *no* image resolves.
+gets traffic, or a second container's image, is not. Cloud Run worker pools are not read at all, and neither
+is anything that runs outside Cloud Run.
 
 ## Keeping the production image when versions are staged first
 
@@ -399,7 +460,7 @@ digest that is mid-promotion when the sweep runs is not removed underneath it.
 ## Required IAM
 
 On `service_account`: **`roles/artifactregistry.admin`** (on the target repo) and
-`roles/run.viewer` (to enumerate live Services and Jobs). Each account in `live_image_projects` needs only
+`roles/run.viewer` (to list live Services and Jobs; since v8.2.0 a run without it fails). Each account in `live_image_projects` needs only
 the Cloud Run reads, on its own project.
 
 `repoAdmin` is not enough — it is *"access to manage artifacts in repositories"*, so it
@@ -572,6 +633,39 @@ more — once with a longer `build_retention_releases`, once with a large
 `grace_period_days` — and asserts neither plan deletes anything the default does
 not. Both are monotonicity claims the policy makes, checked structurally on every
 fixture rather than case by case.
+
+### Test cases for v8.2.0
+
+In a new file, `tests/run_cleanup_live_projects_tests.py`. It extracts the collecting step and runs it against
+a fake `gcloud` and `curl` that record every call. Every failing case also asserts that no unlock and no
+delete step could run: the collecting step exits non-zero and sets no output.
+
+For every caller, with `live_image_projects` empty:
+
+1. Everything readable: the digests collected are the ones v8.1.0's step collects from the same registry and
+   services, so the delete plan is identical. Compare with a saved v8.1.0 result, not with a hand-written list.
+2. The list of services fails while jobs read fine, and the reverse: exit 1, the message names the list and
+   the account.
+3. Both lists fail, as with the API off: exit 1, two messages, and Google's error is shown.
+4. A list on two pages: an image that only page 2 holds is kept.
+5. Page 2 fails, the same token comes back twice, or `unreachable` is not empty: exit 1.
+6. A service entry with no image: exit 1 naming the service. Same for a job.
+7. A tag of this repository that does not resolve: exit 1 naming the service and the image.
+8. An image from another repository: skipped, as before.
+9. Services and no jobs: passes. No services and no jobs: exit 1 with `No live digests resolved`.
+10. Three problems at once: three lines.
+
+With `live_image_projects` set:
+
+11. Each row of the validation table: exit 1 with its message, before any login.
+12. An image that only the listed project runs is kept.
+13. The listed project has 0 services and 0 jobs: exit 1 naming the project and region. With `allow_empty: true`:
+    a warning, and the plan is made. With `allow_empty: true` and one service: a notice.
+14. The listed project's lists fail: exit 1, also with `allow_empty: true`.
+15. `gcp_project` has no live image and the listed one has: still `No live digests resolved`.
+16. Each project is read with its own slot's credentials file, and tags are resolved with the main login. A
+    slot in use with no credentials file: exit 1, and no call with the main login.
+17. Structure: an unused slot's login is skipped, and the clean-up step is `always()`.
 
 ## Concurrency
 

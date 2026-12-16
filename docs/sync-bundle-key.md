@@ -56,10 +56,13 @@ How it works, in order:
 2. `run_service_account` logs in with a second step of the same Google auth action, with
    `export_environment_variables: false`. That keeps the first login as the job's default and only
    returns the path of a second credentials file.
-3. Every script gets that path as `RUN_CREDENTIALS_FILE` and makes its Cloud Run calls through one
-   function, `run_gcloud`. It sets `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` to that file for that one
-   command; with no path it is plain `gcloud`. If `run_service_account` is set but the file is missing,
-   it fails: it never falls back to the other account.
+3. Every script gets that path as `RUN_CREDENTIALS_FILE` **and the input itself as `RUN_SERVICE_ACCOUNT`**,
+   and makes its Cloud Run calls through one function, `run_gcloud`. With `RUN_SERVICE_ACCOUNT` empty it is
+   plain `gcloud`. With it set, it sets `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` to the file for that one
+   command. Both values are needed: an empty path alone looks the same as "not set". If the account is set and
+   the file is missing or empty, the step fails and never falls back to the other account:
+   `::error::run_service_account is set but its credentials file is missing. Refusing to use service_account
+   for a Cloud Run call.`
 4. The [permission check](#the-check-before-any-write) runs.
 5. The last step (`always()`) deletes the second credentials file. The auth action's own clean-up
    removes only the file it exported, so this one must be removed by us.
@@ -113,7 +116,8 @@ staging run with a missing `DB_PASSWORD` could ship production's. With the prefi
 - A missing prefixed secret stops the run by name, with nothing written:
   `::error::No secret for listed key(s): DB_PASSWORD (looked for STAGE_DB_PASSWORD).
   secret_name_prefix is set, so an unprefixed secret is never used. Refusing to build a partial
-  payload.` Several missing keys are listed together.
+  payload.` Several missing keys are listed together, in the order of the key list:
+  `DB_PASSWORD (looked for STAGE_DB_PASSWORD), REDIS_URL (looked for STAGE_REDIS_URL)`.
 - Later checks (empty value, placeholder, too short) name the bundle key.
 - The value must match `^[A-Z][A-Z0-9_]*_$` and must not start with `GITHUB_`:
   `::error::secret_name_prefix must be upper-case letters, digits and underscores, and end in an
@@ -457,3 +461,36 @@ change, and they are chosen entirely by the caller:
 - Values are base64-encoded on the way through the shell, so shell metacharacters
   and backslashes survive intact (newlines are refused; see Value safety).
 - The local copy of the bundle is removed in an `always()` step.
+
+## Test cases for v8.2.0
+
+In a new file, `tests/run_two_logins_tests.py`, shared with
+[rotate-signing-keypair](rotate-signing-keypair.md#test-cases-for-v820). It runs the action's scripts against a
+fake `gcloud` and `curl` that record, for every call, the command and the credentials file in force.
+
+Two logins:
+
+1. `run_service_account` empty: the recorded calls are the same as with v8.1.0's scripts, in the same order, and
+   the second login, the check and the clean-up step are all skipped.
+2. Set: every `gcloud run` call, the keep-set scan included, uses the second file; every `gcloud secrets` call
+   uses none. Search all scripts of the action for a bare `gcloud run`: zero, and print how many files were read.
+3. Set, and the credentials path is empty, or the file is missing: exit 1 with the message above, and no
+   `gcloud run` call was made with the first login.
+4. Each row of the check's table lacking its permission: exit 1 with its message, and no version was added.
+5. Two gaps at once: two lines. An HTTP 403 or 500 from the check: `could not check`. A service that does not
+   exist: `not found`.
+6. An image in another project's registry: the check asks about *that* repository. An image outside Artifact
+   Registry, and a sample under `us-docker.pkg.dev/cloudrun/`: not asked about.
+7. A dry run performs the check too.
+8. The second credentials file is gone after success, after a failed check and after a failed roll.
+9. The wrapper workflow passes both new inputs on, and its other inputs are unchanged.
+
+Prefix:
+
+10. Empty: the payload built is the same as v8.1.0's, from the same secrets.
+11. `STAGE_` with the prefixed secret present: the bundle gets the unprefixed name.
+12. The prefixed secret is missing and the unprefixed one exists: exit 1; the unprefixed *value* appears nowhere,
+    and the message does not say that such a secret exists.
+13. Two missing keys: both listed, in the order of the key list.
+14. `stage_`, `STAGE` and `GITHUB_`: refused with the message. With `payload_source: caller`: refused.
+15. `remove_keys: DB_PASSWORD` with a prefix set: removes `DB_PASSWORD`.

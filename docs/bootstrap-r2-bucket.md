@@ -73,7 +73,10 @@ one on a bucket meant to be private needs a person to ask how long it was open:
 - `::error::bucket <name> is meant to be private but its r2.dev public URL is on. Switch it off in the Cloudflare dashboard (R2 → <name> → Settings → Public Development URL), then re-run.`
 
 Both checks run, and both messages are printed, before the run stops. A check whose answer cannot be read
-fails the run. Both run on a bucket this run just created too.
+fails the run. **A missing field is "cannot be read", never "off" or "none":** `result.domains` must be a list
+and `result.enabled` must be `true` or `false`, or the run stops with `::error::could not tell whether bucket
+<name> is private: Cloudflare's answer has no <domains list | enabled field>.` (Public mode still reads a
+missing `enabled` as off, as today.) Both run on a bucket this run just created too.
 
 Outputs: `public_url` is empty, `domain_attached` is `false`, `changed` equals `bucket_created`. The summary
 table shows `Bucket`, `Custom domains: none`, `r2.dev public URL: off`.
@@ -170,3 +173,23 @@ and its public address; that one puts files in it.
 
 `bootstrap-r2-bucket-<account>-<bucket>`, without `cancel-in-progress`. Two runs against one
 bucket would race on the create and the domain attach.
+
+## Test cases for v8.2.0
+
+In a new file, `tests/run_bootstrap_r2_private_tests.py`, against a fake `curl` that records every call. The
+existing public-mode cases stay where they are and must pass unchanged, so a step that reads `MODE` takes an
+*unset* `MODE` as `public` (`${MODE-public}`); an *empty* one is refused.
+
+1. `mode` not given: the same calls in the same order as v8.1.0.
+2. `mode: public` without `custom_domain`, and without `zone_id`: exit 1 with its message, no call.
+3. `mode: ''` and `mode: Private`: refused, no call.
+4. `mode: private` with `custom_domain` or `zone_id` set: exit 1 with the message, no call.
+5. Private, the bucket is absent: created; both checks run; `changed` and `bucket_created` are `true`,
+   `domain_attached` is `false`, `public_url` is empty.
+6. Private, the bucket exists and is clean: only `GET` calls, `changed` is `false`.
+7. Private, one enabled domain, and one disabled domain: each fails and is named.
+8. Private, `r2.dev` on: fails. With a domain as well: both messages are printed.
+9. Private, the answer has no `domains`, `domains` is `null`, or there is no `enabled`: exit 1 with `could not
+   tell`. An empty `domains` list: passes.
+10. Private, either check answers 403 or 500, or `success: false`: exit 1.
+11. No private case ever sends a `PUT`, a `DELETE`, or any call to an object or to a zone.
