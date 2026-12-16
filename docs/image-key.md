@@ -26,7 +26,7 @@ nothing, pushes nothing and needs no credentials. It uses only Python's standard
 steps:
   - uses: actions/checkout@<sha> # vX
   - id: key
-    uses: Just-Git-Dev/reusable-workflows/actions/image-key@v8.0.1
+    uses: Just-Git-Dev/reusable-workflows/actions/image-key@v8.1.0
     with:
       context: .
       dockerfile: Dockerfile
