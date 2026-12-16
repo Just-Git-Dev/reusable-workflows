@@ -269,6 +269,8 @@
 
 **NOT verified.** That the login action's own cleanup (its after-step) deletes the file at its new path. That the later gcloud steps take the path only from those three environment variables. Both need one real run with Google login, a `dry_run` deploy in a calling repository by its owning session. The cleanup question is in `TODO.md`.
 
+**Verified 2026-12-16, for `deploy-cloud-run`.** Three green runs of v8.0.1 in a calling organisation (one build-only, two stage deploys). Each log shows the three variables change to the runner's temp directory, the later steps run with the new path, and the login action end with "Removed exported credentials at" the new path. `deploy-gke-service` has the same step and has not run for real yet.
+
 ## 2026-12-15 — GKE and Kubernetes deploys wait for the rollout, go red on failure, and undo on kubectl; v8.0.0 (major)
 
 **What.** The four workflows that change a Kubernetes workload (`deploy-gke-service`, `promote-image`, `deploy-cluster-keyed`, `rollback-service`) now wait for the rollout through one new action, `actions/roll-k8s-workload`, which replaces the 8 pasted deploy steps. It changes the image, waits, checks the workload still has this run's image, and only then reports success. Each workflow gets two optional inputs: `rollout_timeout_seconds` (default 300; 0 = do not wait) and `undo_on_failure` (default true; kubectl only). Plan: `plans/2026-12-15-gke-rollout-wait.md`; page: `docs/roll-k8s-workload.md`.

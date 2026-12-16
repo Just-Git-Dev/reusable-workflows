@@ -232,11 +232,9 @@ Found while building `plans/2026-12-15-gke-rollout-wait.md`; none built there. U
 - [ ] **`make shellcheck` scans only `actions/`, not `tests/live/`**, so `tests/live/roll_k8s_live.sh` is never
       shellchecked. Widen the file list in the `shellcheck` target (keep its zero-files guard).
       (`Makefile`, `tests/live/roll_k8s_live.sh`)
-- [ ] **X1 cleanup check: does the login action's own cleanup delete the credentials file at its new path?**
-      Not verified. `deploy-gke-service` and `deploy-cloud-run` now move `gha-creds-*.json` to
-      `$RUNNER_TEMP` after login, and the action's after-step may look for it at the old path. Needs one real
-      run with Google login (a `dry_run` deploy in a calling repository, by its owning session); the same
-      run also checks that every later gcloud step reads the new path.
+- [x] **Closed 2026-12-16: the login action's own cleanup deletes the credentials file at its new path.**
+      Read in the logs of three green runs of `deploy-cloud-run` v8.0.1 in a calling organisation
+      (`DECISIONS.md`, entry X1). `deploy-gke-service` has the same move step but has not run for real yet.
       (`.github/workflows/deploy-gke-service.yml`, `.github/workflows/deploy-cloud-run.yml`)
 - [ ] **`--dry-run` in `helm_extra_args` with `dry_run` false and `rollout_timeout_seconds: 0` is a green deploy that
       changed nothing**, and the workflow then records a GitHub Deployment for it. With a wait the same flag is red
