@@ -4,7 +4,7 @@ Give a Cloud Run service a public hostname on a Cloudflare zone. Idempotent — 
 re-run; nothing is created twice.
 
 ```yaml
-uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-cf-service.yml@v8.0.1
+uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-cf-service.yml@v8.1.0
 ```
 
 ## Pick a mode
@@ -209,7 +209,7 @@ permissions:
 
 jobs:
   bootstrap:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-cf-service.yml@v8.0.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-cf-service.yml@v8.1.0
     with:
       mode: dns-only
       hostname: ${{ inputs.hostname }}

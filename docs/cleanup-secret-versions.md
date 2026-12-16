@@ -171,7 +171,7 @@ on:
 
 jobs:
   sweep:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/cleanup-secret-versions.yml@v8.0.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/cleanup-secret-versions.yml@v8.1.0
     permissions:
       contents: read
       id-token: write

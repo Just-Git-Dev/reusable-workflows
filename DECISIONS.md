@@ -217,7 +217,10 @@
 ## 2026-12-16 — image-key: the content key follows Docker's own file walk, judged against real builds in CI
 
 - **What.** A new action, `actions/image-key`, names a Docker image by what goes into its build, so the same content is
-  built once. No workflow calls it yet; planned for v8.1.0.
+  built once. No workflow calls it yet.
+- **Released on its own, in v8.1.0** (owner, 2026-12-16). The pieces that will use the key (a proof that an image was
+  healthy on stage, and a check that the registry's tags are locked) need a test against a locked registry that does not
+  exist yet, and follow in a later minor. The price: from v8.1.0 a change of the key format is a major release.
 - **Why the `.dockerignore` is the only skip list.** A separate list could name a file the image does contain, and an old
   image would be reused with stale content and no sign of it. A file Docker is never sent cannot be in the image.
 - **Why a port of Docker's walk.** The first design used "the last line that matches the path or a parent wins". A review
