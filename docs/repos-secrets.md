@@ -43,6 +43,31 @@ register, the live-state JSON and the action list are defined in
 `env_secret` must be the boolean `true`; any other value, including a string such as `web-env`, is an
 error (the name is derived, never chosen).
 
+## In the mode `accounts: project-owned`
+
+> Added in v8.2.0. Without the key everything on this page holds, unchanged. The mode:
+> [repos-register.md §12](repos-register.md#12-the-opt-in-mode-accounts-project-owned).
+
+F8 stays the one writer of the secret's policy, with the same two principals, the same roles and the
+same `prune` rule. Two things change:
+
+1. **F8's report is the only check on who reads `<service>-env`.** The access side derives the
+   expected readers from its own config. In the mode that config names no service, so its secret audit
+   prints "skipped, project-owned" and examines nothing. What F8 already does therefore matters more:
+   every (role, member) line that is not wanted is `drift{would: "remove-secret-binding"}` and a run
+   warning, in `report` and `enforce`, with or without `prune`. The exit code stays `0`. So that
+   "none" can be told from "not looked at", the summary adds one line in the mode:
+   `Examined **N** secret(s); **M** extra policy line(s).`, where N counts the secrets that exist.
+   Two limits: F8 sees lines on the secret itself, not a role held on the whole project; and it
+   looks only when it runs, in `env-up` or when a project calls it.
+2. **A missing `<service>-run` is an error, not `needs-jgd`.** The project makes that account in the
+   mode, so asking the access side would be wrong advice. Exit `1`, nothing planned for any repo, like
+   a missing deployer: `error: <repo>: service account <service>-run does not exist: run F6
+   (repos-service-accounts) first`.
+
+F8 does not check the marker and does not retry. In the fixed order F6, F5 and F7 ran before it and
+did both.
+
 ## The NEVER list
 
 F8 never, in any mode:

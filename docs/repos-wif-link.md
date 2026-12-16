@@ -30,6 +30,34 @@ identity that creates SAs and sets IAM. The old `protected_service_accounts` inp
 The workflow never removes a binding, grants any other role, creates a service account (a missing
 SA is an error; use [F6](repos-service-accounts.md)), or touches the pool or provider.
 
+## In the mode `accounts: project-owned`
+
+> Added in v8.2.0. Without the key everything above holds, unchanged, with no retry. Keys and rules:
+> [repos-register.md §12](repos-register.md#12-the-opt-in-mode-accounts-project-owned).
+
+F5 stays the only writer of `<d>-deployer`'s policy, and the login link stays the only thing it
+writes there. A repo still links only its own deployers. `<d>-run`, `repo-admin` and every shared
+deploy account are refused as before: nothing logs in from GitHub as a runtime account. Who may act
+as `<d>-run` is [F7's](repos-deploy-scope.md#in-the-mode-accounts-project-owned) to write.
+
+What is added:
+
+1. **An unmarked target is refused.** F5 also reads each deployer's description. One without the
+   marker belongs to someone else (an account the access side declares never carries it), so the run
+   stops, exit `1`, no plan, in both modes:
+   `error: <d>-deployer: not marked [project-owned]: F5 links only accounts that F6 created`.
+   The apply step checks it again, from the live state and not from the plan.
+2. **Every deployer is examined**, also one that no repo links. The access side does not audit these
+   accounts in the mode, so F5 is the only one looking.
+3. **Extra members are reported, never removed.** Any other line on a deployer's policy is an
+   `unregistered-binding` and a run warning, as today. The exit code stays `0`.
+4. **It waits for a new account.** "Account not found" (W1) is tried 6 times, 20 seconds apart, in
+   the fetch step and at each write. Then the job fails with the propagation message
+   ([§12.5](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation)). An account that F6
+   really did not create ends the same way, after the same wait.
+
+F5 adds what is missing and leaves the rest, so a second run finds `in-sync` and writes nothing.
+
 ## Modes
 
 The mode is the repo's `mode`, else `defaults.mode`, else `report`. In `report` the Apply step has

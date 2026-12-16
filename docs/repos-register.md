@@ -24,6 +24,10 @@ here. Nothing on this page is implemented until that page exists.
 9. [The `repo-admin` environment](#9-the-repo-admin-environment)
 10. [Minimal caller](#10-minimal-caller)
 11. [Branch protection — not supported yet](#11-branch-protection--not-supported-yet)
+12. [The opt-in mode `accounts: project-owned`](#12-the-opt-in-mode-accounts-project-owned) (added in v8.2.0)
+
+Sections 1 to 11 describe the default layout. A register that sets `defaults.accounts: project-owned`
+follows section 12 wherever the two differ.
 
 ## 1. The design in five lines
 
@@ -92,6 +96,9 @@ repos:
 | `repos[].deploys` | F7 deploy scope | Cloud Run entries; a GKE entry is reported `unsupported` |
 | `repos[].deploys[].public` | F7 deploy scope | `true` = anyone may call this Cloud Run service (`allUsers` holds `roles/run.invoker` on it); absent = private; any other value is an error |
 | `repos[].deploys[].env_secret` | F8 secrets | `true` = this Cloud Run entry gets the secret `<cloud_run>-env`; any other value is an error (the name is derived, never chosen) |
+| `defaults.accounts` | F1, F5, F6, F7, F8, env-up | added in v8.2.0: `project-owned`, or absent (today's layout) ([§12](#12-the-opt-in-mode-accounts-project-owned)) |
+| `repos[].deploys[].also_deployed_by` | F7, env-up | added in v8.2.0, only in `accounts: project-owned`: shared deploy accounts that may also act as `<d>-run` |
+| `repos[].deploys[].invokers` | F7, env-up | added in v8.2.0, only in `accounts: project-owned`: service accounts that may call this service |
 | `repos[].environments` | F9 environments | GitHub deployment environments of this repo and their branch/tag policy ([§6](#6-features-f1-f9-each-works-alone)); no secrets, no reviewers |
 | `repos[].kind` | nobody yet | inventory only |
 
@@ -112,7 +119,9 @@ F1 validates against it; every planner validates the parts it reads before plann
   `^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`), `repos` (array, may be empty). Optional: `defaults`
   (object), `service_accounts` (array). Additional properties allowed (ignored).
 - **`defaults`** — optional keys `mode`, `visibility`, `default_branch`, `settings`, same types
-  as on a repo.
+  as on a repo. Added in v8.2.0: `accounts` (const `project-owned`; absent = today's layout). It has
+  no per-repo form. Its rules, and the two `deploys` keys that need it (`also_deployed_by`,
+  `invokers`), are in [§12.2](#122-keys-and-validator-rules).
 - **`repos[]`** — object; required: `name` (string, `^[A-Za-z0-9._-]{1,100}$`, unique across the
   array). Optional:
   - `kind` (string), `description` (string, ≤ 350 chars)
@@ -208,7 +217,10 @@ No feature, in any mode, ever:
    **removed** (owner ruling 2026-10-20: no release had shipped it). Why: linking `repo-admin` to a repo would hand its
    power to every branch and pull-request job of that repo, with no environment review in the way.
    This is a mistake-guard, not a barrier: `repo-admin` can still write project-wide, and the exact
-   audit on the access-provisioning side is what detects a breach;
+   audit on the access-provisioning side is what detects a breach. In `accounts: project-owned`
+   (added in v8.2.0) the project also owns `<d>-run`, and the marker, not the name alone, says who
+   owns an account ([§12](#12-the-opt-in-mode-accounts-project-owned)); there is still one writer per
+   policy;
 10. **changes the visibility of an existing repository, in either direction** (F3 reports a
     difference and never writes it, in `report` and `enforce` mode alike; a human flips it in
     GitHub). Making a public repository private cannot be undone: stars and watchers are lost.
@@ -429,6 +441,10 @@ line; six read-only permissions: `run.services.list`, `run.services.get`, `run.j
 `run.jobs.get`, `run.revisions.list`, `run.revisions.get`; designed, not yet released on the access side). So a new environment's first bring-up ends with "re-run the access-side Provision"; the next
 bring-up run finds everything `in-sync` and writes nothing.
 
+**In `accounts: project-owned`** (added in v8.2.0) the order is the same, but F6 creates `<d>-run`
+too and F7 writes its act-as lines, so the access side declares neither and the re-run above is not
+needed: the first bring-up ends green ([§12](#12-the-opt-in-mode-accounts-project-owned)).
+
 **Report vs enforce is not part of the order.** Each feature runs in the register's mode
 ([§4](#4-report-vs-enforce)). A project switches a repo to `enforce` once, by a reviewed register
 change after reading a report run; every environment brought up after that is born in `enforce`.
@@ -464,6 +480,7 @@ nothing to stdout, one `error: <repo|sa|register>: <reason>` line per error to s
 (JSON is valid YAML, so a fixture may be JSON in a `.yaml` file).
 F7 also needs `--repo-admin-sa-email`, the full email of the `repo-admin` service account (the
 workflow's `service_account` input, the identity it authenticates as); without it F7 exits `2`.
+F6 takes the optional flag `--report-only` (added in v8.2.0): every entry is planned as `mode: report`.
 There is no `--protected-service-accounts` flag any more (owner ruling 2026-10-20; an unknown flag exits `2`).
 Which accounts a planner may manage is decided by the `-deployer` name suffix
 (`scripts/repos_protected.py`, `is_project_sa`), not by a list.
@@ -620,6 +637,7 @@ partial plan:** one error refuses the whole run.
 | `unregistered-binding` | `{"service_account": string, "role": string, "member": string}` — F5: a binding on a registered SA that the register does not list; reported, never removed |
 | `needs-jgd` | `{"resource_type": "iam.serviceAccount", "resource": string, "role": "roles/iam.serviceAccountUser", "member": string, "needs": string}` — F7: a line on the runtime SA `<d>-run`'s policy that the access-provisioning side must declare (`deployed_by: <d>-deployer`, or `act_as: repo-admin` while a service is still to be created); reported in both modes, never written. F8 uses the same verb for a missing runtime SA, with `{"resource_type": "iam.serviceAccount", "resource": "<d>-run@<project>...", "needs": "service account <d>-run"}` (no `role`/`member`) |
 | `unmanaged-environment` | `{"environment": string}` — F9: an environment exists on a registered repo and the register does not list it; reported in both modes, never changed or deleted |
+| `unregistered-account` | `{"service_account": string, "description": string}` — F6, added in v8.2.0, only in `accounts: project-owned`: a live account carries the marker and the register does not list it; reported in both modes, never changed or deleted |
 | `adopt` | `{"secret": string}` — F8: the secret `<d>-env` already exists and lacks a wanted policy line; it is never recreated and its versions are never read. Emitted in both modes |
 
 **Write verbs** (emitted only for a repo or SA in `enforce` mode; one feature each; `update-repo` never carries `visibility`):
@@ -652,6 +670,10 @@ partial plan:** one error refuses the whole run.
 - `add-resource-binding.resource_type` is never a project;
 - a repo absent from the register yields no action at all;
 - the `environments` feature never emits a delete verb, nor a verb that writes a secret, a variable or a reviewer rule.
+
+In `accounts: project-owned` three verbs carry more (added in v8.2.0): `add-resource-binding` and
+`unregistered-binding` for F7, and the marker in F6's descriptions. The shapes are in
+[§12.4](#124-live-state-and-plan-shapes-in-the-mode). With the key absent no planner ever emits them.
 
 Example (F3, one repo enforced, one reported):
 
@@ -764,3 +786,226 @@ object read by one more feature; until then a `protection` key is ignored like a
 That feature will detect whether the org's plan supports protection for the repo (free-plan
 private repos answer HTTP 403 on the rulesets/protection API) and emit `unsupported` with the
 reason instead of failing — never an error, never a silent pass.
+
+## 12. The opt-in mode `accounts: project-owned`
+
+> **Added in v8.2.0.** In v8.1.0 and earlier the three keys below are unknown keys and are ignored.
+> "The mode" on this page means `defaults.accounts: project-owned`.
+
+**What it is for.** In the default layout the access-provisioning side declares every runtime account
+`<d>-run` and writes its policy. In the mode the project owns all accounts of its own services: it
+creates `<d>-run` and `<d>-deployer`, and it says who may act as them. The access side then sets up
+the project once and names no service.
+
+**Off is today's behaviour.** With the key absent, every plan, every `gcloud` call, every message and
+every exit code is the same as in v8.1.0. One difference, which no valid use can meet: a register that
+carries `also_deployed_by` or `invokers` without the mode is refused (rule 2 below), because ignoring
+a request for access in silence is worse.
+
+### 12.1 One writer per policy
+
+| Policy | Writer, key absent | Writer in the mode |
+|---|---|---|
+| Project access list | access side | access side |
+| On an account the access side declares (`repo-admin`, a shared deploy account, ...) | access side | access side; F5 and F7 refuse it as a target |
+| On `<d>-deployer` | F5 (login link) | F5 (login link) |
+| On `<d>-run` | access side | F7 (who may act as it) |
+| On the Cloud Run service | F7; callers other than `allUsers`: access side | F7, callers included |
+| On the secret `<d>-env` | F8 | F8 |
+
+Ruling 21 ("one writer per service-account policy") stands. What changes is who the writer of
+`<d>-run` is, and the mode moves that for the whole register, never for one repo.
+
+### 12.2 Keys and validator rules
+
+```yaml
+defaults:
+  mode: enforce
+  accounts: project-owned           # the only allowed value; omit the key for today's layout
+
+service_accounts:                   # both accounts of every cloud_run below, with real descriptions
+  - name: payments-api-run
+    description: "Cloud Run runtime identity of payments-api (owner: payments team, 2026-12-16)"
+  - name: payments-api-deployer
+    description: "CI deployer for payments-api only (owner: payments team, 2026-12-16)"
+  - name: ledger-worker-run
+    description: "Cloud Run runtime identity of ledger-worker (owner: payments team, 2026-12-16)"
+  - name: ledger-worker-deployer
+    description: "CI deployer for ledger-worker only (owner: payments team, 2026-12-16)"
+
+repos:
+  - name: payments-api
+    gcp: {service_accounts: [payments-api-deployer]}
+    deploys:
+      - cloud_run: payments-api
+        region: europe-west1
+        public: true                            # anyone may call it
+        also_deployed_by: [shared-releaser]     # may also act as payments-api-run
+  - name: ledger-worker
+    gcp: {service_accounts: [ledger-worker-deployer]}
+    deploys:
+      - cloud_run: ledger-worker
+        region: europe-west1
+        invokers: [payments-api-run]            # only these accounts may call it
+        also_deployed_by: [shared-releaser]
+```
+
+| Key | Type | Default | Effect |
+|---|---|---|---|
+| `defaults.accounts` | the string `project-owned` | absent = off | turns the mode on for the whole register |
+| `deploys[].also_deployed_by` | non-empty list of short account names | absent = nobody extra | F7 lets each one act as `<d>-run` (`roles/iam.serviceAccountUser` on that account). Nothing else: no right on the service, the secret or the registry |
+| `deploys[].invokers` | non-empty list of short account names | absent = nobody | F7 gives each one `roles/run.invoker` on this service |
+
+Short names only (`shared-releaser`, not an email). Every account is in the same GCP project.
+
+**How the older keys behave in the mode.** `public: true`: unchanged. `env_secret`: unchanged.
+`image_repository`: unchanged, and still optional. When it is absent F7 reads no registry and writes
+no registry grant; the project must then get the image-pull and image-push rights somewhere else,
+for example because its images sit in another project's registry. `description` on a service account:
+still required; nothing fills it in, and the marker does not replace it. `runtime_service_account`:
+unchanged (derived).
+
+**The mode is per register, not per project.** One register used for two GCP projects puts both in
+the mode. A project that wants it for one environment only keeps that environment's deploy wiring in
+its own file ([env-up](env-up.md#design-decisions) D3, `deploy_register_path`). The key belongs in the
+file that holds `deploys` and `service_accounts`; in a file without them it has no effect.
+
+**Validator rules.** One function in `scripts/repos_plan.py` holds them. F1, F7 and F8 reach it
+through the shared schema check (F1's); F5 and F6 call it themselves right after the core check, so a
+bad register plans nothing in any of the five. It runs before the JSON Schema, so an error names the
+key. The schema states the types too. Names match the whole string (a trailing newline is refused).
+`<who>` is the repo name, or the account name, or `register`; `[i]` is the entry's index.
+
+| # | Refused | Error (`error: <who>: ` then this text) |
+|---|---|---|
+| 1 | `defaults.accounts` is present and is not exactly `project-owned` | `defaults.accounts must be project-owned (omit the key for the default layout)` |
+| 2 | `also_deployed_by` or `invokers` while the mode is off | `deploys[i].<key> needs defaults.accounts: project-owned` |
+| 3 | either key on an entry without `cloud_run` | `deploys[i].<key> belongs to a cloud_run entry` |
+| 4 | either key is not a non-empty list of unique names matching the account pattern. `allUsers`, `allAuthenticatedUsers`, an email and a `serviceAccount:` prefix all fail here | `deploys[i].<key> holds <value>: want a non-empty list of unique short service account names`; for `allUsers` and `allAuthenticatedUsers` add ` (public: true is the only way to let anyone call a service)` |
+| 5 | `also_deployed_by` holds `repo-admin`, or a name ending `-run` or `-deployer` | `deploys[i].also_deployed_by holds <name>: name only a shared deploy account the access-provisioning side declares` |
+| 6 | `public: true` and `invokers` on one entry | `deploys[i] has both public: true and invokers: anyone may already call a public service, drop one` |
+| 7 | a `cloud_run: <d>` whose `<d>-run` or `<d>-deployer` is not in `service_accounts` (`<who>` is the missing account) | `missing from service_accounts: in accounts: project-owned the register declares <d>-run and <d>-deployer for every cloud_run` |
+| 8 | a `service_accounts` name that is not `<d>-run` or `<d>-deployer` of a `cloud_run: <d>` in the register | `not the runtime or deploy account of a cloud_run in the register` |
+| 9 | a `service_accounts` description over 240 bytes in UTF-8 | `description is <n> bytes, the limit is 240 in accounts: project-owned (Google allows 256 and the marker takes 16)` |
+| 10 | a description that starts with `[project-owned]` | `description must not start with [project-owned]: F6 adds the marker` |
+| 11 | an `invokers` name ending `-run` or `-deployer` that is not in `service_accounts` | `deploys[i].invokers holds <name>, which is not in service_accounts` |
+
+Rules 3 to 11 are judged only in the mode. Every broken rule is listed, not only the first.
+
+Why rule 5: a service's own deployer must never be able to run code as another service, so only a
+shared account the access side declares may be added. An `invokers` name that does not end in `-run`
+or `-deployer` is such an outside account too; F7 checks that it exists.
+
+### 12.3 The marker
+
+F6 writes every account it creates with a description that starts with exactly these 16 bytes
+(shown in quotes, because the last one is a space):
+
+```
+"[project-owned] "
+```
+
+That is `[project-owned]` and one space, lower case, followed by the register's `description`. The
+access side's audit reads the same 16 bytes. An account is **marked** when its live description
+starts with them, and only then. In code it is one constant, used with a plain "starts with" test:
+in a shell pattern `[` opens a character class, so the marker must be quoted there.
+
+- The marker is how F5, F6 and F7 tell the project's account from one the access side declared.
+  Neither side reads the other's config, and the access side never writes the marker.
+- It is a mistake-guard, not a barrier. `repo-admin` can write any description and any account policy
+  in the project. What it cannot do unseen is add an account: an unmarked one is an orphan in the
+  access side's audit, and a marked one that is not in the register is in F6's report.
+- Google counts description length in bytes. The default layout checks 256 characters
+  ([§3](#3-schema-schemasreposv1json-in-words)); the mode checks 240 bytes.
+
+### 12.4 Live state and plan shapes in the mode
+
+Only these shapes change, and only in the mode.
+
+| Feature | Live state adds | Plan adds |
+|---|---|---|
+| F5 | `service_accounts.<name>.description`; the `<d>-deployer` of **every** `cloud_run`, linked by a repo or not | nothing new: `unregistered-binding` now also covers a deployer no repo links; its `repo` is then the repo that deploys `<d>` |
+| F6 | nothing | `create-service-account` and `update-service-account` carry the marked description; `unregistered-account` |
+| F7 | `service_accounts` holds every account the register names for a service, each as `{"exists": bool, "description": string, "iam": [...]}`; `iam` only for `<d>-run` | the two shapes below |
+| F8 | nothing | an error where the default layout says `needs-jgd` ([repos-secrets.md](repos-secrets.md#in-the-mode-accounts-project-owned)) |
+
+F7's act-as line and caller line use the existing verb:
+
+```json
+{"action": "add-resource-binding", "details": {"resource_type": "iam.serviceAccount",
+  "resource": "payments-api-run@example-proj.iam.gserviceaccount.com",
+  "role": "roles/iam.serviceAccountUser", "member": "serviceAccount:shared-releaser@example-proj.iam.gserviceaccount.com"}}
+{"action": "add-resource-binding", "details": {"resource_type": "run.service", "resource": "ledger-worker",
+  "region": "europe-west1", "role": "roles/run.invoker", "member": "serviceAccount:payments-api-run@example-proj.iam.gserviceaccount.com"}}
+```
+
+F7's report of a line the register does not ask for (F5's shape is unchanged):
+
+```json
+{"action": "unregistered-binding", "details": {"resource_type": "iam.serviceAccount" or "run.service",
+  "resource": string, "role": string, "member": string}}
+```
+
+with `"region"` added for a `run.service`. In the mode F7 and F8 never emit `needs-jgd`.
+
+### 12.5 Waiting for a new account or grant (propagation)
+
+Google can take minutes to honour an account or a grant that was just made (inferred from use, not
+measured here). So in the mode F5 and F7 try again when, and only when, Google gives one of three
+refusals. The default layout has no retry, as today.
+
+| # | Refusal | Where | Recognised by (stderr, ignoring case) |
+|---|---|---|---|
+| W1 | the account a command reads or writes is not found | F5, F7: `gcloud iam service-accounts describe`, `get-iam-policy`, `add-iam-policy-binding` | `NOT_FOUND` or `not found` (seen live: `NOT_FOUND: Unknown service account.`) |
+| W2 | the account named as a **member** is not known yet | F7: the two `add-iam-policy-binding` commands (on an account, on a service) | the member's email and `does not exist`, both in the text |
+| W3 | `repo-admin` may not act as `<d>-run` yet | F7: `gcloud run deploy` of a new service, only that command | `iam.serviceaccounts.actas` |
+
+- **6 tries, 20 seconds apart**: one first try and five more, so at most 100 seconds of waiting.
+- **Reads wait once, together.** The fetch step reads all accounts, then reads only the missing ones
+  again, up to the sixth round. It does not wait 100 seconds per account.
+- **Writes wait one by one.** Each `gcloud` write has its own 6 tries. The first that runs out stops
+  the job.
+- **Any other error fails at once**, with Google's text, as today. W1 covers an account only: a
+  missing Cloud Run service is a normal answer, not a refusal. A read answered `PERMISSION_DENIED ...
+  (or it may not exist)` is not W1 either: Google says that for an account deleted in the last 30
+  days (seen live), and waiting does not bring it back.
+- The numbers are not workflow inputs. Tests set `REPOS_RETRY_SLEEP_SECONDS=0` in the environment.
+
+Each wait prints `waiting for <email>: try <n> of 6 refused, next in 20 s`. The final message is:
+
+```
+::error::<email>: still refused after 6 tries, 20 s apart: <reason>. A new account or grant can take minutes to be honoured by Google (propagation). Run this again: it continues where it stopped.
+```
+
+`<reason>` is `the account is not found (has F6 created it?)` for W1, `the member is not known yet`
+for W2 and `repo-admin may not act as it yet` for W3. For W2 `<email>` is the member's. Google's last
+error text follows on the next line.
+
+### 12.6 Permissions each step needs
+
+`repo-admin` holds two roles: the predefined `roles/iam.serviceAccountCreator` and the custom role
+`repoAdmin`. Read live on 2026-12-16, the first gives `iam.serviceAccounts.create`, `get` and `list`;
+the second gives the other 14 below. **No permission is missing for the mode, and neither role
+changes.**
+
+| Step | Permissions | Held through |
+|---|---|---|
+| F6 | `iam.serviceAccounts.list`, `create` | `roles/iam.serviceAccountCreator` |
+| F6 | `iam.serviceAccounts.update` | `repoAdmin` |
+| F5, F7, F8, env-up: read an account | `iam.serviceAccounts.get` | `roles/iam.serviceAccountCreator` |
+| F5: login link; F7: act-as lines | `iam.serviceAccounts.getIamPolicy`, `setIamPolicy` | `repoAdmin` |
+| F7: create a service | `run.services.create`, `get`, `run.operations.get` | `repoAdmin` |
+| F7: create a service | `iam.serviceAccounts.actAs` on `<d>-run` | **neither role**: the act-as line F7 writes for `repo-admin` on that one account, just before (the reason for W3) |
+| F7: `run.developer`, `public`, `invokers` | `run.services.getIamPolicy`, `setIamPolicy` | `repoAdmin` |
+| F7: registry grant, only with `image_repository` | `artifactregistry.repositories.getIamPolicy`, `setIamPolicy` | `repoAdmin` |
+| F8 | `secretmanager.secrets.create`, `get`, `getIamPolicy`, `setIamPolicy` | `repoAdmin` |
+
+### 12.7 Turning it on or off
+
+- **On, for a project that starts empty:** set the key in the register before the first bring-up. The
+  access side sets its own opt-in for that project in the same change set, and declares no `<d>-run`.
+- **On, for a project that already runs:** not supported in v8.2.0. Its accounts are unmarked, so F6
+  refuses the first one by name and changes nothing. Nothing here adds the marker to an existing
+  account, on purpose: that would be adopting an account another side may own.
+- **Off again:** not supported either. Without the key F6 refuses the `<d>-run` entries with today's
+  error, and changes nothing.
