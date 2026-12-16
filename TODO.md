@@ -315,7 +315,7 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
       reaches the backend on one live service, and prefer thresholds relative to the service's normal
       level for volume spikes. For `app_file_stats` (facts from the GoFr side, 2026-12-16): alert on `type`
       `CREATE`, `CREATE_WITH_OPTIONS` or `OPEN`; not on `provider="FILE"` (reads and writes of every
-      store carry it today, and that may change); `WRITE` counts Go calls, not objects; there is no
+      store carry it today; gofr-dev/gofr#4902, not merged yet, gives them the real store name); `WRITE` counts Go calls, not objects; there is no
       bucket label; S3 and SFTP record nothing yet. A GoFr metric sees only GoFr services, so bucket
       cost alerts stay on the cloud provider's metric.
 - [ ] `.github/workflows/service-alerts.yml` — the data check fails a rule whose service had no

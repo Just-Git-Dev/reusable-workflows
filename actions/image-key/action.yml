@@ -17,6 +17,10 @@ inputs:
     description: "The Dockerfile, relative to the context. `..` is allowed while the path stays inside the repository."
     required: false
     default: 'Dockerfile'
+  target:
+    description: "The Dockerfile stage to build, exactly as the build step is given it. Empty means the last stage."
+    required: false
+    default: ''
   platforms:
     description: "Comma- or newline-separated list."
     required: false
@@ -67,6 +71,7 @@ runs:
       env:
         IN_CONTEXT: ${{ inputs.context }}
         IN_DOCKERFILE: ${{ inputs.dockerfile }}
+        IN_TARGET: ${{ inputs.target }}
         IN_PLATFORMS: ${{ inputs.platforms }}
         IN_BUILD_ARGS: ${{ inputs.build_args }}
         IN_COMMIT: ${{ inputs.commit }}

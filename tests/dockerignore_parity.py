@@ -274,6 +274,10 @@ def judge(key, case, matcher=None):
     except key.KeyRefused as e:
         if case["rc"] == 0:
             problems.append(f"refused an ignore file that Docker accepts: {e}")
+        elif "exclude-patterns" not in case["log"]:
+            # A network or disk failure is not a verdict on the ignore file.
+            problems.append("the build failed, but not because Docker rejected the patterns: "
+                            + (case["log"].strip().splitlines() or ["no log"])[-1][:200])
         return problems, report
     if case["rc"] != 0:
         problems.append("Docker rejected the ignore file and the matcher accepted it: "

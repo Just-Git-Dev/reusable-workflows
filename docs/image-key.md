@@ -3,9 +3,15 @@ Planned for v8.1.0, not released: no workflow calls this action yet, and the key
 # image-key
 
 A **composite action** that computes a **content key** for a Docker image: a short name that
-depends on exactly what a build is given, and on nothing else. Two commits that send Docker the
-same files, with the same recipe, get the same key. A commit that changes a file Docker is sent,
-the Dockerfile, a build argument or the platforms gets a new one.
+depends on what a commit gives a build. Two commits that send Docker the same files, with the same
+recipe, get the same key. A commit that changes a file Docker is sent, the Dockerfile, the target, a
+build argument or the platforms gets a new one.
+
+**The key describes the commit, so the build must use the commit's files and nothing else.** A file
+made in the job is not in the key. For example, a job runs `npm run build` and the Dockerfile copies
+`dist/`, which is not committed: a different `dist/` gives the **same** key, and a stale image is
+reused. Build such files inside the Dockerfile, or build from a clean copy of the commit and let
+[`exported_dir`](#comparing-an-exported-directory) check the copy.
 
 The point is to build an image once per content, not once per commit. A commit that only touches
 files the build never sees (documentation, for example) has the key of its parent, so the image
@@ -39,6 +45,7 @@ because only that commit's tree is read.
 |---|---|---|---|
 | `context` | input | `.` | The build context, a directory of the repository |
 | `dockerfile` | input | `Dockerfile` | The Dockerfile, **relative to the context**, as in `deploy-gke-service` today. `..` is allowed while the path stays inside the repository |
+| `target` | input | empty | The Dockerfile stage to build, exactly as the build step is given it. Empty means the last stage |
 | `platforms` | input | `linux/amd64` | Comma- or newline-separated list |
 | `build_args` | input | empty | One `NAME=value` per line |
 | `commit` | input | empty | The commit to read; empty means `HEAD` |
@@ -61,6 +68,7 @@ The key is the hash of a text, the **manifest**, built from the commit's tree an
 image-key v1
 context=<context>
 dockerfile=<dockerfile, from the repository root>
+target=<target, or nothing>
 platforms=<sorted, comma-separated>
 arg <NAME>=<value>                      one per build argument, sorted by NAME
 <mode> <type> <object id>\t<path>\0     one per kept entry, sorted bytewise by path
@@ -71,8 +79,9 @@ The first line and the `k1-` tag prefix carry the algorithm version. A change to
 to the matcher changes the prefix, and is a major release of this repository.
 
 Because the key is a function of the tree, these do not change it: a merge, a squash or a rebase
-that leaves the same tree, a file in the working directory that is not committed, and a revert
-(the tree comes back, so the key comes back).
+that leaves the same tree, and a revert (the tree comes back, so the key comes back). A file in the
+working directory that is not committed does not change it either, which is why the build must not
+be sent one.
 
 ### Which files are kept
 
@@ -101,7 +110,10 @@ exists is refused, because it would silently switch the second one off.
 - the Dockerfile and the ignore file in use;
 - every `.gitattributes` and `.gitmodules` under the context **or in a parent directory of it**,
   written `../x` in the manifest, because a rule at the repository root can change the bytes of a
-  file under the context.
+  file under the context;
+- every submodule under the context, when the ignore file has a `!` line. Git shows a submodule as
+  one entry, so the action cannot see whether such a line sends a file inside it. The cost is an
+  unneeded build now and then; leaving it out could reuse a stale image.
 
 ### Modes, links, submodules, directories
 
@@ -109,8 +121,8 @@ exists is refused, because it would silently switch the second one off.
 |---|---|
 | File mode | `100644` to `100755` changes the key, because `COPY` carries the executable bit |
 | Symbolic link | Keyed by mode `120000` and the link text. The link is never followed |
-| Submodule | Treated as a directory and keyed by the commit it pins. The checkout of a submodule is not needed |
-| LFS | The pointer file is keyed, not the file it points to |
+| Submodule | Treated as a directory and keyed by the commit it pins. The checkout of a submodule is not needed. Whether the job checks submodules out is **not** in the key: switching it on later keeps the key while the files sent change |
+| LFS | The pointer file is keyed, not the file it points to. Whether the job downloads LFS files is **not** in the key either |
 | Directory | See below |
 | Rename | The old path leaves and the new path arrives, so the key changes |
 
@@ -129,13 +141,17 @@ a directory.
   be read two ways. Every argument is in the key, so `VERSION=<commit sha>` gives every commit a
   key of its own. The action warns when a value holds the commit sha, or seven or more of its
   first characters. The warning names the argument and never prints its value.
+- **`target`**: kept as written, and refused when it holds a control character. Pass it whenever the
+  build step has one: without it, two stages of one Dockerfile get the same key.
+- **Named build contexts** (`build-contexts`) are **not** covered. Do not use the key for a build
+  that has them.
 - **`platforms`**: split on commas and newlines, trimmed, de-duplicated and sorted. An empty list
   is refused.
 - **Build secrets** are not an input and are never hashed or printed. Their values must not end
   up in a public tag.
 - **`context`** is refused when it is missing from the commit, is a file, a symbolic link or a
   submodule, is a URL, or holds a control character.
-- The base image, packages installed during the build and the builder are **not** in the key. The
+- The base image, packages installed or files downloaded during the build, and the builder are **not** in the key. The
   [base-image check](#the-base-image-check) below is how the base image is kept honest.
 
 ## The ignore file
@@ -161,7 +177,8 @@ image could then be reused after that file changed.
 just quoted. Where the two rules disagree on a file, that file can arrive **empty** in a build that
 stays green. The action therefore **refuses** an ignore file where they disagree on any regular
 file under the context, in either direction, and names the first one. Directories and links are not
-opened, so they are not part of this check.
+opened, so they are not part of this check. Files **inside a submodule** are not checked either,
+because the commit's tree does not list them.
 
 **Accepted:** plain names, `*`, `**`, `?`, `!` lines and `#` comments. Letter case counts. Lines
 end at a line feed, and a carriage return before it is dropped.
@@ -178,18 +195,26 @@ file differently from the default one. Only the default frontend is tested.
 With `check_base: true` (the default) the action fails when a Dockerfile refers to an image that
 is not pinned by digest (`@sha256:` and 64 hex digits):
 
-- in `FROM`, `COPY --from=<image>`, and `RUN --mount=...,from=<image>`;
-- in the `# syntax=` line, and in a `BUILDKIT_SYNTAX` build argument, which is treated as one.
+- in `FROM`, `COPY --from=<image>`, and `RUN --mount=...,from=<image>`, the last two also after
+  `ONBUILD`;
+- in the `# syntax=` line, in the other forms Docker accepts for it (`// syntax=`, a JSON `"syntax"`
+  key, and any of them after a `#!` line), and in a `BUILDKIT_SYNTAX` build argument.
 
 Not counted: stage names, `scratch`, and a numeric `--from`. A `FROM` sees only the stages above
 it. The text of a heredoc is not read. `# escape=` is honoured. A reference built from an `ARG` is
 counted as unpinned, because its value is not in the file. One error lists every reference found.
 
+Lines, quotes, flags and heredocs are read with rules ported from BuildKit v0.35.2's parser. The
+check is tested against expected answers, not against a real build. Where the end of an instruction
+cannot be told, the action refuses, whatever `allow_unpinned_base` says: a heredoc that never ends,
+or a quote that never closes on a line with `<<`.
+
 The check never changes the key: the same commit gives the same key with the check on or off.
 `allow_unpinned_base: true` is for a repository that is not ready to pin: the failure becomes a
 warning on every run.
 
-The check does not cover **packages installed during the build** (`apk add`, `apt-get install`).
+The check does not cover **packages installed during the build** (`apk add`, `apt-get install`) or
+**remote files** (`ADD https://...`, `ADD <git repository>`, a `curl` in a `RUN`).
 They are refreshed only when the image is rebuilt, which happens when a keyed file changes, a
 base-image bump included.
 
@@ -209,12 +234,13 @@ belongs here when it is known.
 ## Comparing an exported directory
 
 When a build uses a copy of the commit's files instead of the workspace, `exported_dir` lets the
-action check that the copy is the commit: no file added, none left out.
+action check that the copy has the commit's files: none added, none left out. It does not prove that
+the bytes inside them are the commit's.
 
 - It must be an absolute path **outside the repository**. It is not held to the rule that a
   path must stay inside the repository.
-- The **whole** commit tree, kept or not, is compared with the whole directory, by path and by
-  type, without following links. A submodule is an empty directory. Any other empty directory is
+- The **whole** commit tree, kept or not, is compared with the whole directory, by path,
+  type, executable bit and link text, without following links. A submodule is an empty directory. Any other empty directory is
   extra. **Content is not compared.**
 - An extra or a missing path fails the run and is named.
 
@@ -231,7 +257,9 @@ output written**. A message escapes `%`, carriage return and line feed. The refu
   text;
 - a `commit` that is not in the checkout;
 - a missing Dockerfile, an absolute one, or a path that leaves the repository;
-- a refused `context`, `platforms` or `build_args`, as listed above;
+- a refused `context`, `target`, `platforms` or `build_args`, as listed above;
+- with `check_base` on, a Dockerfile whose instructions cannot be told apart, or whose `escape`
+  directive is neither `\` nor a backtick;
 - `check_base` or `allow_unpinned_base` that is not exactly `true` or `false`;
 - an `exported_dir` that is relative, inside the repository or not a directory;
 - an unpinned base image, when `check_base` is on and `allow_unpinned_base` is off;

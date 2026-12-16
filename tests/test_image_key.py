@@ -130,7 +130,7 @@ def head(repo):
 def comp(repo, **kw):
     return KEY.compute(repo, kw.get("context", "."), kw.get("dockerfile", "Dockerfile"),
                        kw.get("platforms", "linux/amd64"), kw.get("build_args", ""),
-                       kw.get("commit") or head(repo))
+                       kw.get("commit") or head(repo), **{k: kw[k] for k in ("target",) if k in kw})
 
 
 def key_of(files, **kw):
@@ -281,6 +281,26 @@ def _():
     assert a.key == b.key and a.key != c.key and a.key != plain.key
     assert a.files_keyed == plain.files_keyed, "a submodule is not a file record"
     assert "vendor" in a.paths
+
+
+@case("a submodule whose directory is excluded is still keyed when a `!` line could send what is inside it")
+def _():
+    def k(ignore, sha):
+        return key_of(with_files({"vendor/lib": ("sub", sha), ".dockerignore": ignore}))
+    for ignore in ("*\n!vendor/lib/src\n", "vendor\n!vendor/lib/src\n", "vendor/*\n!vendor/lib/src\n",
+                   "vendor/lib\n!vendor/lib/src\n", "*\n!**/*.go\n"):
+        assert k(ignore, "1" * 40) != k(ignore, "2" * 40), f"{ignore!r}: a new pin kept the key"
+    assert k("vendor\n", "1" * 40) == k("vendor\n", "2" * 40), "nothing inside it can be sent, so the pin does not count"
+
+
+@case("target is in the key; empty is the default, and a control character is refused")
+def _():
+    repo = mk(BASE)
+    plain, api = comp(repo), comp(repo, target="api")
+    assert b"\ntarget=\n" in plain.manifest and b"\ntarget=api\n" in api.manifest
+    assert len({plain.key, api.key, comp(repo, target="worker").key}) == 3
+    assert comp(repo, target="").key == plain.key
+    assert "target" in refusal(repo, target="api\narg X=1")
 
 
 print("the ignore file: choice, counts, directories, always-keyed")
@@ -631,6 +651,84 @@ def _():
     assert len(h) == 1 and "x:1" in h[0], h
 
 
+PIN = f"FROM alpine@{H64} AS s\n"
+
+
+def base_refusal(text):
+    try:
+        got = hits(text)
+    except KEY.KeyRefused as e:
+        return str(e)
+    raise AssertionError(f"not refused, hits {got}: {text!r}")
+
+
+@case("check_base: a byte order mark hides neither the first FROM nor the syntax line")
+def _():
+    assert len(hits("﻿FROM alpine:3\n")) == 1
+    assert len(hits("﻿# syntax=docker/dockerfile:1\n" + PIN)) == 1
+
+
+@case("check_base: every form of the syntax line Docker detects is checked: after a shebang, // and JSON")
+def _():
+    for first in ("#!/usr/bin/env x\n# syntax=docker/dockerfile:1\n", "// syntax=docker/dockerfile:1\n",
+                  "#!/usr/bin/env x\n// syntax = docker/dockerfile:1\n"):
+        assert len(hits(first + PIN)) == 1, first
+        assert hits(first.replace(":1\n", f":1@{H64}\n") + PIN) == [], first
+    assert len(hits('{"syntax": "example/frontend:1"}')) == 1
+    assert len(hits(f"# syntax=docker/dockerfile:1 x@{H64}\n" + PIN)) == 1, "the image is the first word"
+
+
+@case("check_base: two escape characters at the end of a line do not continue it; one alone on a line does")
+def _():
+    assert len(hits(PIN + "RUN echo foo\\\\\nFROM alpine:3\n")) == 1
+    assert hits(PIN + "RUN echo foo \\\n\\\nFROM alpine:3\n") == []
+    assert hits(PIN + "RUN echo a \\\n# a comment \\\n\n b\n") == []
+    assert len(hits(PIN + "RUN echo a \\\n# a comment \\\n\n b\nFROM alpine:3\n")) == 1
+
+
+@case("check_base: << inside quotes or a JSON command is not a heredoc")
+def _():
+    for run in ('RUN echo "use cat <<EOF to write"\n', "RUN sh -c 'cat <<X'\n", 'RUN ["cat", "<<EOF"]\n',
+                'RUN ["cat", "a", <<EOF]\nEOF]\n'):
+        assert len(hits(PIN + run + "FROM alpine:3\n")) == 1, run
+
+
+@case("check_base: a quoted heredoc name may hold a space, <<- drops leading tabs, and two heredocs follow each other")
+def _():
+    tail = "FROM alpine:3\n"
+    assert len(hits(PIN + 'RUN cat <<"MY EOF"\nFROM x:1\nMY EOF\n' + tail)) == 1
+    assert len(hits(PIN + "RUN cat <<-'E'\nFROM x:1\n\t\tE\n" + tail)) == 1
+    assert len(hits(PIN + "COPY <<A <<B /d/\nFROM x:1\nA\nFROM y:1\nB\n" + tail)) == 1
+    assert len(hits(PIN + "ONBUILD RUN <<E\nFROM x:1\nE\n" + tail)) == 1
+
+
+@case("check_base: a heredoc that never ends, or quotes that never close near <<, is refused, not skipped")
+def _():
+    assert "line 2" in base_refusal(PIN + "RUN cat <<EOF\nFROM alpine:3\n")
+    assert "line 2" in base_refusal(PIN + "RUN echo $((1 <<2))\nFROM alpine:3\n")
+    assert "line 2" in base_refusal(PIN + "RUN echo it's <<EOF\nFROM alpine:3\nEOF\n")
+
+
+@case("check_base: --mount and --from are read as Docker reads them: quotes, CSV and letter case")
+def _():
+    for run in ("RUN --mount=type=bind,From=busybox:1,target=/x true\n",
+                'RUN --mount="from=busybox:1,target=/x" true\n',
+                "RUN --mount='type=bind,\"from=busybox:1\",target=/x' true\n",
+                "RUN --network=none --mount=type=bind,fr\\om=busybox:1,target=/x true\n"):
+        h = hits(PIN + run)
+        assert len(h) == 1 and "busybox:1" in h[0], (run, h)
+    assert len(hits(PIN + "COPY --fr\\om=nginx:1 /a /b\n")) == 1
+    assert hits(PIN + 'COPY --from="s" /a /b\n') == []
+    assert hits(PIN + "RUN echo --mount=from=busybox:1\n") == [], "after the command starts it is not a flag"
+
+
+@case("check_base: an ONBUILD instruction is checked like the instruction it holds")
+def _():
+    assert len(hits(PIN + "ONBUILD COPY --from=nginx:1 /a /b\n")) == 1
+    assert len(hits(PIN + "ONBUILD RUN --mount=type=bind,from=busybox:1,target=/x true\n")) == 1
+    assert hits(PIN + f"ONBUILD COPY --from=nginx@{H64} /a /b\n") == []
+
+
 print("the exported directory")
 
 
@@ -709,7 +807,38 @@ def _():
     assert cmp_export(repo, exp2) == ([], [])
 
 
+@case("compare_export: a changed executable bit and a changed link text are named")
+def _():
+    repo = mk({**EXP, "run.sh": ("exec", "#!/bin/sh\n")})
+    exp = export_of(repo)
+    (Path(exp) / "run.sh").chmod(0o755)
+    assert cmp_export(repo, exp) == ([], [])
+    (Path(exp) / "run.sh").chmod(0o644)
+    extra, missing = cmp_export(repo, exp)
+    assert len(extra) == len(missing) == 1 and "run.sh" in extra[0], (extra, missing)
+    (Path(exp) / "run.sh").chmod(0o755)
+    (Path(exp) / "src/a.txt").chmod(0o755)
+    extra, _m = cmp_export(repo, exp)
+    assert len(extra) == 1 and "src/a.txt" in extra[0], extra
+    exp2 = export_of(repo, drop=("ln", "run.sh"))
+    os.symlink("docs", Path(exp2) / "ln")
+    extra, _m = cmp_export(repo, exp2)
+    assert len(extra) == 1 and "ln" in extra[0] and "docs" in extra[0], extra
+
+
 print("key.py as a program")
+
+
+@case("action.yml hands key.py every input it reads, each from the input of the same name")
+def _():
+    reads = set(re.findall(r'env\.get\("(IN_[A-Z_]+)"', KEY_PY.read_text()))
+    text = (KEY_PY.parent / "action.yml").read_text()
+    given = dict(re.findall(r"^ +(IN_[A-Z_]+): \$\{\{ inputs\.([a-z_]+) \}\}$", text, re.M))
+    declared = set(re.findall(r"^  ([a-z_]+):$", text.split("\noutputs:")[0], re.M))
+    assert len(reads) >= 9 and reads == set(given), (reads, given)
+    assert all(k == "IN_" + v.upper() for k, v in given.items()) and set(given.values()) == declared, (given, declared)
+
+
 PROG = with_files({".dockerignore": "docs/**\n", "docs/a.md": "x\n", "ln": ("link", "src"),
                    "vendor": ("sub", "5" * 40), "a\nb": "nl\n"})
 

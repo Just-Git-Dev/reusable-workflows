@@ -231,6 +231,29 @@
 - **Found by that job.** Docker fails the build when a pattern holds a control character; the matcher accepted it. It is
   now refused.
 
+**Review before the merge (same day): one way to reuse a stale image, and several Dockerfile forms that hid an image.**
+
+- **Symptom.** With `*` and `!vendor/lib/src` in the ignore file and a submodule at `vendor/lib`, two commits that pin
+  different submodule commits got the same key. Separately, the base check passed an unpinned image after a byte order
+  mark, after a line ending in two backslashes, after `<<WORD` inside quotes, in a `--mount` written with quotes or
+  `From=`, and in the `//`, JSON and after-`#!` forms of the syntax line.
+- **Root cause.** Git lists a submodule as one entry, so a walk over the commit's tree cannot see a `!` line reach inside
+  it. The base check split lines on spaces instead of reading them as Docker's parser does.
+- **Why it wasn't caught.** The submodule test had no ignore file, and the Docker comparison uses an empty stand-in. The
+  base check's tests held only tidy Dockerfiles, written from our own idea of the syntax and not from Docker's source.
+- **Fix.** With any `!` line, every submodule under the context is keyed by its pin. The base check is now a port of
+  BuildKit v0.35.2's line, flag, mount and heredoc rules, and refuses when the end of an instruction cannot be told.
+  Nothing had been released.
+- **Also changed.** A `target` input, because two stages of one Dockerfile got the same key; added now because the key
+  format is fixed from v8.1.0. `exported_dir` compares the executable bit and link text. The page says the build must use
+  only the commit's files, and lists what is not covered (remote `ADD`, named contexts, the checkout's LFS and submodule
+  settings).
+- **Prevention.** Tests for the forms above, a test that `action.yml` passes every input `key.py` reads, and the Docker
+  comparison no longer counts a network or disk failure as agreement.
+- **Not verified.** The base check was compared with BuildKit's source, not with a real build.
+- **Red runs on the branch.** 49780249331: by design, the tests were pushed before the action. 49785894656: the
+  control-character difference above, fixed in the next push.
+
 ## 2026-12-15 — roll-k8s-workload: the ten findings of the second v8.0.0 review (patch, v8.0.1)
 
 **Symptom.** v8.0.0 shipped with ten known findings, none a false green, a wrong undo or a zero timeout. The three that mattered: (1) `promote-image` wrote the target tag and only then refused a flag in `helm_extra_args`, saying "Nothing was changed"; (2) the usage example in the docs was refused by the action itself; (3) a direct caller without `started_at` retried a busy Helm release until the job died. The rest: a rollout healthy in the last seconds of the wait was red; a refused write was reported as "applied but not allowed to check"; `--atomic=1` was not recognised; a lost undo request was reported as "not applied" when nobody knew; two tests proved nothing; the docs offered `--wait=hookOnly` without a version; and `--dry-run=none` in `helm_extra_args` could turn a dry run into a real upgrade.

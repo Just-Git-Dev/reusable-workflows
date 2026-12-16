@@ -2,7 +2,7 @@
 """image-key: a content key for a Docker image build (docs/image-key.md).
 
 Stdlib only. Inputs arrive as env vars IN_CONTEXT, IN_DOCKERFILE, IN_PLATFORMS, IN_BUILD_ARGS,
-IN_COMMIT, IN_CHECK_BASE, IN_ALLOW_UNPINNED_BASE, IN_EXPORTED_DIR; outputs go to $GITHUB_OUTPUT.
+IN_TARGET, IN_COMMIT, IN_CHECK_BASE, IN_ALLOW_UNPINNED_BASE, IN_EXPORTED_DIR; outputs go to $GITHUB_OUTPUT.
 The commit's tree is read with git; the working directory is never read. Every refusal is one
 escaped `::error::` line, exit status 1, and no output written.
 
@@ -14,7 +14,9 @@ pins in its go.mod:
     decides what is sent, and filterFS.Open, which decides what a sent file holds).
 Where the Go code has a quirk, the port keeps it: the effect on Docker is what counts, not the intent.
 """
+import csv
 import hashlib
+import json
 import os
 import posixpath
 import re
@@ -445,12 +447,14 @@ def _rel(full, ctx):
     return "/".join([".."] * (len(c) - k) + f[k:])
 
 
-def compute(repo, context, dockerfile, platforms, build_args, commit):
-    return _compute(repo, context, dockerfile, platforms, build_args, commit)[0]
+def compute(repo, context, dockerfile, platforms, build_args, commit, target=""):
+    return _compute(repo, context, dockerfile, platforms, build_args, commit, target)[0]
 
 
-def _compute(repo, context, dockerfile, platforms, build_args, commit):
+def _compute(repo, context, dockerfile, platforms, build_args, commit, target):
     """(Result, the Dockerfile's text)."""
+    if _has_control(target):
+        raise KeyRefused("target holds a control character")
     ctx = _clean_context(context)
     plats = _platforms(platforms)
     args = _build_args(build_args)
@@ -515,6 +519,10 @@ def _compute(repo, context, dockerfile, platforms, build_args, commit):
     if ignore_path:
         always.append(ignore_path)
     always += [p for p in tree if p.startswith(prefix) and posixpath.basename(p) in (".gitattributes", ".gitmodules")]
+    # git shows a submodule as one entry, so a `!` line that sends a file inside an excluded one cannot
+    # be seen here: with any `!` line, every submodule under the context is keyed by its pin.
+    if any(p.exclusion for p in patterns):
+        always += [p for p, (m, _t, _o) in tree.items() if m == "160000" and p.startswith(prefix)]
     anc = ctx
     while anc != ".":
         anc = posixpath.dirname(anc) or "."
@@ -528,7 +536,8 @@ def _compute(repo, context, dockerfile, platforms, build_args, commit):
     files_keyed = sum(1 for (m, _t, _o) in rec.values() if m not in ("160000", "040000"))
     files_ignored = sum(1 for p, k in entries if k in _FILE_KINDS and p not in rec)
 
-    head = [ALGO, f"context={ctx}", f"dockerfile={df}", f"platforms={','.join(plats)}"]
+    head = [ALGO, f"context={ctx}", f"dockerfile={df}", f"target={target}",
+            f"platforms={','.join(plats)}"]
     head += [f"arg {n}={v}" for n, v in args]
     manifest = _b("\n".join(head) + "\n")
     for p in _sorted(rec):
@@ -547,30 +556,150 @@ def _compute(repo, context, dockerfile, platforms, build_args, commit):
 
 
 # ---- the base-image check -----------------------------------------------------------------------
-_DIRECTIVE = re.compile(r"^#\s*([A-Za-z][A-Za-z0-9]*)\s*=\s*(.+?)\s*$")
+# A port of the parts of BuildKit v0.35.2's Dockerfile parser that decide where an instruction starts
+# and ends and what its flags hold: frontend/dockerfile/parser/parser.go, directives.go and
+# split_command.go, and instructions/commands_runmount.go. Reading a line differently from Docker
+# could swallow a FROM, so what cannot be read for sure is refused.
+_DIRECTIVE = re.compile(r"^([A-Za-z][A-Za-z0-9]*)\s*=\s*(.+?)\s*$")
 _PINNED = re.compile(r"@sha256:[0-9a-f]{64}")
-_HEREDOC = re.compile(r"^\d*<<(-?)([^<]+)$")
+_HEREDOC = re.compile(r"^\d*<<(-?)\s*([^<]*)$")
+_HEREDOC_INSTRUCTIONS = ("RUN", "COPY", "ADD")
 
 
 def _unpinned(ref):
     return "$" in ref or not _PINNED.search(ref)
 
 
-def check_base(dockerfile_text, build_args):
-    """One string per image reference that is not pinned by digest."""
-    lines = [ln.rstrip("\r") for ln in dockerfile_text.split("\n")]
-    hits, stages, esc, i = [], set(), "\\", 0
-
-    while i < len(lines):  # parser directives: only at the very top
-        m = _DIRECTIVE.match(lines[i])
+def _directives(lines, prefix):
+    """{name: (index, value)} of the parser directives at the very top of `lines`."""
+    found = {}
+    for k, line in enumerate(lines):
+        m = _DIRECTIVE.match(line[len(prefix):].lstrip()) if line.startswith(prefix) else None
         if not m or m.group(1).lower() not in ("syntax", "escape", "check"):
             break
-        key, val = m.group(1).lower(), m.group(2)
-        if key == "escape" and val in ("\\", "`"):
-            esc = val
-        elif key == "syntax" and _unpinned(val):
-            hits.append(f"line {i + 1}: # syntax={val}")
-        i += 1
+        found.setdefault(m.group(1).lower(), (k, m.group(2)))
+    return found
+
+
+def _syntax(lines):
+    """(line number, text, image) of the frontend Docker would load, or None (DetectSyntax)."""
+    skip = 1 if lines[0].startswith("#!") else 0
+    for prefix in ("#", "//"):
+        got = _directives(lines[skip:], prefix).get("syntax")
+        if got:
+            return skip + got[0] + 1, f"{prefix} syntax={got[1]}", got[1].split(" ")[0]
+    try:
+        doc = json.loads("\n".join(lines[skip:]))
+    except (ValueError, RecursionError):
+        return None
+    val = doc.get("syntax") if isinstance(doc, dict) else None
+    return (skip + 1, f'"syntax": "{val}"', val) if isinstance(val, str) else None
+
+
+def _words(line):
+    """The line's words with quotes and escapes kept, or None when a quote never closes."""
+    words, cur, quote, k = [], "", "", 0
+    while k < len(line):
+        c = line[k]
+        if c == "\\" and quote != "'":
+            cur += line[k:k + 2]
+            k += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+            cur += c
+        elif c.isspace():
+            if cur:
+                words.append(cur)
+            cur = ""
+        else:
+            quote = c if c in "\"'" else ""
+            cur += c
+        k += 1
+    if quote:
+        return None
+    return words + [cur] if cur else words
+
+
+def _unquote(word):
+    out, quote, k = "", "", 0
+    while k < len(word):
+        c = word[k]
+        if c == "\\" and quote != "'" and k + 1 < len(word):
+            nxt = word[k + 1]
+            out += nxt if not quote or nxt in '"$\\' else c + nxt
+            k += 2
+            continue
+        if quote and c == quote:
+            quote = ""
+        elif not quote and c in "\"'":
+            quote = c
+        else:
+            out += c
+        k += 1
+    return out
+
+
+def _flags(text, esc):
+    """(flags, the rest) of an instruction's text (extractBuilderFlags)."""
+    flags, k, n = [], 0, len(text)
+    while True:
+        while k < n and text[k].isspace():
+            k += 1
+        if not text.startswith("--", k):
+            return flags, text[k:].strip()
+        word, quote = "", ""
+        while k < n and (quote or not text[k].isspace()):
+            c = text[k]
+            if quote and c == quote:
+                quote = ""
+            elif not quote and c in "\"'":
+                quote = c
+            elif c == esc:
+                k += 1
+                word += text[k:k + 1]
+            else:
+                word += c
+            k += 1
+        if word == "--":
+            return flags, text[k:].strip()
+        flags.append(word)
+
+
+def _is_json_list(text):
+    try:
+        val = json.loads(text) if text.startswith("[") else None
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(val, list) and all(isinstance(v, str) for v in val)
+
+
+def _heredocs(line, ln):
+    """[(name, drop leading tabs)] of the heredocs a line opens."""
+    words = _words(line)
+    if words is None:
+        raise KeyRefused(f"Dockerfile line {ln}: a quote on a line with << never closes, so where the "
+                         "instruction ends cannot be told; close or escape it")
+    out = []
+    for m in filter(None, map(_HEREDOC.match, words)):
+        if m.group(2):
+            out.append((_unquote(m.group(2)), bool(m.group(1))))
+    return out
+
+
+def check_base(dockerfile_text, build_args):
+    """One string per image reference that is not pinned by digest."""
+    lines = [ln.rstrip("\r") for ln in dockerfile_text.removeprefix("﻿").split("\n")]
+    hits, stages, i = [], set(), 0
+
+    syntax = _syntax(lines)
+    if syntax and _unpinned(syntax[2]):
+        hits.append(f"line {syntax[0]}: {syntax[1]}")
+    esc = _directives([ln.lstrip() for ln in lines], "#").get("escape", (0, "\\"))[1]
+    if esc not in ("\\", "`"):
+        raise KeyRefused(f"the Dockerfile's escape directive is {esc!r}; Docker accepts only \\ and `")
+    e = re.escape(esc)
+    continued = re.compile(rf"([^{e}]){e}[ \t]*$|^{e}[ \t]*$")
 
     for raw in (build_args or "").split("\n"):
         name, _, val = raw.strip().partition("=")
@@ -591,65 +720,63 @@ def check_base(dockerfile_text, build_args):
             continue
         start, buf = i + 1, ""
         while i < n:
-            s = lines[i].rstrip(" \t")
+            m = continued.search(lines[i])
             i += 1
-            if not s.endswith(esc):
+            if not m:
                 buf += lines[i - 1]
                 break
-            buf += s[:-1]
+            buf += lines[i - 1][:m.start()] + (m.group(1) or "")
             while i < n and (lines[i].strip() == "" or lines[i].lstrip().startswith("#")):
                 i += 1
-        toks = buf.split()
-        if not toks:
-            continue
-        instr, rest = toks[0].upper(), toks[1:]
-        if instr in ("RUN", "COPY", "ADD"):
-            for tok in rest:
-                hm = _HEREDOC.match(tok)
-                if not hm:
-                    continue
-                name = hm.group(2).strip("\"'")
-                while i < n:
-                    body = lines[i]
+        instr, args = "ONBUILD", buf
+        while instr == "ONBUILD" and args.strip():
+            parts = args.split(None, 1)
+            instr = parts[0].upper()
+            flags, args = _flags(parts[1] if len(parts) > 1 else "", esc)
+        if instr in _HEREDOC_INSTRUCTIONS and "<<" in buf and not _is_json_list(args):
+            for name, chomp in _heredocs(buf, start):
+                while i < n and (lines[i].lstrip("\t") if chomp else lines[i]) != name:
                     i += 1
-                    if (body.lstrip("\t") if hm.group(1) else body) == name:
-                        break
+                if i == n:
+                    raise KeyRefused(f"Dockerfile line {start}: the heredoc {name} never ends, so what follows "
+                                     "it cannot be read; end it, or quote the <<")
+                i += 1
         if instr == "FROM":
-            j = 0
-            while j < len(rest) and rest[j].startswith("--"):
-                j += 1
-            if j < len(rest):
-                ref_hit(rest[j], start, f"FROM {rest[j]}", False)
-                if j + 2 < len(rest) and rest[j + 1].upper() == "AS":
-                    stages.add(rest[j + 2].lower())
+            rest = args.split()
+            if rest:
+                ref_hit(rest[0], start, f"FROM {rest[0]}", False)
+                if len(rest) > 2 and rest[1].upper() == "AS":
+                    stages.add(rest[2].lower())
         elif instr == "COPY":
-            for tok in rest:
-                if not tok.startswith("--"):
-                    break
-                if tok.startswith("--from="):
-                    ref_hit(tok[7:], start, f"COPY {tok}", True)
+            for flag in flags:
+                if flag.startswith("--from="):
+                    ref_hit(flag[7:], start, f"COPY {flag}", True)
         elif instr == "RUN":
-            for tok in rest:
-                if not tok.startswith("--"):
-                    break
-                if tok.startswith("--mount="):
-                    for part in tok[8:].split(","):
-                        if part.startswith("from="):
-                            ref_hit(part[5:], start, f"RUN --mount ... {part}", True)
+            for flag in flags:
+                if not flag.startswith("--mount="):
+                    continue
+                for field in next(csv.reader([flag[8:]]), []):
+                    name, _, val = field.partition("=")
+                    if name.lower() == "from":
+                        ref_hit(val, start, f"RUN --mount ... {field}", True)
     return hits
 
 
 # ---- comparing an exported directory ------------------------------------------------------------
 def compare_export(repo, commit, exported_dir):
     """(extra, missing): paths the export holds and the commit's tree does not, and the reverse.
-    Compared by path and type, links not followed; a submodule is an empty directory."""
+    Compared by path, type, executable bit and link text, links not followed; a submodule is an empty
+    directory. File content is not compared."""
     tree = _read_tree(repo, _resolve_commit(repo, commit))
     want = {}
-    for p, (m, _t, _o) in tree.items():
+    for p, (m, _t, o) in tree.items():
         parts = p.split("/")
         for k in range(1, len(parts)):
             want.setdefault("/".join(parts[:k]), "dir")
-        want[p] = {"120000": "link", "160000": "dir"}.get(m, "file")
+        if m == "120000":
+            want[p] = "link to " + _blob(repo, o).decode("utf-8", "surrogateescape")
+        else:
+            want[p] = {"160000": "dir", "100755": "executable file"}.get(m, "file")
     have, stack = {}, [""]
     while stack:
         d = stack.pop()
@@ -657,12 +784,12 @@ def compare_export(repo, commit, exported_dir):
             for ent in it:
                 p = f"{d}/{ent.name}" if d else ent.name
                 if ent.is_symlink():
-                    have[p] = "link"
+                    have[p] = "link to " + os.readlink(ent.path)
                 elif ent.is_dir(follow_symlinks=False):
                     have[p] = "dir"
                     stack.append(p)
                 elif ent.is_file(follow_symlinks=False):
-                    have[p] = "file"
+                    have[p] = "executable file" if ent.stat().st_mode & 0o100 else "file"
                 else:
                     have[p] = "other"
     extra = [f"{p} ({have[p]})" if p not in want else f"{p} (a {have[p]}, the commit has a {want[p]})"
@@ -703,7 +830,8 @@ def _run(env):
             raise KeyRefused("exported_dir is not a directory")
     commit = env.get("IN_COMMIT", "")
     r, df_text = _compute(repo, env.get("IN_CONTEXT") or ".", env.get("IN_DOCKERFILE") or "Dockerfile",
-                          env.get("IN_PLATFORMS", "linux/amd64"), env.get("IN_BUILD_ARGS", ""), commit)
+                          env.get("IN_PLATFORMS", "linux/amd64"), env.get("IN_BUILD_ARGS", ""), commit,
+                          env.get("IN_TARGET", ""))
     warnings = list(r.warnings)
     if check:
         found = check_base(df_text, env.get("IN_BUILD_ARGS", ""))
