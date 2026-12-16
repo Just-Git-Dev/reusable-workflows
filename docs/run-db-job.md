@@ -71,11 +71,11 @@ expressed in the caller with `needs:`, the same way pre-deploy gates already are
 ```yaml
 jobs:
   migrate:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/run-db-job.yml@v8.0.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/run-db-job.yml@v8.0.1
     # ...
   api:
     needs: migrate
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.0.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.0.1
     # ...
 ```
 
@@ -140,7 +140,7 @@ permissions:
 
 jobs:
   build:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.0.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.0.1
     with:
       build_only: true
       gcp_project: <consumer-B-project-id>
@@ -151,7 +151,7 @@ jobs:
 
   migrate:
     needs: build
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/run-db-job.yml@v8.0.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/run-db-job.yml@v8.0.1
     permissions:
       contents: read
       id-token: write
@@ -169,7 +169,7 @@ jobs:
 
   api:
     needs: [build, migrate]
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.0.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.0.1
     # ... rolls the service, only reached if migrate exited 0
 ```
 
@@ -199,7 +199,7 @@ Recommended for a migrate Job:
 
 ```yaml
   nightly-reconcile:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/run-db-job.yml@v8.0.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/run-db-job.yml@v8.0.1
     with:
       gcp_project: <consumer-B-project-id>
       job: nightly-reconcile

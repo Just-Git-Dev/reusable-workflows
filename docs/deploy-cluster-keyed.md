@@ -72,7 +72,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cluster-keyed.yml@v8.0.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cluster-keyed.yml@v8.0.1
     with:
       registry_type: ecr
       image_registry: 1234567890.dkr.ecr.us-east-1.amazonaws.com
@@ -204,7 +204,7 @@ could not confirm the result.
 | helm `--wait` (new) | read access to every kind the chart creates, **including ReplicaSets** |
 
 A helm deployer that works today can go red until it may read ReplicaSets. The
-alternative is `--wait=hookOnly` in `helm_extra_args`, which turns the wait off. On
+alternative is `--wait=false` in `helm_extra_args`, which turns the wait off. On
 GKE, Google's predefined `roles/container.developer` holds all of these.
 
 ## Concurrency

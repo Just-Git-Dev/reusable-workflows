@@ -103,7 +103,7 @@ on:
 | `deploy_target` | (req) | `gke` \| `cloud-run` — no `none`, a rollback must roll |
 | `wif_provider` / `service_account` | `''` | keyless WIF; empty `wif_provider` ⇒ key-based auth |
 | `cluster_project` / `cluster_name` / `cluster_location` | — | GKE target |
-| `namespace` / `svc_name` | — | GKE workload + container name. Required when `deploy_target` is `gke` (the validate step refuses an empty one before anything is written) |
+| `namespace` / `svc_name` | — | GKE workload + container name. Required when `deploy_target` is `gke` (the validate step refuses an empty one before anything is written). Under Helm, `svc_name` may be empty when `helm_release` is set |
 | `workload_type` / `deploy_method` | `deployment` / `kubectl` | `deployment`\|`cron`; `kubectl`\|`helm` |
 | `helm_chart` / `helm_release` / `helm_values_path` / `helm_extra_args` | — | helm only |
 | `app_version` | `''` | kubectl/deployment: `set env APP_VERSION=…` after the roll |
@@ -156,7 +156,7 @@ permissions:
 
 jobs:
   rollback:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/rollback-service.yml@v8.0.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/rollback-service.yml@v8.0.1
     with:
       gcp_region: asia-southeast1
       gar_project: <consumer-C-project-id>
@@ -175,7 +175,7 @@ jobs:
 ## Example — key-based GKE rollback to a prior tag
 
 ```yaml
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/rollback-service.yml@v8.0.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/rollback-service.yml@v8.0.1
     with:
       gcp_region: ${{ vars.CLUSTER_REGION }}
       image_registry: ${{ vars.IMAGE_REGISTRY }}
@@ -277,7 +277,7 @@ after the change, as a red run that could not confirm the result.
 | helm `--wait` (new) | read access to every kind the chart creates, **including ReplicaSets** |
 
 A helm deployer that works today can go red until it may read ReplicaSets. The
-alternative is `--wait=hookOnly` in `helm_extra_args`, which turns the wait off.
+alternative is `--wait=false` in `helm_extra_args`, which turns the wait off.
 Google's predefined `roles/container.developer` holds all of these.
 
 ## Dry run

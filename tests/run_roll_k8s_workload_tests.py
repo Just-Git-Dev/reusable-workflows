@@ -326,7 +326,8 @@ elif verb == "patch":
         sys.stderr.write("error: testing value /spec/template/spec/containers/0/image failed: test failed\n")
         sys.exit(1)
     if e == "reject":
-        sys.stderr.write("Error from server (InternalError): the server could not apply the patch\n")
+        sys.stderr.write(cfg.get("patch_err",
+                                 "Error from server (InternalError): the server could not apply the patch") + "\n")
         sys.exit(1)
     body = flags.get("-p") or flags.get("--patch")
     if e == "apply_then_fail":  # the server applied the patch, the client got an error
@@ -375,6 +376,11 @@ elif verb == "rollout" and len(pos) > 1 and pos[1] == "status":
     secs = flags.get("--timeout")
     m = re.match(r"^(\d+)s?$", str(secs)) if secs else None
     secs = int(m.group(1)) if m else 0
+    at = e.get("healthy_at")  # the rollout is complete from this second on: a call that reaches it passes
+    if at is not None and clock() + secs >= at:
+        set_clock(max(clock(), at))
+        print('deployment "x" successfully rolled out')
+        sys.exit(0)
     adv = e.get("advance")
     set_clock(clock() + (secs if adv == "timeout" else int(adv or 0)))
     if e.get("rc", 0) == 0:
@@ -745,7 +751,7 @@ def K(*, image="reg/api:v2", old="reg/api:v1", app_version="", app_old=None, rep
       rewrite=None, set_image_bump=1, set_env_rc=0, set_env_applies=True, patch=None, get_fail=None,
       paused=False, dep_missing=False, events=None, pods=None, rs=None, extra_conditions=None,
       cron_old=None, spec_replicas=None, wf="deploy-gke-service", svc="api", stat_rep=None, app_init=None,
-      pad=0, set_image_err=None, annotate_err=None, changed_seq=None):
+      pad=0, set_image_err=None, annotate_err=None, changed_seq=None, patch_err=None):
     """A kubectl-path scenario. before/changed/patched name a status() mode for the Deployment while
     it is untouched / after this run changed it / after the undo's patch."""
     spec_rep = replicas if spec_replicas is None else spec_replicas
@@ -763,7 +769,7 @@ def K(*, image="reg/api:v2", old="reg/api:v1", app_version="", app_old=None, rep
         cfgd["status"]["settle"] = st_settle
     for k, v in (("on_status", on_status), ("patch", patch), ("get_fail", get_fail), ("event", events),
                  ("set_image_err", set_image_err), ("annotate_err", annotate_err),
-                 ("changed_seq", changed_seq),
+                 ("changed_seq", changed_seq), ("patch_err", patch_err),
                  ("pod", pods), ("rs", rs), ("extra_conditions", extra_conditions)):
         if v is not None:
             cfgd[k] = v
@@ -803,8 +809,10 @@ def V(**env):
     """A `mode: validate` run (needs the action)."""
     base = {"DEPLOY_METHOD": "kubectl", "WORKLOAD_TYPE": "deployment", "CHART": "",
             "ROLLOUT_TIMEOUT_SECONDS": "300", "UNDO_ON_FAILURE": "true", "OPERATION": "deploy",
-            "JOB_TIMEOUT_MINUTES": "15", "HELM_CHART": "", "DRY_RUN": "false", "NS": "prod", "SVC": "api"}
+            "JOB_TIMEOUT_MINUTES": "15", "HELM_CHART": "", "DRY_RUN": "false", "NS": "prod", "SVC": "api",
+            "EXTRA": ""}
     base.update(env)
+    base.setdefault("RELEASE", base["SVC"])  # action.yml's rule: helm_release, else svc_name (case P1 reads it)
     return execute(base, {}, mode="validate")
 
 
@@ -1940,8 +1948,13 @@ def case_h4():
     frag("H4 get deployment", r, "kubectl get deployment: Error from server: etcdserver: request timed out")
     r = K(changed="bad", st_wait=FAIL_FULL, patch=["reject"])
     frag("H4 patch", r, "kubectl patch: Error from server (InternalError): the server could not apply the patch")
-    ck("H4 only the last line, cleaned: no raw '::' in the printed line",
-       "kubectl patch: Error" in r.out, norm(r.out)[-200:])
+    r = K(changed="bad", st_wait=FAIL_FULL, patch=["reject"],
+          patch_err="::error::INJECTED first line\nsecond line SECRET-LINE\nlast line ::warning::INJECTED")
+    frag("H4 a patch error of three lines", r, "kubectl patch: last line : :warning: :INJECTED")
+    ck("H4 only the last line is printed", "first line" not in r.out and "SECRET-LINE" not in r.out,
+       norm(r.out)[-300:])
+    ck("H4 no raw '::' from kubectl's text", "::INJECTED" not in r.out and "::warning::INJECTED" not in r.out,
+       norm(r.out)[-300:])
     r = K(set_image_err="")
     ck("H4 empty stderr: no empty 'kubectl set image:' line", r.state == "rolled-out" and
        not re.search(r"kubectl set image: *$", r.out, re.M), f"state={r.state}")
@@ -1963,8 +1976,14 @@ def case_h5_h6():
     ck("H6 not reported as another change", not r.has("another change replaced"), norm(r.out)[-250:])
     frag("H6", r, "was put back to reg/api:v1 and is healthy again")
     ck("H6 the workload holds the before values (image and APP_VERSION)", r.dep is not None and
-       all(stored_values(r.dep)[k]["image"] == stored_values(deployment("api", "reg/api:v1", 3, "1.0"))[k]["image"]
-           for k in ("api", "sidecar", "init")), "")
+       all(stored_values(r.dep)[k].get(f) == stored_values(deployment("api", "reg/api:v1", 3, "1.0"))[k].get(f)
+           for k in ("api", "sidecar", "init") for f in ("image", "env")),
+       str(stored_values(r.dep)) if r.dep else "no Deployment")
+    # Another change put only the image back; APP_VERSION still holds this run's value.
+    r = K(app_version="2.0", app_old="1.0", changed="bad", patched="good", st_wait=FAIL_FULL,
+          patch=[{"reject_after_change": {"image": "reg/api:v1"}}])
+    ck("H6 the earlier image with this run's APP_VERSION is not an applied undo", r.state == "superseded"
+       and r.rc not in (0, None), f"state={r.state} rc={r.rc}")
 
 
 def case_h7():
@@ -2062,12 +2081,191 @@ def case_h11_h12():
     ck("H12 an empty namespace is refused in mode validate", V(NS="").rc not in (0, None))
     ck("H12 an empty svc_name is refused in mode validate (kubectl)", V(SVC="").rc not in (0, None))
     ck("H12 helm: an empty namespace is refused", V(DEPLOY_METHOD="helm", CHART="c", NS="").rc not in (0, None))
-    ck("H12 helm: an empty svc_name is allowed (the release may be named)", V(DEPLOY_METHOD="helm", CHART="c", SVC="").rc == 0)
+    ck("H12 helm: an empty svc_name is allowed when the release is named",
+       V(DEPLOY_METHOD="helm", CHART="c", SVC="", RELEASE="rel").rc == 0)
     for name in WORKFLOWS:
         _, steps = wf_steps(name)
         val = [s for s in steps if str(s.get("uses", "")).startswith(PIN) and (s.get("with") or {}).get("mode") == "validate"]
         w = (val[0].get("with") or {}) if val else {}
         ck(f"H12 {name}: the validate step passes namespace and svc_name", "namespace" in w and "svc_name" in w, str(w))
+
+
+# ---- unit P: the second review's findings (v8.0.1) -----------------------------------------------------
+def action_env(step_id, with_):
+    """The env a step of action.yml gives its script for these inputs, read from action.yml itself, so a
+    value the script needs but the action does not pass is seen here."""
+    doc = yaml.safe_load((ACTION / "action.yml").read_text())
+    vals = {k: str(v.get("default", "")) for k, v in doc["inputs"].items()}
+    vals.update({k: str(v) for k, v in with_.items()})
+    step = next(s for s in doc["runs"]["steps"] if s.get("id") == step_id)
+    env = {}
+    for k, expr in step["env"].items():
+        one = re.fullmatch(r"\$\{\{ inputs\.(\w+) \}\}", expr)
+        alt = re.fullmatch(r"\$\{\{ inputs\.(\w+) != '' && inputs\.\1 \|\| inputs\.(\w+) \}\}", expr)
+        if one:
+            env[k] = vals[one.group(1)]
+        elif alt:
+            env[k] = vals[alt.group(1)] or vals[alt.group(2)]
+        else:
+            raise SystemExit(f"action.yml {step_id}.env.{k}: expression not understood: {expr}")
+    return env
+
+
+def AV(**with_):
+    """`mode: validate` through action.yml's own env block."""
+    return execute(action_env("validate", {"mode": "validate", **with_}), {}, mode="validate")
+
+
+def case_p1():
+    print("\n== case P1: mode validate refuses what mode roll would refuse in helm_extra_args")
+    base = {"deploy_method": "helm", "helm_chart": "c", "namespace": "prod", "svc_name": "api"}
+    ck("P1 good helm inputs pass", AV(**base, helm_extra_args="--set a=b --timeout 5m").rc == 0)
+    for extra in ("--namespace prod", "--namespace=prod", "-n prod", "-nprod", "--set a=b\n-n prod",
+                  "--wait=0", "--wait=maybe"):
+        r = AV(**base, helm_extra_args=extra)
+        ck(f"P1 {extra!r} is refused, one ::error:: line, no started_at", r.rc not in (0, None)
+           and r.out.count("::error::") == 1 and "started_at" not in r.outputs, f"rc={r.rc} out={r.out[-200:]}")
+        ck(f"P1 {extra!r}: allowed with dry_run true (the action does not wait)",
+           AV(**base, helm_extra_args=extra, dry_run="true").rc == 0)
+        ck(f"P1 {extra!r}: allowed with rollout_timeout_seconds 0",
+           AV(**base, helm_extra_args=extra, rollout_timeout_seconds="0").rc == 0)
+    no_name = {**base, "svc_name": ""}
+    r = AV(**no_name)
+    ck("P1 helm_release and svc_name both empty: refused", r.rc not in (0, None), f"rc={r.rc}")
+    frag("P1 no release name", r, "helm_release")
+    ck("P1 helm_release set, svc_name empty: passes", AV(**no_name, helm_release="rel").rc == 0)
+    ck("P1 kubectl ignores helm_extra_args", AV(namespace="prod", svc_name="api", helm_extra_args="--wait=0").rc == 0)
+    cwd_star = AV(**base, helm_extra_args="--set a=*")
+    ck("P1 a '*' in helm_extra_args is not expanded and passes", cwd_star.rc == 0, cwd_star.out[-200:])
+    for name in WORKFLOWS:
+        _, steps = wf_steps(name)
+        w = {m: next((s["with"] for s in steps if str(s.get("uses", "")).startswith(PIN)
+                      and (s.get("with") or {}).get("mode") == m), {}) for m in ("validate", "roll")}
+        for k in ("helm_release", "helm_extra_args", "dry_run"):
+            ck(f"P1 {name}: the validate step passes {k}, the same value as the roll step",
+               bool(w["validate"].get(k)) and w["validate"].get(k) == w["roll"].get(k),
+               f"{w['validate'].get(k)} vs {w['roll'].get(k)}")
+
+
+def case_p2():
+    print("\n== case P2: the usage example of docs/roll-k8s-workload.md works as written")
+    text = (ROOT / "docs" / "roll-k8s-workload.md").read_text()
+    steps = yaml.safe_load(re.search(r"```yaml\n(.*?)```", text, re.S).group(1))
+    ck("P2 the example has two steps: validate, then roll", [s["with"]["mode"] for s in steps] == ["validate", "roll"],
+       str(steps))
+    v, roll = steps
+    r = AV(**{k: x for k, x in v["with"].items() if k != "mode"})
+    ck("P2 the validate step passes", r.rc == 0, r.out[-200:])
+    ck("P2 started_at is read from the validate step's own id",
+       roll["with"].get("started_at") == "${{ steps.%s.outputs.started_at }}" % v.get("id"),
+       f"id={v.get('id')} started_at={roll['with'].get('started_at')}")
+    known = set(yaml.safe_load((ACTION / "action.yml").read_text())["inputs"])
+    ck("P2 every input in the example exists in action.yml", set(v["with"]) | set(roll["with"]) <= known,
+       str((set(v["with"]) | set(roll["with"])) - known))
+
+
+def case_p3():
+    print("\n== case P3: a busy release without a known budget is retried for rollout_timeout_seconds at most")
+    for label, kw in (("no job_timeout_minutes", {"jtm": ""}),):
+        r = H(revs=[(5, "deployed")], upgrade=[BUSY], wait=120, **kw)
+        check_outputs(f"P3 {label}", r, "refused", "false")
+        ck(f"P3 {label}: it retried, and stopped within 120 s", len(r.of("helm", "upgrade")) > 3 and
+           r.final_clock - T0 <= 120, f"{len(r.of('helm', 'upgrade'))} upgrades, {r.final_clock - T0} s")
+        frag(f"P3 {label}", r, "another Helm operation on api is still in progress")
+    r = H(revs=[(5, "deployed")], upgrade=[BUSY, BUSY, {"rc": 0, "rev": "deployed"}], wait=120, jtm="")
+    check_outputs("P3 the other operation ends in time", r, "rolled-out", "true")
+
+
+def case_p4():
+    print("\n== case P4: the last seconds of a wait are asked, not slept away")
+    r = K(wait=420, jtm=60, changed="good", st_wait=[{"rc": 1, "advance": "timeout", "healthy_at": T0 + 417}])
+    check_outputs("P4 healthy at 417 s of 420", r, "rolled-out", "true")
+    ck("P4 the total is not longer than 420 s", r.final_clock <= T0 + 420, f"{r.final_clock - T0}")
+    r = K(wait=420, jtm=60, undo=False, changed="bad", st_wait=FAIL_FULL)
+    ck("P4 never healthy: the total is still 420 s", r.final_clock == T0 + 420, f"{r.final_clock - T0}")
+    t = [int(str(parse(c["args"])[1].get("--timeout")).rstrip("s")) for c in r.of("kubectl", "rollout")]
+    ck("P4 the last call asks for the 2 s that are left", t[-1] == 2, str(t))
+    sleeps_ok("P4", r, T0 + 420)
+    quick = [{"rc": 1, "advance": 0, "out": "error: the server is busy"}]
+    r = K(wait=12, jtm=60, undo=False, changed="bad", st_wait=quick)
+    ck("P4 calls that fail at once: the whole 12 s are used, no busy loop", r.final_clock == T0 + 12 and
+       len(r.of("kubectl", "rollout")) <= 6, f"{len(r.of('kubectl', 'rollout'))} calls, {r.final_clock - T0} s")
+    r = K(wait=420, jtm=60, changed="bad", patched="bad", st_wait=FAIL_FULL,
+          st_settle=[{"rc": 1, "advance": "timeout", "healthy_at": T0 + 837}])
+    check_outputs("P4 the settle check: healthy at 417 s of 420", r, "undone", "false")
+
+
+def case_p5():
+    print("\n== case P5: only a refused read means 'applied but not allowed to check'")
+    def f(text, extra=""):
+        return H(revs=[(5, "deployed")], extra=extra, upgrade=[{"rc": 1, "rev": "failed", "err":
+                                                               "Error: UPGRADE FAILED: " + text}])
+    who = 'is forbidden: User "x" cannot %s resource "%s" in API group "apps" in the namespace "prod"'
+    for verb in ("get", "list", "watch"):
+        r = f("replicasets.apps " + who % (verb, "replicasets"))
+        check_outputs(f"P5 cannot {verb}", r, "unverified", "false")
+    for verb in ("create", "patch", "update", "delete"):
+        r = f('ingresses "api" ' + who % (verb, "ingresses"))
+        check_outputs(f"P5 cannot {verb}", r, "failed", "false")
+        ck(f"P5 cannot {verb}: no claim that Helm applied the revision", not r.has("Helm applied revision"),
+           norm(r.out)[-250:])
+    r = f("replicasets.apps " + who % ("list", "replicasets") + '; ingresses "api" ' + who % ("create", "ingresses"))
+    check_outputs("P5 a refused read and a refused write", r, "failed", "false")
+    r = f('could not get information about the resource Ingress "api" in namespace "prod": ingresses "api" ' +
+          who % ("get", "ingresses"))
+    check_outputs("P5 the read just before the apply was refused", r, "failed", "false")
+    for hook, state in (("pre-upgrade", "failed"), ("pre-install", "failed"), ("post-upgrade", "unverified")):
+        r = f(f"{hook} hooks failed: jobs.batch " + who % ("list", "jobs"))
+        check_outputs(f"P5 {hook} hooks failed on a refused read", r, state, "false")
+    r = f('pods "api" is forbidden: exceeded quota: q')
+    check_outputs("P5 a quota refusal", r, "failed", "false")
+    r = f("replicasets.apps " + who % ("list", "replicasets"), extra="--atomic")
+    check_outputs("P5 a refused read with --atomic", r, "unverified", "false")
+    last = [x for x in r.out.splitlines() if x.startswith("::error::")][-1:]
+    ck("P5 --atomic: the closing line says Helm may have rolled back",
+       bool(last) and norm("helm_extra_args asks Helm to roll back by itself") in norm(last[0]), str(last))
+
+
+def case_p6():
+    print("\n== case P6: every true spelling of --atomic and --rollback-on-failure")
+    note = "helm_extra_args asks Helm to roll back by itself"
+    fail = [{"rc": 1, "rev": "failed"}]
+    for flag in ("--atomic", "--rollback-on-failure"):
+        for v in ("1", "t", "T", "true", "TRUE", "True"):
+            r = H(revs=[(5, "deployed")], extra=f"{flag}={v}", upgrade=fail)
+            ck(f"P6 {flag}={v}", r.has(note) and not r.has("rolled back.") and not r.has("not rolled back"),
+               norm(r.out)[-250:])
+        for v in ("0", "f", "F", "false", "FALSE", "False"):
+            r = H(revs=[(5, "deployed")], extra=f"{flag} {flag}={v}", upgrade=fail)
+            ck(f"P6 {flag} then {flag}={v}: off again", not r.has(note) and r.has("NOT rolled back"),
+               norm(r.out)[-250:])
+
+
+def case_p7():
+    print("\n== case P7: an undo request that failed, with no read after it, is unknown")
+    for label, patch in (("applied", ["apply_then_fail"]), ("rejected", ["reject"])):
+        r = K(changed="bad", st_wait=FAIL_FULL, patch=patch, get_fail={"when": "after_patch"})
+        check_outputs(f"P7 {label}", r, "undo-failed", "false")
+        frag(f"P7 {label}", r, "unknown whether the undo was applied",
+             "kubectl patch exited 1 and the workload could not be read", BYHAND)
+        ck(f"P7 {label}: no claim about what the workload holds", not r.has("the undo was not applied")
+           and not r.has("still has") and not r.has("the workload holds reg/api"), norm(r.out)[-350:])
+        ck(f"P7 {label}: output image is empty", r.outputs.get("image") == "", str(r.outputs))
+
+
+def case_p10():
+    print("\n== case P10: dry_run true is never turned into a real upgrade by helm_extra_args")
+    base = {"deploy_method": "helm", "helm_chart": "c", "namespace": "prod", "svc_name": "api", "dry_run": "true"}
+    for v in ("none", "false", "0", "f", "", "unset", "maybe"):
+        extra = f"--set a=b --dry-run={v}"
+        r = H(dry=True, extra=extra)
+        check_outputs(f"P10 --dry-run={v}", r, "refused", "false")
+        ck(f"P10 --dry-run={v}: no helm upgrade", not r.of("helm", "upgrade"), str(r.calls[:2]))
+        ck(f"P10 --dry-run={v}: refused in mode validate too", AV(**base, helm_extra_args=extra).rc not in (0, None))
+    for flag in ("--dry-run", "--dry-run=client", "--dry-run=server", "--dry-run=true"):
+        r = H(dry=True, extra=flag)
+        check_outputs(f"P10 {flag} is still a dry run", r, "dry-run", "false")
+        ck(f"P10 {flag}: passes mode validate", AV(**base, helm_extra_args=flag).rc == 0)
 
 
 def main():
@@ -2083,7 +2281,8 @@ def main():
                case_9e, case_9f, case_9g_h_i, case_10, case_11, case_12, case_14a, case_14b, case_14c_d_e,
                case_14f, case_14g_h, case_14i, case_14j, case_14k, case_14l, case_14m, case_14n_o_p,
                case_validate, case_roll_inputs, case_h1, case_h2, case_h3, case_h4, case_h5_h6, case_h7,
-               case_h8, case_h9, case_h10, case_h11_h12):
+               case_h8, case_h9, case_h10, case_h11_h12, case_p1, case_p2, case_p3, case_p4, case_p5, case_p6,
+               case_p7, case_p10):
         fn()
     case_11_states()
     case_13()

@@ -11,66 +11,16 @@ set -f # EXTRA is split on whitespace below; a "*" in it must not become file na
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 . "$HERE/lib.sh"
+# shellcheck source=/dev/null
+. "$HERE/helm-args.sh" # parse_extra and check_extra, and the variables they set
 init_lib
 
 IMAGE="${IMAGE:-}" RELEASE="${RELEASE:-}" CHART="${CHART:-}" NS="${NS:-}" SVC="${SVC:-}"
 VALUES="${VALUES:-}" EXTRA="${EXTRA:-}" DRY_RUN="${DRY_RUN:-false}"
 ROLLOUT=0
-CONN=()          # the caller's connection flags, for every Helm read
-CTX=""           # the caller's kube context: the only one printed
-WAITS=1          # Helm waits (the action adds --wait, or the caller's flag does)
-WAIT_FLAG=""     # the caller's flag that turned waiting off
-CALLER_WAIT=0    # helm_extra_args has a flag that waits
-CALLER_TIMEOUT=0
 LAST_REV=-1      # L: newest revision before the run (0 first install, -1 unknown)
 HIST="" HIST_MISSING=0
 BUDGET_LEFT=0 UPGRADE_RC=0 UPGRADE_ERR=""
-BAD_WAIT="" BAD_NS=""   # the first --wait=<unknown> and the first namespace flag in helm_extra_args
-ATOMIC=0                # helm_extra_args asks Helm to roll back by itself
-
-# parse_extra: reads EXTRA word by word for the wait flag, --timeout and the connection flags. It splits
-# exactly as the command line in upgrade_release does (default IFS, globbing off), so a flag on the
-# second line or after a tab counts.
-parse_extra() {
-  local -a w
-  local i=0 a v
-  # shellcheck disable=SC2206
-  w=($EXTRA)
-  while [ "$i" -lt "${#w[@]}" ]; do
-    a="${w[$i]}"
-    case "$a" in
-      --wait | --wait=true | --wait=watcher | --wait=legacy) CALLER_WAIT=1 ;;
-      --wait=false | --wait=hookOnly) WAITS=0 WAIT_FLAG="$a" ;;
-      --wait=*) BAD_WAIT="${BAD_WAIT:-$a}" ;;
-      --namespace | --namespace=* | -n | -n*) BAD_NS="${BAD_NS:-$a}" ;;
-      --atomic | --atomic=true | --rollback-on-failure | --rollback-on-failure=true) ATOMIC=1 ;;
-      --timeout | --timeout=*) CALLER_TIMEOUT=1 ;;
-      --kubeconfig | --kube-context | --kube-apiserver | --kube-token | --kube-as-user | --kube-as-group | --kube-ca-file | --kube-tls-server-name)
-        v="${w[$((i + 1))]:-}"
-        CONN+=("$a" "$v")
-        if [ "$a" = --kube-context ]; then CTX="$v"; fi
-        i=$((i + 1))
-        ;;
-      --kubeconfig=* | --kube-context=* | --kube-apiserver=* | --kube-token=* | --kube-as-user=* | --kube-as-group=* | --kube-ca-file=* | --kube-tls-server-name=*)
-        CONN+=("$a")
-        if [ "${a%%=*}" = --kube-context ]; then CTX="${a#*=}"; fi
-        ;;
-      --kube-insecure-skip-tls-verify | --kube-insecure-skip-tls-verify=*) CONN+=("$a") ;;
-    esac
-    i=$((i + 1))
-  done
-  # kubectl spells two of these differently; only the diagnostics use it.
-  i=0
-  while [ "$i" -lt "${#CONN[@]}" ]; do
-    case "${CONN[$i]}" in
-      --kubeconfig) KCONN+=(--kubeconfig "${CONN[$((i + 1))]:-}") ;;
-      --kubeconfig=*) KCONN+=("${CONN[$i]}") ;;
-      --kube-context) KCONN+=(--context "${CONN[$((i + 1))]:-}") ;;
-      --kube-context=*) KCONN+=("--context=${CONN[$i]#*=}") ;;
-    esac
-    i=$((i + 1))
-  done
-}
 
 # read_history: HIST is `helm history` as JSON (3 tries). HIST_MISSING=1 when the answer says "release: not found".
 read_history() {
@@ -170,6 +120,26 @@ atomic_note() {
   printf 'helm_extra_args asks Helm to roll back by itself; check helm history %s --namespace %s to see what is live.' "$RELEASE" "$NS"
 }
 
+# refused_read: succeeds when Helm's error is a refused READ, so the release was applied and only the check
+# failed. Kubernetes writes `... is forbidden: User "x" cannot <verb> resource "y" ...`. One refused write means
+# the release was not applied in full. "could not get information about the resource" is the read Helm makes
+# just before it applies an object, so that object was not applied either. Pre-upgrade and pre-install hooks run
+# before Helm applies anything.
+refused_read() {
+  local verb seen=1
+  [[ "$UPGRADE_ERR" == *forbidden* ]] || return 1
+  case "$UPGRADE_ERR" in
+    *"could not get information about the resource"* | *"pre-upgrade hooks failed"* | *"pre-install hooks failed"*) return 1 ;;
+  esac
+  while read -r _ verb; do
+    case "$verb" in
+      get | list | watch) seen=0 ;;
+      *) return 1 ;;
+    esac
+  done < <(grep -oE 'cannot [a-z]+' <<<"$UPGRADE_ERR" || true)
+  return "$seen"
+}
+
 # fail_run: helm upgrade exited non-zero (or was stopped). "No new revision" is said only when the history was
 # read AFTER the failure and L is known; every other case is unknown and gets the recovery text.
 fail_run() {
@@ -189,10 +159,11 @@ fail_run() {
   if [ "$known" -eq 1 ] && [ "$new" -eq 0 ]; then
     finish failed false "Helm created no new revision. Nothing was changed."
   fi
-  if [ "$known" -eq 1 ] && [ "$has_next" -eq 1 ] && [[ "$UPGRADE_ERR" == *forbidden* ]]; then state=unverified; fi
+  if [ "$known" -eq 1 ] && [ "$has_next" -eq 1 ] && refused_read; then state=unverified; fi
   recovery
   if [ "$state" = unverified ]; then
-    finish unverified false "Helm applied revision $((LAST_REV + 1)) but was not allowed to check it: it needs read access to every kind in the chart, including ReplicaSets."
+    if [ "$ATOMIC" -eq 1 ]; then unknown=" $(atomic_note)"; fi
+    finish unverified false "Helm applied revision $((LAST_REV + 1)) but was not allowed to check it: it needs read access to every kind in the chart, including ReplicaSets.${unknown}"
   fi
   if [ "$known" -eq 0 ]; then unknown=", and this run could not tell whether Helm created a new revision"; fi
   if [ "$ATOMIC" -eq 1 ]; then tail=". $(atomic_note)"; fi
@@ -243,14 +214,8 @@ main() {
     finish refused false "namespace, the release and helm_chart must not be empty. Nothing was changed."
   rollout_seconds
   parse_extra
-  if [ "$DRY_RUN" != true ] && [ "$ROLLOUT" -gt 0 ]; then
-    if [ -n "$BAD_WAIT" ]; then
-      finish refused false "$(clip "$BAD_WAIT" 40) in helm_extra_args is not one of --wait=true, --wait=watcher, --wait=legacy, --wait=false or --wait=hookOnly, so this run cannot tell whether Helm waits. Nothing was changed."
-    fi
-    if [ -n "$BAD_NS" ]; then
-      finish refused false "$(clip "$BAD_NS" 40) in helm_extra_args: the namespace input sets the namespace, and the release history would be read from another namespace than the release. Nothing was changed."
-    fi
-  fi
+  check_extra
+  if [ -n "$EXTRA_REFUSAL" ]; then finish refused false "$EXTRA_REFUSAL"; fi
   if [ "$DRY_RUN" != true ] && [ "$ROLLOUT" -gt 0 ] && [ "$WAITS" -eq 0 ]; then
     warn "rollout not verified: ${WAIT_FLAG} in helm_extra_args turns waiting off."
   fi
@@ -285,13 +250,15 @@ main() {
     upgrade_release
     if [ "$UPGRADE_RC" -eq 0 ]; then break; fi
     # A busy release: when the run waits, wait, read the revision again, try again, while 30 s of budget remain.
+    # With an unknown budget it tries for rollout_timeout_seconds at most: nothing else would end the loop.
     # Whether it waits or not, it ends as refused, never as a failed upgrade.
     if [[ "$UPGRADE_ERR" == *"another operation (install/upgrade/rollback) is in progress"* ]]; then
       if [ "$WAITS" -eq 1 ]; then
         busy=1
         budget_left
-        if [ "$BUDGET_LEFT" -ge 30 ]; then
-          s=$((BUDGET_LEFT - 30))
+        s=$((BUDGET_LEFT - 30))
+        if [ "$BUDGET_KNOWN" -eq 0 ]; then s=$((ROLLOUT - ($(now) - start) - 1)); fi
+        if [ "$s" -ge 0 ]; then
           if [ "$s" -gt 10 ]; then s=10; fi
           if [ "$s" -lt 1 ]; then s=1; fi
           sleep "$s"
