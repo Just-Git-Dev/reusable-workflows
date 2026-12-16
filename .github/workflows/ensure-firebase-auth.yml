@@ -1,0 +1,509 @@
+name: Ensure Firebase sign-in settings (reusable)
+
+# Sets three Firebase Authentication settings of one project (authorized domains, test phone numbers,
+# SMS regions), reads them back, and returns the non-secret values a web app needs to sign people in.
+# A second run with the same inputs writes nothing. Page: docs/ensure-firebase-auth.md.
+
+on:
+  workflow_call:
+    inputs:
+      gcp_project:
+        description: 'GCP project id.'
+        type: string
+        required: true
+      wif_provider:
+        description: 'Workload Identity Federation provider resource name.'
+        type: string
+        required: true
+      service_account:
+        description: 'Service account email to impersonate via WIF.'
+        type: string
+        required: true
+      authorized_domains:
+        description: 'Hostnames, separated by commas, spaces or new lines. Lower case; no scheme, port, path or *.'
+        type: string
+        required: true
+      sms_allowed_regions:
+        description: 'Two-letter region codes, comma-separated (IN,SG). Empty = none.'
+        type: string
+        required: false
+        default: ''
+      web_app_name:
+        description: "Display name of the web app whose values are returned. Empty = the project's only web app."
+        type: string
+        required: false
+        default: ''
+      required_providers:
+        description: 'Comma list of google.com and phone: the run fails if one is off. Empty = not checked.'
+        type: string
+        required: false
+        default: ''
+      allow_no_test_numbers:
+        description: 'true = an empty test_phone_numbers is meant, and every live test number is removed.'
+        type: boolean
+        required: false
+        default: false
+      environment:
+        description: 'GitHub environment of the calling repo the job runs in. Empty = none.'
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: 'true = check, read, print the plan, write nothing.'
+        type: boolean
+        required: false
+        default: true
+    secrets:
+      test_phone_numbers:
+        description: 'A JSON object, number to code: {"+16505550100": "123456"}. At most 10 entries.'
+        required: false
+    outputs:
+      api_key:
+        description: "The web app's apiKey (public by design)."
+        value: ${{ jobs.ensure.outputs.api_key }}
+      auth_domain:
+        description: "The web app's authDomain."
+        value: ${{ jobs.ensure.outputs.auth_domain }}
+      project_id:
+        description: "The web app's projectId."
+        value: ${{ jobs.ensure.outputs.project_id }}
+      app_id:
+        description: "The web app's appId."
+        value: ${{ jobs.ensure.outputs.app_id }}
+      messaging_sender_id:
+        description: "The web app's messagingSenderId."
+        value: ${{ jobs.ensure.outputs.messaging_sender_id }}
+      changed:
+        description: 'true if the run wrote anything, else false.'
+        value: ${{ jobs.ensure.outputs.changed }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ensure-firebase-auth-${{ inputs.gcp_project }}
+  cancel-in-progress: false
+
+env:
+  # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
+  # the tag. A called workflow cannot discover its own ref at runtime.
+  WORKFLOW_VERSION: v8.1.0
+
+jobs:
+  ensure:
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment != '' && inputs.environment || null }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      api_key: ${{ steps.ensure.outputs.api_key }}
+      auth_domain: ${{ steps.ensure.outputs.auth_domain }}
+      project_id: ${{ steps.ensure.outputs.project_id }}
+      app_id: ${{ steps.ensure.outputs.app_id }}
+      messaging_sender_id: ${{ steps.ensure.outputs.messaging_sender_id }}
+      changed: ${{ steps.ensure.outputs.changed }}
+    steps:
+      - name: Validate inputs and the test-number secret
+        id: validate
+        shell: bash
+        env:
+          GCP_PROJECT: ${{ inputs.gcp_project }}
+          AUTHORIZED_DOMAINS: ${{ inputs.authorized_domains }}
+          SMS_ALLOWED_REGIONS: ${{ inputs.sms_allowed_regions }}
+          REQUIRED_PROVIDERS: ${{ inputs.required_providers }}
+          ALLOW_NO_TEST_NUMBERS: ${{ inputs.allow_no_test_numbers }}
+          TEST_PHONE_NUMBERS: ${{ secrets.test_phone_numbers }}
+        # Every input and the secret are checked here, before any login. Each number and code is masked
+        # FIRST (the ::add-mask:: line is how the runner is told to mask; it carries the value by
+        # construction). A value is never printed afterwards: a bad entry is named by position only, and
+        # an exception message is never shown (a JSON error can quote the text). The checked values go to
+        # a mode-600 file in RUNNER_TEMP for the next step; the secret is not passed on any other way.
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, sys
+
+          class Pairs(list):
+              """A JSON object as its (key, value) pairs, so a repeated key is seen."""
+
+          errs = []
+
+          def err(msg):
+              errs.append("::error::" + msg)
+
+          def mask(v):
+              if isinstance(v, bool) or v is None:
+                  return
+              s = v if isinstance(v, str) else str(v) if isinstance(v, int) else ""
+              if len(s) >= 4 and "\n" not in s and "\r" not in s:
+                  print("::add-mask::" + s, flush=True)
+
+          raw = os.environ.get("TEST_PHONE_NUMBERS", "")
+          allow = os.environ.get("ALLOW_NO_TEST_NUMBERS", "false") == "true"
+          entries, shape_ok = [], True
+          if raw.strip():
+              try:
+                  doc = json.loads(raw, object_pairs_hook=Pairs)
+              except Exception:
+                  doc = None
+              if isinstance(doc, Pairs):
+                  entries = list(doc)
+                  for k, v in entries:
+                      mask(k)
+                      mask(v)
+              else:
+                  shape_ok = False
+
+          blank = (not raw.strip()) or (shape_ok and not entries)
+          if not shape_ok:
+              err("test_phone_numbers is not a JSON object of number to code")
+          elif blank and not allow:
+              err("test_phone_numbers is empty. If it lives in a GitHub environment, pass it by name and "
+                  "set 'environment'. To remove every test number on purpose, set allow_no_test_numbers: true.")
+          if allow and not blank:
+              err("test_phone_numbers is set and allow_no_test_numbers is true: choose one.")
+          if len(entries) > 10:
+              err("test_phone_numbers has %d entries, at most 10" % len(entries))
+          numbers, seen = {}, set()
+          for i, (k, v) in enumerate(entries, 1):
+              if not re.fullmatch(r"\+[1-9][0-9]{7,14}", k):
+                  err("test_phone_numbers entry %d: not a phone number in +<country><number> form" % i)
+              elif k in seen:
+                  err("test_phone_numbers entry %d: this number is listed twice" % i)
+              seen.add(k)
+              if not (isinstance(v, str) and re.fullmatch(r"[0-9]{6}", v)):
+                  err("test_phone_numbers entry %d: the code must be 6 digits, in quotes" % i)
+              elif isinstance(k, str):
+                  numbers[k] = v
+
+          project = os.environ.get("GCP_PROJECT", "")
+          if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project):
+              err("gcp_project '%s' is not a project id" % project)
+
+          label = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+          host = re.compile(label + r"(\." + label + r")*")
+          domains = [d for d in re.split(r"[,\s]+", os.environ.get("AUTHORIZED_DOMAINS", "")) if d]
+          if not domains:
+              err("authorized_domains is empty")
+          for d in domains:
+              if not (len(d) <= 253 and host.fullmatch(d)):
+                  err("authorized_domains: '%s' is not a lower-case hostname (no scheme, port, path or *)" % d)
+
+          regions = [r for r in re.split(r"[,\s]+", os.environ.get("SMS_ALLOWED_REGIONS", "")) if r]
+          for r in regions:
+              if not re.fullmatch(r"[A-Z]{2}", r):
+                  err("sms_allowed_regions: '%s' is not a two-letter region code in upper case" % r)
+
+          providers = [p for p in re.split(r"[,\s]+", os.environ.get("REQUIRED_PROVIDERS", "")) if p]
+          for p in providers:
+              if p not in ("google.com", "phone"):
+                  err("required_providers: '%s' is not google.com or phone" % p)
+
+          if errs:
+              for e in errs:
+                  print(e)
+              sys.exit(1)
+          out = os.path.join(os.environ["RUNNER_TEMP"], "firebase-auth-input.json")
+          fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+          with os.fdopen(fd, "w") as f:
+              json.dump({"domains": sorted(set(domains)), "regions": sorted(set(regions)),
+                         "providers": providers, "numbers": numbers}, f)
+          print("inputs ok: %d domains, %d regions, %d test numbers" % (len(set(domains)), len(set(regions)), len(numbers)))
+          PY
+
+      - name: Authenticate to GCP via WIF
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ inputs.wif_provider }}
+          service_account: ${{ inputs.service_account }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Ensure the sign-in settings
+        id: ensure
+        shell: bash
+        env:
+          GCP_PROJECT: ${{ inputs.gcp_project }}
+          SERVICE_ACCOUNT: ${{ inputs.service_account }}
+          WEB_APP_NAME: ${{ inputs.web_app_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TEST_PHONE_NUMBERS: ${{ secrets.test_phone_numbers }}
+        # The access token and the request body reach curl as its own config text on standard input
+        # (the way actions/ensure-turnstile does it), never on a command line. A response body is never
+        # printed: only the HTTP code and Google's error.status. Nothing here prints a test number or code.
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, shutil, subprocess, sys, tempfile
+          from urllib.parse import quote
+
+          P = os.environ["GCP_PROJECT"]
+          SA = os.environ["SERVICE_ACCOUNT"]
+          WANT_APP = os.environ.get("WEB_APP_NAME", "")
+          DRY = os.environ.get("DRY_RUN", "true") == "true"
+          PERMS = ["firebase.projects.get", "firebase.clients.get", "firebase.clients.list",
+                   "firebaseauth.configs.get", "firebaseauth.configs.update"]
+          FIELDS = [("api_key", "apiKey"), ("auth_domain", "authDomain"), ("project_id", "projectId"),
+                    ("app_id", "appId"), ("messaging_sender_id", "messagingSenderId")]
+          FB = "https://firebase.googleapis.com/v1beta1/projects/" + P
+          IDT = "https://identitytoolkit.googleapis.com/v2/projects/" + P
+          CONSOLE = "https://console.firebase.google.com"
+          WORK = tempfile.mkdtemp(prefix="firebase-auth-")
+          INPUT = os.path.join(os.environ["RUNNER_TEMP"], "firebase-auth-input.json")
+          STATE = {"changed": False, "token": None}
+          SUMMARY = []
+
+          class Stop(Exception):
+              pass
+
+          def fail(msg):
+              print("::error::" + msg, flush=True)
+              raise Stop()
+
+          def say(line):
+              print(line, flush=True)
+              SUMMARY.append(line)
+
+          def esc(s):
+              return s.replace("\\", "\\\\").replace('"', '\\"')
+
+          def call(method, url, body=None):
+              """One request. Returns (http code as text, parsed JSON or None). Token and body go on stdin."""
+              if STATE["token"] is None:
+                  t = subprocess.run(["gcloud", "auth", "print-access-token"], capture_output=True, text=True)
+                  if t.returncode != 0 or not t.stdout.strip():
+                      fail("could not get an access token. Nothing was written.")
+                  STATE["token"] = t.stdout.strip()
+              cfg = 'header = "Authorization: Bearer %s"\n' % esc(STATE["token"])
+              cfg += 'header = "Content-Type: application/json"\n'
+              if body is not None:
+                  cfg += 'data-binary = "%s"\n' % esc(json.dumps(body, separators=(",", ":")))
+              out = os.path.join(WORK, "response.json")
+              if os.path.exists(out):
+                  os.remove(out)
+              p = subprocess.run(["curl", "--silent", "--show-error", "--max-time", "60", "--request", method,
+                                  "--output", out, "--write-out", "%{http_code}", "--config", "-", url],
+                                 input=cfg, capture_output=True, text=True)
+              code = p.stdout.strip() if p.returncode == 0 and re.fullmatch(r"[0-9]{3}", p.stdout.strip()) else "000"
+              doc = None
+              if os.path.exists(out):
+                  try:
+                      with open(out) as f:
+                          doc = json.load(f)
+                  except Exception:
+                      doc = None
+                  os.remove(out)
+              return code, doc
+
+          def status(doc):
+              e = doc.get("error") if isinstance(doc, dict) else None
+              s = e.get("status") if isinstance(e, dict) else None
+              return s if isinstance(s, str) and re.fullmatch(r"[A-Z_]{1,40}", s) else "UNKNOWN"
+
+          def read(what, url, not_found=None):
+              code, doc = call("GET", url)
+              if code == "404" and not_found:
+                  fail(not_found)
+              if code != "200" or not isinstance(doc, dict):
+                  fail("could not read %s (HTTP %s, %s). Nothing was written." % (what, code, status(doc)))
+              return doc
+
+          def pol_sms(cfg):
+              s = cfg.get("smsRegionConfig")
+              if isinstance(s, dict) and isinstance(s.get("allowlistOnly"), dict):
+                  return "allow", sorted(s["allowlistOnly"].get("allowedRegions") or [])
+              if isinstance(s, dict) and isinstance(s.get("allowByDefault"), dict):
+                  return "default", list(s["allowByDefault"].get("disallowedRegions") or [])
+              return "none-set", []
+
+          def live_numbers(cfg):
+              p = ((cfg.get("signIn") or {}).get("phoneNumber") or {}).get("testPhoneNumbers")
+              return p if isinstance(p, dict) else {}
+
+          def describe_sms(kind, regions):
+              if kind == "allow":
+                  return ", ".join(regions) if regions else "none"
+              if kind == "default":
+                  return "every region except %d" % len(regions) if regions else "every region"
+              return "not set"
+
+          def differs(cfg, want):
+              """Names of the settings that differ between a live config and the wanted state."""
+              d = []
+              if set(cfg.get("authorizedDomains") or []) != want["domains"]:
+                  d.append("authorized domains")
+              if live_numbers(cfg) != want["numbers"]:
+                  d.append("test phone numbers")
+              kind, regs = pol_sms(cfg)
+              if not (kind == "allow" and set(regs) == set(want["regions"])):
+                  d.append("SMS regions")
+              return d
+
+          def main():
+              with open(INPUT) as f:
+                  inp = json.load(f)
+              want = {"domains": set(inp["domains"]) | {P + ".firebaseapp.com"}, "numbers": inp["numbers"],
+                      "regions": inp["regions"]}
+              secret_values = list(inp["numbers"]) + list(inp["numbers"].values())
+
+              # 2. the five permissions, read-only
+              code, doc = call("POST", "https://cloudresourcemanager.googleapis.com/v1/projects/%s:testIamPermissions" % P,
+                               {"permissions": PERMS})
+              if code != "200" or not isinstance(doc, dict):
+                  fail("could not check %s on project %s (HTTP %s). Nothing was written." % (SA, P, code))
+              granted = doc.get("permissions") if isinstance(doc.get("permissions"), list) else []
+              missing = [x for x in PERMS if x not in granted]
+              if missing:
+                  fail("%s lacks %s on project %s. Nothing was written." % (SA, ", ".join(missing), P))
+
+              # 3. the Firebase project
+              read("the Firebase project", FB,
+                   "%s has no Firebase project. Open %s → Add project → choose %s → accept the terms, then re-run." % (P, CONSOLE, P))
+
+              # 4. the web apps (all pages, deleted ones ignored), then the chosen app's config
+              apps, token, pages = [], "", 0
+              while True:
+                  url = FB + "/webApps?pageSize=100" + ("&pageToken=" + quote(token) if token else "")
+                  page = read("the web apps", url)
+                  pages += 1
+                  apps += [a for a in (page.get("apps") or []) if isinstance(a, dict)]
+                  token = page.get("nextPageToken") or ""
+                  if not token:
+                      break
+                  if pages >= 100:
+                      fail("could not read the web apps (more than 100 pages). Nothing was written.")
+              live = [a for a in apps if a.get("state") != "DELETED"]
+              names = [str(a.get("displayName", a.get("appId", ""))) for a in live]
+              if not live:
+                  fail("%s has no Firebase web app. Open %s/project/%s/settings/general → Your apps → Web (</>) → register one, then re-run." % (P, CONSOLE, P))
+              if WANT_APP:
+                  hit = [a for a in live if a.get("displayName") == WANT_APP]
+                  if len(hit) != 1:
+                      fail("%d web apps are named '%s' in %s. Found: %s." % (len(hit), WANT_APP, P, ", ".join(names)))
+                  app = hit[0]
+              elif len(live) > 1:
+                  fail("%s has %d web apps: %s. Set web_app_name to one of them." % (P, len(live), ", ".join(names)))
+              else:
+                  app = live[0]
+              acfg = read("the web app config", FB + "/webApps/%s/config" % quote(str(app.get("appId", "")), safe=":"))
+              values = {}
+              for out_name, field in FIELDS:
+                  v = acfg.get(field)
+                  if not isinstance(v, str) or not v:
+                      fail("web app config has no %s" % field)
+                  values[out_name] = v
+              for out_name, _ in FIELDS:
+                  if any(s in values[out_name] for s in secret_values):
+                      fail("a test code also occurs in output %s: choose another code. Nothing was written." % out_name)
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  for out_name, _ in FIELDS:
+                      f.write("%s=%s\n" % (out_name, values[out_name]))
+
+              # 5. the sign-in settings
+              cfg = read("the sign-in settings", IDT + "/config",
+                         "Firebase Authentication is not started in %s. Open %s/project/%s/authentication → Get started, then re-run." % (P, CONSOLE, P))
+
+              # 6. required providers (only `enabled` is read from the Google answer; nothing else is kept)
+              off = []
+              for prov in inp["providers"]:
+                  if prov == "phone":
+                      on = ((cfg.get("signIn") or {}).get("phoneNumber") or {}).get("enabled") is True
+                  else:
+                      code, doc = call("GET", IDT + "/defaultSupportedIdpConfigs/google.com")
+                      if code == "404":
+                          on = False
+                      elif code != "200" or not isinstance(doc, dict):
+                          fail("could not read the Google provider (HTTP %s, %s). Nothing was written." % (code, status(doc)))
+                      else:
+                          on = doc.get("enabled") is True
+                      doc = None
+                  if not on:
+                      off.append(prov)
+              for prov in off:
+                  print("::error::sign-in provider %s is off in %s. Open %s/project/%s/authentication/providers → %s → Enable, then re-run."
+                        % (prov, P, CONSOLE, P, "Google" if prov == "google.com" else "Phone"))
+              if off:
+                  raise Stop()
+
+              # 7. compare and print the plan
+              say("plan for %s%s" % (P, " (dry run)" if DRY else ""))
+              say("web app: %s" % app.get("displayName", app.get("appId")))
+              mask = []
+              live_dom = set(cfg.get("authorizedDomains") or [])
+              if live_dom != want["domains"]:
+                  parts = ["+ " + d for d in sorted(want["domains"] - live_dom)] + ["- " + d for d in sorted(live_dom - want["domains"])]
+                  say("would update authorized domains: " + ", ".join(parts))
+                  mask.append("authorizedDomains")
+              else:
+                  say("unchanged authorized domains: %d" % len(live_dom))
+              ln = live_numbers(cfg)
+              if ln != want["numbers"]:
+                  if len(ln) != len(want["numbers"]):
+                      say("would update test phone numbers: %d live, %d wanted" % (len(ln), len(want["numbers"])))
+                  else:
+                      say("would update test phone numbers: %d, entries differ" % len(ln))
+                  mask.append("signIn.phoneNumber.testPhoneNumbers")
+              else:
+                  say("unchanged test phone numbers: %d" % len(ln))
+              kind, regs = pol_sms(cfg)
+              wdesc = ", ".join(want["regions"]) if want["regions"] else "none"
+              if not (kind == "allow" and set(regs) == set(want["regions"])):
+                  say("would update SMS regions: %s -> %s" % (describe_sms(kind, regs), wdesc))
+                  mask.append("smsRegionConfig")
+              else:
+                  say("unchanged SMS regions: %s" % wdesc)
+              if DRY:
+                  return
+              if not mask:
+                  say("nothing to change: 3 settings already match")
+                  return
+
+              # 8. one PATCH naming only the settings that differ
+              body = {}
+              if "authorizedDomains" in mask:
+                  body["authorizedDomains"] = sorted(want["domains"])
+              if "signIn.phoneNumber.testPhoneNumbers" in mask:
+                  body["signIn"] = {"phoneNumber": {"testPhoneNumbers": want["numbers"]}}
+              if "smsRegionConfig" in mask:
+                  body["smsRegionConfig"] = {"allowlistOnly": {"allowedRegions": want["regions"]}}
+              code, doc = call("PATCH", IDT + "/config?updateMask=" + ",".join(mask), body)
+              if code != "200":
+                  fail("could not update the sign-in settings (HTTP %s, %s). Re-running is safe." % (code, status(doc)))
+              doc = None
+              STATE["changed"] = True
+              say("updated %d setting%s" % (len(mask), "" if len(mask) == 1 else "s"))
+
+              # 9. read the config again and compare all three
+              code, back = call("GET", IDT + "/config")
+              if code != "200" or not isinstance(back, dict):
+                  fail("updated, but could not read the settings back (HTTP %s). Re-run to check." % code)
+              d = differs(back, want)
+              if d:
+                  fail("read-back differs: " + ", ".join(d))
+              say("read back: 3 settings match")
+
+          rc = 0
+          try:
+              main()
+          except Stop:
+              rc = 1
+          except Exception as e:
+              print("::error::unexpected %s. Re-running is safe." % type(e).__name__, flush=True)
+              rc = 1
+          finally:
+              shutil.rmtree(WORK, ignore_errors=True)
+              try:
+                  os.remove(INPUT)
+              except OSError:
+                  pass
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write("changed=%s\n" % ("true" if STATE["changed"] else "false"))
+              if SUMMARY:
+                  with open(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull), "a") as f:
+                      f.write("### Firebase sign-in settings\n\n" + "\n".join("- " + l for l in SUMMARY) + "\n")
+          sys.exit(rc)
+          PY
