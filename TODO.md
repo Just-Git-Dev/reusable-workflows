@@ -305,6 +305,19 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
       `probe.health_body` uptime check (opt-in, it keeps instances warm), the `gofr-http-client` /
       `gofr-pubsub` / `gofr-cron` packs once their metrics exist to verify against, `absence`,
       raw `promql:` (GMP-only), the drift WARN for hand-written policies, and `render_dynatrace`.
+- [ ] **Standard alerts on every useful GoFr metric, on each backend** (owner, 2026-12-16: backlog;
+      extends the v2.11 slice above, plan both together). Today the catalog covers HTTP, SQL and Redis
+      and renders to Google Managed Prometheus; Dynatrace is a documented mapping only
+      (`docs/alertspec.md` "Portability"). Not covered, though GoFr's source has the metrics: outbound HTTP
+      (`app_http_service_response`, `app_http_retry_count`, `app_http_circuit_breaker_state`), pub/sub
+      (`app_pubsub_*`), cron (`app_cron_job_*`), file stores (`app_file_stats`), the other datasources
+      (`app_mongo_stats` and its siblings), gRPC and GraphQL. Before a pack is written: prove the series
+      reaches the backend on one live service, and prefer thresholds relative to the service's normal
+      level for volume spikes. For `app_file_stats` (facts from the GoFr side, 2026-12-16): alert on `type`
+      `CREATE`, `CREATE_WITH_OPTIONS` or `OPEN`; not on `provider="FILE"` (reads and writes of every
+      store carry it today, and that may change); `WRITE` counts Go calls, not objects; there is no
+      bucket label; S3 and SFTP record nothing yet. A GoFr metric sees only GoFr services, so bucket
+      cost alerts stay on the cloud provider's metric.
 - [ ] `.github/workflows/service-alerts.yml` — the data check fails a rule whose service had no
       traffic for a whole day only when EVERY service in it is empty; a per-service gap is only a
       warning. Revisit if quiet services turn out to hide real breakage.

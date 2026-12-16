@@ -2,8 +2,9 @@
 
 ## Index
 
-208 entries total — 74 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+209 entries total — 75 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-16` — [image-key: the content key follows Docker's own file walk, judged against real builds in CI](#2026-12-16--image-key-the-content-key-follows-dockers-own-file-walk-judged-against-real-builds-in-ci)
 - `2026-12-15` — [roll-k8s-workload: the ten findings of the second v8.0.0 review (patch, v8.0.1)](#2026-12-15--roll-k8s-workload-the-ten-findings-of-the-second-v800-review-patch-v801)
 - `2026-12-15` — [X3: deploy-gke-service and promote-image refuse reserved tag names](#2026-12-15--x3-deploy-gke-service-and-promote-image-refuse-reserved-tag-names)
 - `2026-12-15` — [X2: the forward-only guard refuses when GitHub's API cannot be read (deploy-gke-service, promote-image)](#2026-12-15--x2-the-forward-only-guard-refuses-when-githubs-api-cannot-be-read-deploy-gke-service-promote-image)
@@ -212,6 +213,23 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-16 — image-key: the content key follows Docker's own file walk, judged against real builds in CI
+
+- **What.** A new action, `actions/image-key`, names a Docker image by what goes into its build, so the same content is
+  built once. No workflow calls it yet; planned for v8.1.0.
+- **Why the `.dockerignore` is the only skip list.** A separate list could name a file the image does contain, and an old
+  image would be reused with stale content and no sign of it. A file Docker is never sent cannot be in the image.
+- **Why a port of Docker's walk.** The first design used "the last line that matches the path or a parent wins". A review
+  of Docker's source before the build found that Docker decides what to send with a different rule, and opens files with
+  that simpler one. With `*`, `!app/config`, `app`, Docker sends `app/config` but it arrives **empty** in a green build.
+  Confirmed by a real build in CI (PR 269). So the key follows the walk, and an ignore file where the two rules disagree
+  on a file is refused.
+- **Why a CI job that builds.** Agreement with Docker cannot be shown by testing our own function against itself.
+  `buildx-live` compares the matcher with what Buildx really sent, against the current stable BuildKit, with two wrong
+  matchers as controls.
+- **Found by that job.** Docker fails the build when a pattern holds a control character; the matcher accepted it. It is
+  now refused.
 
 ## 2026-12-15 — roll-k8s-workload: the ten findings of the second v8.0.0 review (patch, v8.0.1)
 
