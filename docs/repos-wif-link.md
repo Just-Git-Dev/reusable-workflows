@@ -32,8 +32,7 @@ SA is an error; use [F6](repos-service-accounts.md)), or touches the pool or pro
 
 ## In the mode `accounts: project-owned`
 
-> Added in v8.2.0. Without the key everything above holds, with no retry; the one addition is a
-> warning for a policy that carries an IAM condition (item 5). Keys and rules:
+> Added in v8.2.0. Without the key everything above holds: no retry and no new warning. Keys and rules:
 > [repos-register.md §12](repos-register.md#12-the-opt-in-mode-accounts-project-owned).
 
 F5 stays the only writer of `<d>-deployer`'s policy, and the login link stays the only thing it
@@ -61,12 +60,14 @@ What is added:
    `unregistered-binding` and a run warning, as today. The exit code stays `0` in a normal run; a
    weekly [`report_only`](repos-register.md#128-report_only-and-the-weekly-run) run fails on it.
 5. **A policy with an IAM condition is refused** in the fetch step. A conditional login line would
-   otherwise read as held while the login may be refused. Texts, and the warning that a register
-   without the key gets: [§12.4](repos-register.md#124-live-state-and-plan-shapes-in-the-mode).
+   otherwise read as held while the login may be refused. Without the key F5 does not look for a
+   condition, as today. Text: [§12.4](repos-register.md#124-live-state-and-plan-shapes-in-the-mode).
 6. **It waits for a new account.** "Account not found" (W1) is tried 22 times, 20 seconds apart (7
    minutes), in the fetch step and at each write. Then the job fails with the propagation message
    ([§12.5](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation)). An account that F6
-   really did not create ends the same way, after the same wait.
+   really did not create ends the same way, after the same wait. So does a missing permission of
+   `repo-admin` on the account's policy, because Google words it as "may not exist": the message then
+   names both causes.
 
 F5 adds what is missing and leaves the rest, so a second run finds `in-sync` and writes nothing.
 

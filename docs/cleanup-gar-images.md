@@ -41,7 +41,7 @@ whole repo as garbage. It also deletes nothing when it
 
 ### What runs must be readable
 
-> **Changed in v8.2.0, for every caller.** This is the one change in v8.2.0 that reaches a caller who sets
+> **Changed in v8.2.0, for every caller.** This is the one change in what a run does that reaches a caller who sets
 > nothing new. Before it, a failed listing or describe was skipped without a word, and the run stopped only
 > when *no* image resolved at all. So an image that only an unread service or job was running could be deleted.
 

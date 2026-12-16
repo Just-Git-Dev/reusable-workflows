@@ -40,6 +40,10 @@ with the click path if one is missing; it never does them.
 | `environment` | no | `''` | GitHub environment of the calling repo the job runs in. Empty = none. It must already exist with its branch rule ([repos-environments](repos-environments.md)) |
 | `dry_run` | no | `true` | `true` = check, read, print the plan, write nothing |
 
+The job declares `environment: ${{ inputs.environment != '' && inputs.environment || null }}`. With an
+environment GitHub adds one deployment per run, named after it; keep that name apart from the label
+`deploy-cloud-run` uses ([why](deploy-cloud-run.md#three-kinds-of-deployment-record-kept-apart)).
+
 ## Secrets
 
 | Secret | Required | Notes |
@@ -64,7 +68,7 @@ digits. The run checks every output against every number and code **before it wr
 the output's value are not printed.
 
 **If the secret lives in a GitHub environment**, pass it by name and set `environment`. GitHub documents that
-this works; the [proof run](deploy-cloud-run.md#the-proof-run) confirms it before anything is built on it. If it
+this works; the [proof run](deploy-cloud-run.md#the-proof-run) confirms it before this workflow is merged. If it
 does not arrive, the refusal above fires, and the fallback is a repository secret of the same name, with the
 caller's line unchanged. What arrives and what does not:
 [Secrets and variables of the Environment](deploy-cloud-run.md#secrets-and-variables-of-the-environment).

@@ -638,7 +638,7 @@ partial plan:** one error refuses the whole run.
 | `unregistered-binding` | `{"service_account": string, "role": string, "member": string}` — F5: a binding on a registered SA that the register does not list; reported, never removed |
 | `needs-jgd` | `{"resource_type": "iam.serviceAccount", "resource": string, "role": "roles/iam.serviceAccountUser", "member": string, "needs": string}` — F7: a line on the runtime SA `<d>-run`'s policy that the access-provisioning side must declare (`deployed_by: <d>-deployer`, or `act_as: repo-admin` while a service is still to be created); reported in both modes, never written. F8 uses the same verb for a missing runtime SA, with `{"resource_type": "iam.serviceAccount", "resource": "<d>-run@<project>...", "needs": "service account <d>-run"}` (no `role`/`member`) |
 | `unmanaged-environment` | `{"environment": string}` — F9: an environment exists on a registered repo and the register does not list it; reported in both modes, never changed or deleted |
-| `unregistered-account` | `{"service_account": string, "description": string}` — F6, added in v8.2.0, only in `accounts: project-owned`: a live account carries the marker and the register does not list it; reported in both modes, never changed or deleted |
+| `unregistered-account` | `{"service_account": string, "description": string}` (the short name; the live description, marker included) — F6, added in v8.2.0, only in `accounts: project-owned`: a live account carries the marker and the register does not list it; reported in both modes, never changed or deleted |
 | `adopt` | `{"secret": string}` — F8: the secret `<d>-env` already exists and lacks a wanted policy line; it is never recreated and its versions are never read. Emitted in both modes |
 
 **Write verbs** (emitted only for a repo or SA in `enforce` mode; one feature each; `update-repo` never carries `visibility`):
@@ -799,14 +799,14 @@ creates `<d>-run` and `<d>-deployer`, and it says who may act as them. The acces
 the project once and names no service.
 
 **Off is today's behaviour.** With the key absent and `report_only` unset, every plan, every `gcloud`
-call and every exit code is the same as in v8.1.0. Three small differences, none of which changes what
-is written:
+call, every warning and every exit code is the same as in v8.1.0. Two small differences, neither of
+which changes what is written:
 
-- a register that carries `also_deployed_by` or `invokers` without the mode is refused (rule 2
-  below), because ignoring a request for access in silence is worse;
-- F5 and F7 print a warning for a policy that carries an IAM condition
-  ([§12.4](#124-live-state-and-plan-shapes-in-the-mode)); the outcome is today's;
-- F7's job limit is 60 minutes instead of 30 (it bounds a hung job, nothing else).
+- a register that carries `also_deployed_by` or `invokers` without the mode, or any other value in
+  `defaults.accounts`, is refused (rules 1 and 2 below), because ignoring a request for access in
+  silence is worse. v8.1.0 ignores the three keys like any unknown key;
+- F7's job limit is 60 minutes instead of 30, for every caller, because a job limit is a fixed value in
+  the workflow file. It is only an upper bound that stops a hung job: no run gets slower.
 
 ### 12.1 One writer per policy
 
@@ -880,8 +880,10 @@ file that holds `deploys` and `service_accounts`; in a file without them it has 
 report the other's accounts as not registered, every week. No check can see this: a run reads one
 register.
 
-**Validator rules.** `repos_plan.validate_accounts_mode(reg)` holds them and raises `PlanError`;
-`repos_plan.accounts_mode(reg)` says whether the mode is on. `validate_register_feature` calls the
+**Validator rules.** `repos_plan.validate_accounts_mode(reg)` holds them and raises `PlanError`.
+`repos_plan.accounts_mode(reg)` returns `True` when `defaults.accounts` is exactly the string
+`project-owned`, else `False`; it never raises, whatever shape the register has, because the fetch
+steps call it before anything is validated. `validate_register_feature` calls the
 first before its JSON Schema check, so F1, F7, F8 and the env-up doctor get it and an error names the
 key. F5 and F6 call it themselves right after `validate_core`. F2, F3, F4 and F9 read none of these
 keys and do not judge them. The schema states the types too. Names match the whole string (a trailing newline is refused).
@@ -901,7 +903,19 @@ keys and do not judge them. The schema states the types too. Names match the who
 | 10 | a description that starts with `[project-owned]` | `description must not start with [project-owned]: F6 adds the marker` |
 | 11 | an `invokers` name ending `-run` or `-deployer` that is not in `service_accounts` | `deploys[i].invokers holds <name>, which is not in service_accounts` |
 
-Rules 3 to 11 are judged only in the mode. Every broken rule is listed, not only the first.
+Rules 3 to 11 are judged only in the mode. Every broken rule is listed, not only the first: in the
+table's order, and within one rule in register order. Four details:
+
+- **Rule 1 broken:** rule 2 is not judged then, so a mistyped value gives one line, not one per key.
+- **Rule 4's `<value>`** is JSON (`json.dumps`). It is the first bad item, for example `"allUsers"` with
+  its quotes; the repeated name for a repeat; and the whole value when it is not a list or is empty
+  (`[]`). One line per key. Rules 5 and 11 then judge only a key that passed rule 4, one line per name.
+  Their `<name>`, and every account name in `<who>`, is printed without quotes.
+- **The account pattern** is the one for `service_accounts[].name` in
+  [§3](#3-schema-schemasreposv1json-in-words). In rule 7's text `<d>-run` and `<d>-deployer` are printed
+  literally; `<who>` names the missing account, one line each.
+- **A part with the wrong shape** (a `deploys` that is not a list, an account without a name) is skipped
+  here. The checks that judge it today still do.
 
 Why rule 5: a service's own deployer must never be able to run code as another service, so only a
 shared account the access side declares may be added. An `invokers` name that does not end in `-run`
@@ -922,8 +936,8 @@ starts with them, and only then.
 
 In code, all in `scripts/repos_protected.py`:
 
-- `PROJECT_OWNED_MARKER`, the constant, and `is_marked(description)`, a plain "starts with" test. In a
-  shell pattern `[` opens a character class, so env-up's scripts must quote the marker.
+- `PROJECT_OWNED_MARKER`, the constant, and `is_marked(description)`, a plain "starts with" test
+  (`False` for anything that is not a string). In a shell pattern `[` opens a character class, so env-up's scripts must quote the marker.
 - `is_project_owned_name(name, deployables)`: true for `<d>-run` and `<d>-deployer` of a registered
   `<d>`. Only F6 and the validator use it, and only in the mode.
 - **`is_project_sa` does not change.** It stays "ends in `-deployer`". F5 relies on it to refuse
@@ -949,7 +963,9 @@ Only these shapes change, and only in the mode.
 | F8 | nothing | an error where the default layout says `needs-jgd` ([repos-secrets.md](repos-secrets.md#in-the-mode-accounts-project-owned)) |
 
 **Where "exists" and the description come from.** In the mode F5, F7 and F8 read
-`gcloud iam service-accounts list` once instead of one `describe` per account. The list must hold the
+`gcloud iam service-accounts list` once instead of one `describe` per account. F6 reads the same list
+in every layout; in the mode it does so through the same function, `list_accounts`
+([§12.5](#125-waiting-for-a-new-account-or-grant-propagation)). The list must hold the
 workflow's own `service_account`, else the fetch step fails:
 `error: register: the live account list of <project> does not hold <repo-admin email>: the read cannot be trusted`.
 A recently deleted account is simply not in the list, while `describe` answers `PERMISSION_DENIED`
@@ -960,10 +976,11 @@ fetch step looks, in the mode, at the policy of each `<d>-deployer` (F5), each `
 service (F7). One condition there stops the run, exit `1`, nothing written, in both modes:
 `error: <resource>: the policy carries an IAM condition; <workflow> cannot manage conditional bindings, nothing was changed`
 (`<resource>` is the account's or the service's name, `<workflow>` is `repos-wif-link` or
-`repos-deploy-scope`). F8 already refuses, in every layout. **Without the key** the run goes on as
-today and prints, for the same policies and for F7's registry policies,
-`::warning::<resource>: the policy carries an IAM condition; <workflow> reads a conditional line as if it had no condition`.
-A registry is shared, so in the mode too it only gets the warning.
+`repos-deploy-scope`). F8 already refuses, in every layout. A registry is shared, so in the mode F7's
+registry policies only get a warning, and the run goes on:
+`::warning::<resource>: the policy carries an IAM condition; repos-deploy-scope reads a conditional line as if it had no condition`
+(`<resource>` is the register's `image_repository` value).
+**Without the key** F5 and F7 look for no condition and print no warning, as today.
 
 **Order in F7's plan.** In the mode the act-as lines of **all** services come first, in register
 order; then each repo's other actions follow in register order, as in §8. So every act-as line is
@@ -988,6 +1005,11 @@ F7's report of a line the register does not ask for (F5's shape is unchanged):
 
 with `"region"` added for a `run.service`. In the mode F7 and F8 never emit `needs-jgd`.
 
+**`in-sync` in F7.** A repo gets `in-sync` only when the plan holds no other entry for it. An act-as line
+that was moved to the front counts, and so does an `unregistered-binding`, as in F5
+([§7.2](#72-naming-formats-ordering-and-modes)). A repo's `unregistered-binding` entries come after that
+repo's own actions.
+
 ### 12.5 Waiting for a new account or grant (propagation)
 
 Google does not honour a change at once. Its page "Access change propagation" gives for an allow
@@ -1002,15 +1024,21 @@ retry, as today, and a `report_only` run never waits: nothing was just made.
 | W3 | `repo-admin` may not act as `<d>-run` yet | F7: `gcloud run deploy` of a new service, only that command | `iam.serviceaccounts.actas` |
 
 The texts for W2 and W3 have not been seen live here; the first live run confirms them. A refusal with
-another text is not retried, so a wrong guess fails at once, with Google's text.
+another text is not retried, so a wrong guess fails at once, with Google's text. A text that fits two
+rows is named by the first of W3, W2, W1.
+
+**`may not exist` has two causes.** Google also uses those words for a missing permission
+(`PERMISSION_DENIED ... (or it may not exist)`). So a real permission gap on one of the two W1 commands
+is waited for as well, and ends after 7 minutes. The text cannot tell the two apart, so the message names
+both causes (the third row of the `<reason>` table).
 
 - **22 tries, 20 seconds apart**: one first try and 21 more, so 7 minutes of waiting, plus the time
   the commands take. It goes on at once when Google accepts.
 - **Reads wait once, together.** The fetch step reads the list again each round until every wanted
   name is in it. It does not wait 7 minutes per account.
 - **Writes wait one by one.** Each write has its own 22 tries. The first that runs out stops the job.
-- **Any other error fails at once**, with Google's text, as today. A missing Cloud Run service is a
-  normal answer, not a refusal.
+- **Any other error fails at once**, with Google's text, as today. The one exception is the permission
+  gap described above. A missing Cloud Run service is a normal answer, not a refusal.
 - Seven minutes is not a promise: Google says "or longer". A run that gives up is started again and
   goes on where it stopped.
 
@@ -1021,34 +1049,55 @@ another text is not retried, so a wrong guess fails at once, with Google's text.
 ::error::<email>: still refused after 22 tries, 20 s apart (7 minutes): <reason>. A new account or grant can take minutes to be honoured by Google (propagation). Run this again: it continues where it stopped.
 ```
 
-Google's last error text, if a command gave one, follows on the next line. `<reason>` is:
+Google's last error text, if a command gave one, follows on the next line. `<reason>` is the same in both
+messages:
 
 | Refusal | `<email>` | `<reason>` |
 |---|---|---|
-| W1, `<d>-run` or `<d>-deployer` | the account | `the account is not found (has F6 created it?)` |
-| W1, any other account | the account | `the account is not found (the access-provisioning side declares it)` |
+| W1, the account's name ends in `-run` or `-deployer` | the account | `the account is not found (has F6 created it?)` |
+| W1, any other name | the account | `the account is not found (the access-provisioning side declares it)` |
+| W1, any name, when the command's last text holds `may not exist` | the account | `the account is not found (has F6 created it?), or repo-admin lacks the permission for this call` |
 | W2 | the member | `the member is not known yet` |
 | W3 | `<d>-run` | `repo-admin may not act as it yet` |
 
-When several accounts are missing, the fetch step prints one final line for each. In a normal run this
-is how a really missing account ends. The planners keep their own "does not exist" errors; a
-`report_only` run, which does not wait, gives those.
+The third row comes before the first two. It never applies to the account list, which gives no such text.
+
+When several accounts are missing, the fetch step prints one progress line a minute for each, and one
+final line for each, in the order they were asked for. In a normal run this is how a really missing
+account ends. The planners keep their own "does not exist" errors; a `report_only` run, which does not
+wait, gives those.
 
 **One helper for all of it:** `scripts/repos_wait.py`, used from the fetch steps (Python) and the
 apply steps (shell).
 
 - Constants `TRIES = 22` and `SLEEP_SECONDS = 20`. They are not workflow inputs. Tests set
-  `REPOS_RETRY_SLEEP_SECONDS=0` in the environment.
-- `list_accounts(project, must_hold)` returns `{short name: description}` for the accounts of this
-  project (`@<project>.iam.gserviceaccount.com`) and fails when the email `must_hold` is absent.
-- `wait_for_accounts(project, must_hold, names, wait=True)` returns the same map once every name is
-  in it, else prints the final message and exits `1`. With `wait=False` it reads once and returns what
-  it found.
+  `REPOS_RETRY_SLEEP_SECONDS=0` in the environment; it changes only how long the helper sleeps. The
+  messages always print the constants ("20 s", "7 minutes").
+- **Streams.** Every line the helper prints itself goes to stderr, the `::error::` line included (GitHub
+  reads it there too). stdout carries only the stdout of the accepted attempt. A refused attempt's text
+  is not shown until the final message. The fetch steps call it without capturing stderr.
+- `list_accounts(project, must_hold)` returns
+  `{short name: {"description": str, "display_name": str}}` for the accounts of this project
+  (`@<project>.iam.gserviceaccount.com`); a field Google leaves out is `""`. It exits `1` when the email
+  `must_hold` is absent (the text in [§12.4](#124-live-state-and-plan-shapes-in-the-mode)), and when the
+  `gcloud` call fails: `error: register: gcloud iam service-accounts list failed: <Google's text>`. It
+  never waits. F6's fetch step uses it in the mode.
+- `wait_for_accounts(project, must_hold, names, wait=True)` takes short names and returns the same map
+  once every name is in it, else prints the final message and exits `1`. With `wait=False` it reads once
+  and returns what it found. Each round is one `list_accounts` call.
 - `repos_wait.py run --for W1 --for W2 --email <email> [--member <email>] -- <command...>` runs a
-  command with the waits named by `--for`, passes its output through, and ends with its exit code.
-  `--email` is the account the command is about, `--member` the member it adds.
-- `repos_wait.py numbers` prints `22 20` (the second number follows the environment variable), for
-  env-up's verdict.
+  command with the waits named by `--for` (`W1`, `W2` or `W3`, at least one). `--email` is the account the
+  command is about. `--member` is the member it adds, without the `serviceAccount:` prefix, and is
+  required with `--for W2`; a wrong command line exits `2`. How it ends:
+
+  | The command | stdout | stderr | Exit code |
+  |---|---|---|---|
+  | is accepted | its stdout | its stderr, after any progress lines | `0` |
+  | fails with another error | nothing | its stderr, after any progress lines | its own |
+  | is refused 22 times | nothing | the progress lines, the final message, Google's last text | `1` |
+
+- `repos_wait.py numbers` prints `22 20` on stdout (the second number follows the environment variable),
+  for env-up's verdict.
 
 **Job limits.** F5 can wait twice (reads, then writes), and so can F8: under 20 minutes with the
 commands' own time, inside today's 30. F7 can wait four times (reads, act-as lines, the first new
@@ -1109,7 +1158,8 @@ line.
   apply step is skipped. It can only lower a run to a report; nothing can raise one, so moving to
   `enforce` still takes a register change ([§4](#4-report-vs-enforce)).
 - **It does not wait** for propagation.
-- **It fails on a finding.** The summary is written first, then a last step ends the job:
+- **It fails on a finding.** The summary is written first, then a last step, named
+  `Fail on a finding (report_only)`, ends the job. It runs only with `report_only: true`:
 
 | Exit code | When |
 |---|---|
@@ -1117,10 +1167,15 @@ line.
 | `1`, after the summary | at least one `drift`, in any layout; or, in the mode, one `unregistered-binding` (F5, F7) or `unregistered-account` (F6). F8's extra readers are `drift` already |
 | `1`, no plan | the register is refused, an account is missing or not marked, a policy carries a condition (as in a normal run), or the account list cannot be trusted |
 
-The error is `report_only: <D> difference(s), <X> extra`. **D** counts plan entries with the verb
+The error is `::error::report_only: <D> difference(s), <X> extra`. **D** counts plan entries with the verb
 `drift`, so one account whose description and display name both differ counts as 2. **X** counts
-entries with the verb `unregistered-binding` or `unregistered-account`. The summary's first line ends
-with the same two numbers. Without the mode, F5's `unregistered-binding` is listed and warned about as
+entries with the verb `unregistered-binding` or `unregistered-account`.
+
+The summary's first line ends with the same two numbers, in a `report_only` run only. For F5, F7 and F8
+it is today's line with its last full stop replaced by
+`; report_only: **D** difference(s), **X** extra.`, for example
+`Examined **2** repo(s); **5** plan entr(ies); report_only: **1** difference(s), **0** extra.` F6's line is
+in [repos-service-accounts.md](repos-service-accounts.md#report_only). Without the mode, F5's `unregistered-binding` is listed and warned about as
 today and does not fail the run, and neither does `needs-jgd`: the access side still checks those.
 
 It fails where a normal run only warns, because nobody reads the summary of a green weekly run.
@@ -1182,14 +1237,24 @@ Numbered for the builders. "Off" cases run on the existing fixtures and expect t
 
 1. Off: every existing planner, fetch and apply case passes unchanged.
 2. Each rule 1 to 11 of [§12.2](#122-keys-and-validator-rules) alone gives its text and exit `1`, from
-   F1, F5, F6, F7 and F8. Two broken rules give two lines. The example register passes.
+   F1, F5, F6, F7 and F8. Two broken rules give two lines. The example register passes. Rule 1 broken
+   with an `invokers` key present: one line. Rule 4: `[]`, a string, a repeat and `allUsers` each print
+   the value as described there. `accounts_mode` of a register that is a list, or whose `defaults` is a
+   string, is `False`.
 3. Rule 9 counts bytes: 240 ASCII bytes pass, 241 fail, 200 characters that make 241 bytes fail.
 4. `is_marked`: the marker passes; no space, another case or a leading space fails. `is_project_sa`
    still refuses `<d>-run`, in the mode too.
 5. `repos_wait`: accepted on try 1 = no line, no sleep; accepted on try 5 = two progress lines, exit
    `0`; never accepted = 22 calls, 7 progress lines, the final message, exit `1`; another error = 1
-   call, that error; a W3 text is not retried under `--for W1`.
+   call, that error and its exit code; a W3 text is not retried under `--for W1`. With
+   `REPOS_RETRY_SLEEP_SECONDS=0` the messages still say 20 s and 7 minutes. stdout is the accepted
+   attempt's and parses as JSON after a retry; every progress line is on stderr. A last text with
+   `PERMISSION_DENIED ... (or it may not exist)` gives the final message that names both causes; a plain
+   `NOT_FOUND` gives the one for its name. Two missing accounts: two progress lines a minute and two
+   final lines.
 6. `list_accounts` without `must_hold` in the answer, and an empty answer, fail with the text in §12.4.
+   A refused `gcloud` call fails with its own text. An account without a display name gives `""`; one of
+   another domain is left out.
 
 **F6** (details: [repos-service-accounts.md](repos-service-accounts.md))
 
@@ -1208,9 +1273,10 @@ Numbered for the builders. "Off" cases run on the existing fixtures and expect t
     `allUsers`.
 13. F5 and F7 refuse an unmarked `<d>-deployer` or `<d>-run`; F7 refuses a missing outside account.
 14. An extra line on `<d>-deployer` (also when no repo links it), on `<d>-run` and on the service is
-    one `unregistered-binding` each, exit `0` in a normal run.
-15. A condition on `<d>-deployer`, `<d>-run` or the service: in the mode exit `1` before the plan; off:
-    one warning and today's plan. On a registry: a warning in both.
+    one `unregistered-binding` each, exit `0` in a normal run. F7: a repo whose only entry is an act-as
+    line, or an `unregistered-binding`, gets no `in-sync`.
+15. A condition on `<d>-deployer`, `<d>-run` or the service: in the mode exit `1` before the plan. On a
+    registry: a warning and the plan. Off, for all four: no warning, today's plan.
 16. F7's apply: an act-as or caller line not in `owned.json`, an unmarked target, and such a line with
     no `owned.json` each refuse the whole plan. F5's apply: a link not in `owned.json`, or on an
     unmarked account, refuses the plan; with no file today's checks decide.
@@ -1222,7 +1288,8 @@ Numbered for the builders. "Off" cases run on the existing fixtures and expect t
 **`report_only`, for each of F5 to F8**
 
 20. An `enforce` register with a difference: no write command in the log, exit `1`, the summary is
-    written. In sync: exit `0`.
+    written and its first line ends with the two numbers. In sync: exit `0`. Without `report_only` the
+    first line is today's.
 21. In the mode an extra line or account alone gives exit `1`; off, F5's extra line gives exit `0`.
 22. No sleep when an account is missing: one read, exit `1`.
 23. F6, off, with a marked live account: the warning of

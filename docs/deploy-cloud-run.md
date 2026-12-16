@@ -528,7 +528,8 @@ forward-only reads kind 2 as live: a job in `stage` that ran first in the same r
 look like the live one, and the guard would let it through. With `enforce_forward_only: true` the run is
 refused before login when the two are equal, ignoring case: `::error::environment and github_environment are
 both '<name>'. Forward-only would read GitHub's own deployments as live. Use another label for environment.`
-It cannot see the names your other jobs use.
+This is checked only when `github_environment` is not empty and `build_only` is false, so a caller that does
+not set the new input never sees it. It cannot see the names your other jobs use.
 
 **Find your own record by its `payload`, never by "newest" or by state.** A new `success` status can mark
 older ones under the same name `inactive` (GitHub does that unless `auto_inactive` is `false`). So accept a
@@ -551,8 +552,9 @@ stays the same. The cost is that every workflow in that repository can then read
 
 ### The proof run
 
-The smallest test that settles both open points, with no cloud login. It belongs in the first step of a
-rollout, before anything is built on either. Put this file on a branch of this repository; it is not released:
+The smallest test that settles both open points, with no cloud login. Every workflow may be written and tested
+before it. What must wait for it is a merge: see [What each result means](#what-each-result-means). Put this
+file on a branch of this repository; it is not released:
 
 ```yaml
 name: Probe environment
@@ -580,21 +582,54 @@ jobs:
           echo "secret length: ${#PROBE}"
           curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=probe" \
             | jq -r '.value | split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | . + ("=" * ((4 - length % 4) % 4)) | @base64d | fromjson | .sub'
-          gh api "repos/$GITHUB_REPOSITORY/deployments?per_page=100" --jq 'length'
+          gh api "repos/$GITHUB_REPOSITORY/deployments?environment=probe-env&per_page=100" --jq 'length'
+          gh api "repos/$GITHUB_REPOSITORY/deployments?sha=$GITHUB_SHA&per_page=100" --jq 'length'
 ```
+
+The two counts are deployments under that name, and deployments of this commit under any name. Both are
+filtered, so a repository that already has 100 or more deployments cannot hide a new one.
+
+For the third call add a second file on the same branch. It is a copy with one change, the form that GitHub's
+documentation shows:
+
+```yaml
+    environment:
+      name: ${{ inputs.github_environment }}
+      deployment: false
+```
+
+It is a separate file so that, if GitHub refuses it, the first two calls still run.
 
 In a private repository of another organisation, make an Environment `probe-env` limited to one branch, with one
 secret `PROBE_ENV_ONLY` of 20 characters. No other secret may have that name, which is what rules out an
-organisation copy. Call the file by commit SHA twice, passing `probe: ${{ secrets.PROBE_ENV_ONLY }}` both times,
-from a job that grants `contents: read`, `id-token: write` and `deployments: read`:
+organisation copy. Call the files by commit SHA, passing `probe: ${{ secrets.PROBE_ENV_ONLY }}` each time, from
+a job that grants `contents: read`, `id-token: write` and `deployments: read`. Make each call in a run of its
+own, started by a new commit on that branch, so that one call's deployment is not counted for another:
 
-| Call | Must print |
+| Call | File | `github_environment` | Must print |
+|---|---|---|---|
+| 1 | first | `''` | length 0, a subject with `:ref:`, both counts 0 |
+| 2 | first | `probe-env` | **length 20**, a subject ending `:environment:probe-env`, both counts 0 |
+| 3 | second, GitHub's documented form | `''` | nothing is required. Record what GitHub does: the run is refused (with its message), or the subject, the length and both counts; and whether an Environment appeared under the repository's settings |
+
+Then read both counts once more for each of the three commits, since GitHub could add the record late: 0 again
+for calls 1 and 2. Delete the Environment and the branch, and record the run links and the result of call 3 in
+`DECISIONS.md`.
+
+#### What each result means
+
+| Result | What it stops |
 |---|---|
-| `github_environment: ''` | length 0, a subject with `:ref:`, deployment count *n* |
-| `github_environment: probe-env` | **length 20**, a subject ending `:environment:probe-env`, the same count *n* |
+| Calls 1 and 2 print what they must | nothing: `deploy-cloud-run`, `run-db-job` and `ensure-firebase-auth` may be merged |
+| Call 1 is refused, or prints another subject or a count above 0 | `deploy-cloud-run` and `run-db-job`. Every caller that sets nothing would be affected, so they are not merged, in either form, until the cause is known |
+| Call 2 is refused, or a count is above 0 | nothing for good: `deploy-cloud-run` and `run-db-job` take the fallback form [named above](#githubs-own-deployment-is-switched-off), with this page and the tests changed to match. Calls 1 and 2 are then repeated with that form; in call 2 a count of 1 is right |
+| Call 2 runs, but its subject does not end `:environment:probe-env` | `deploy-cloud-run` and `run-db-job`: the input does not do its one job |
+| Call 2 prints length 0 | only `ensure-firebase-auth`, and only until its page names the repository secret as *the* way to pass the value. Its code does not change |
+| Call 3, whatever it prints | nothing. The form chosen here stays: the object with `!= '' && ... \|\| null`. The result is kept for a later release |
 
-Then read the count once more after both runs, since GitHub could add the record late. Delete the Environment
-and the branch, and record both run links in `DECISIONS.md`.
+No other workflow waits for the proof run. [bootstrap-pubsub](bootstrap-pubsub.md),
+[rotate-signing-keypair](rotate-signing-keypair.md) and `ensure-firebase-auth` use the plain form that other
+workflows here already use, and the first two read no Environment secret.
 
 ## Live-commit stamping
 
@@ -745,7 +780,9 @@ call. "As today" means compared with the v8.1.0 workflow file.
 2. `github_environment` set: the job's `environment:` is the expression above, character for character. Same
    check for `run-db-job.yml`.
 3. `enforce_forward_only` with `environment: Stage` and `github_environment: stage`: refused before login.
-   Without `enforce_forward_only`, or with another label: passes.
+   Without `enforce_forward_only`, or with another label: passes. Both empty with `build_only: true`: passes,
+   as today. Both empty without `build_only`: today's message (`enforce_forward_only requires 'environment'`),
+   not the new one.
 4. Each row of the refusal table for `reuse_existing_image` and `release_tag`: exit 1, its text, no login.
 5. Each row of the two-tag table: built or not, which tags were written, exit code.
 6. Reading a tag fails with a permission error or a 500: exit 1, no build, no tag written.

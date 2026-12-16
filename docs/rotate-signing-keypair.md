@@ -76,6 +76,10 @@ The GitHub environment of the calling repo the job runs in. A job that calls a r
 declare `environment:` itself, so without this input an account that may be used only from an
 environment could never log in here. Empty (the default) = no environment, as today.
 
+The job declares `environment: ${{ inputs.environment != '' && inputs.environment || null }}`. With an
+environment GitHub adds one deployment per run, named after it; keep that name apart from the label
+`deploy-cloud-run` uses ([why](deploy-cloud-run.md#three-kinds-of-deployment-record-kept-apart)).
+
 The environment must already exist with its branch rule
 ([repos-environments](repos-environments.md)): GitHub creates a missing one with no rule at all. This
 workflow does not check that, the same as [cleanup-gar-images](cleanup-gar-images.md#running-in-an-environment).
@@ -202,4 +206,6 @@ In `tests/run_two_logins_tests.py`, shared with [sync-bundle-key](sync-bundle-ke
 5. `bootstrap: true` and a service that does not exist: a warning, and the run goes on. Another gap on the same
    run still stops it. `bootstrap: false`: `not found`, exit 1.
 6. The roll and keep-set bodies are identical to the sync's, `run_gcloud` included.
-7. `environment` empty: the job has no environment, as today. Set: the job runs in it.
+7. The job's `environment:` is the expression in
+   [Running in an environment](#running-in-an-environment-environment), character for character. Empty: the job
+   has no environment, as today. Set: the job runs in it.

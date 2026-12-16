@@ -58,18 +58,23 @@ create the name again at once; it is a new identity
 
 **Marked accounts the register does not list.** After the registered entries, F6 lists every live
 account whose description starts with the marker and whose name is not in `service_accounts:`, sorted
-by name, one `unregistered-account` each, in both modes. Each is also a run warning:
-`<name> is marked [project-owned] but the register does not list it: add it to the register, or have a person delete it`.
+by name, one `unregistered-account` each, in both modes. Each is also a run warning, printed by the Report
+step: `::warning::<name> is marked [project-owned] but the register does not list it: add it to the register, or have a person delete it`.
 F6 never deletes or edits it. The usual cause is a service taken out of the register. In a normal run
 the warnings do not change the exit code, so a leftover account cannot block a bring-up.
 
 **The read must be trustworthy.** "None found" is only worth something if the list was complete. So in
 the mode the fetch step fails when the live list does not contain the workflow's own `service_account`:
 `error: register: the live account list of <project> does not hold <repo-admin email>: the read cannot be trusted`.
+The step reads the list through `repos_wait.list_accounts`, which makes this check and returns the
+description and the display name ([§12.5](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation)).
+`state.json` keeps today's shape, with only the accounts of this project in it. Without the key the step
+runs today's command. A register the step cannot read as YAML counts as "without the key" there: the Plan step
+refuses it, as today. F6 never waits: an account that is missing is one to create.
 
 **Second check before writing.** The Plan step writes `owned.json` from the register, not from the
 planner's output: `{"names": ["payments-api-deployer", "payments-api-run", ...]}`, the `<d>-run` and
-`<d>-deployer` of every `cloud_run`. Without the key it writes `{}`. The apply step checks the whole
+`<d>-deployer` of every `cloud_run`, sorted. Without the key it writes `{}`. The apply step checks the whole
 plan against it before the first write. Every create or update must name an account in `names`, and
 every description it writes must start with the marker. Else nothing is applied:
 `::error::refusing <n> write(s) on an account the register does not own, or with a description that lacks the marker; nothing applied`.
@@ -85,12 +90,15 @@ it, and one weekly caller runs the four: meaning, exit codes and caller are in
 
 For F6 the findings are a `drift` and, in the mode, an `unregistered-account`. The access side's audit
 counts marked accounts as the project's and does not judge them, so this run is what notices one that
-nobody registered. The job summary starts with
+nobody registered. In a `report_only` run, and only then, this line replaces today's first summary line:
 `Examined **N** registered and **M** live service account(s); report_only: **D** difference(s), **X** extra.`
+N is the number of `service_accounts:` entries, M the number of accounts in the live state.
 
 Without the mode F6 plans no `unregistered-account`. If a live account carries the marker all the same
 (the key was taken out of the register), a `report_only` run warns once per account, from the fetch
-step so that it shows even when the register is refused, and the exit code does not change: `<name> is marked [project-owned] but the register does not set defaults.accounts: project-owned`.
+step so that it shows even when the register is refused, and the exit code does not change:
+`::warning::<name> is marked [project-owned] but the register does not set defaults.accounts: project-owned`.
+A normal run without the mode stays silent about it, as today.
 
 ## Modes
 

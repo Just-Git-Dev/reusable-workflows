@@ -227,13 +227,21 @@ job of whoever owns the service's access, for example the register's `invokers` 
    `read-back differs from the manifest: <items>`.
 
 A grant adds one member and keeps every other line of the policy. A grant whose error output contains
-`does not exist` is tried 6 times, 20 seconds apart, because a new account can take minutes to be known
-everywhere. Every other error fails at once. After the sixth try the run fails:
+`does not exist` is tried 22 times, 20 seconds apart (7 minutes of waiting), because a new account can take
+minutes to be known everywhere. It is the same wait as in the
+[register chain](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation), for the same delay at
+Google. It goes on at once when Google accepts. Once a minute, after tries 1, 4, 7, 10, 13, 16 and 19, it
+prints `waiting for <member>: the member is not known yet (try <n> of 22, next in 20 s)`. Every other error
+fails at once. After the last try the run fails:
 
-- an app account: `<member> is still unknown after 2 minutes. A new account can need longer: re-run.`
+- an app account: `<member> is still unknown after 22 tries, 20 s apart (7 minutes). A new account can need
+  longer: re-run.`
 - Google's Pub/Sub agent: `Google's Pub/Sub agent <member> does not exist in <project>. Re-running may not
   create it. An owner runs: gcloud beta services identity create --service=pubsub.googleapis.com
   --project=<project>. Then re-run.` This workflow's account may not run that itself.
+
+The job's `timeout-minutes` is 30. Accounts made together become known together, so a run normally waits once.
+Even three full waits (publishers, Google's agent, subscribers) are 21 minutes and leave 9 for the calls.
 
 If a write fails half way, earlier writes stay. Re-run: the run picks up where it stopped.
 
@@ -310,7 +318,10 @@ topic or subscription other than publisher and subscriber.
 No secrets.
 
 `environment` must already exist, with its branch rule
-([repos-environments](repos-environments.md)): GitHub creates a missing one without any rule.
+([repos-environments](repos-environments.md)): GitHub creates a missing one without any rule. The job declares
+`environment: ${{ inputs.environment != '' && inputs.environment || null }}`. With an environment GitHub adds
+one deployment per run, named after it; keep that name apart from the label `deploy-cloud-run` uses
+([why](deploy-cloud-run.md#three-kinds-of-deployment-record-kept-apart)).
 
 ## Outputs
 
@@ -492,7 +503,10 @@ In a new file, `tests/run_bootstrap_pubsub_tests.py`. The tests extract that cod
 12. A live `ordering`, `topic` or push/pull that differs, and each unsupported feature, is refused
     before any write.
 13. Removing `dead_letter`, `retry` or a topic's `message_retention` clears the live setting.
-14. "does not exist" on a grant is retried 6 times and then named; another error is not retried.
+14. "does not exist" on a grant: 22 tries, 7 progress lines, then the member is named; accepted on try 5: two
+    progress lines and the run goes on; another error is not retried. The tests set
+    `PUBSUB_RETRY_SLEEP_SECONDS=0` in the environment, which changes only the sleep: the messages still say
+    20 s and 7 minutes. The job's `timeout-minutes` is 30.
 15. Read-back differing from the manifest fails the run.
 16. The same manifest with another `gcp_project` and `service_urls` changes only accounts, agent and
     endpoints.
@@ -506,7 +520,7 @@ In a new file, `tests/run_bootstrap_pubsub_tests.py`. The tests extract that cod
 20. A failed read whose text says `NOT_FOUND` means "create"; the same exit code with `PERMISSION_DENIED`, or
     with no text, stops the run.
 21. A policy with a condition, and one with a `_withcond_` role, are refused. The policy read asks for version 3.
-22. Google's agent unknown after 6 tries: the message with the `services identity create` command, not "re-run"
+22. Google's agent unknown after 22 tries: the message with the `services identity create` command, not "re-run"
     alone.
 23. Each bad input in the input table: its message, no cloud call. `ack_deadline_seconds: true` is refused.
 24. A topic with a schema, an encryption key or ingestion is refused; a live label is kept and not mentioned.

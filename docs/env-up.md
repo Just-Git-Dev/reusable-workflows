@@ -212,7 +212,10 @@ The order, with what each step does in the mode:
   ([§12.5](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation)). F5, F7 and F8 wait
   inside their own jobs. The verdict waits for V1 and V2 in the same way, with one shared count: each
   round reads the account list and the `<d>-run` policies that are not complete yet, and the 22nd
-  round gives the V1 or V2 error. It ends as soon as both hold. V3 and V4 do not wait. The doctor does
+  round gives the V1 or V2 error. It ends as soon as both hold. The progress line names the first gap
+  found in that round, V1 before V2: for a missing account the §12.5 line with its reason; for a late
+  act-as line `waiting for <d>-run: <account> may not act as it yet (try <n> of 22, next in 20 s)`, with
+  `<account>` as V2's error prints it. V3 and V4 do not wait. The doctor does
   not wait either: what it finds missing was never asked for by this run, and an answer after 7
   minutes would help nobody. When the access side was applied only minutes ago, start env-up again.
 - **Job limits.** `doctor-github` (10 minutes) and `doctor-gcp` (15) stay. `verdict` goes from 15 to
@@ -606,8 +609,8 @@ per-test table. Add the runner to `make step-bodies`. Each case is first seen fa
     with the marker text and no wait; the policy read is refused → V2 `CANNOT-VERIFY`. No text in the
     output holds "access-provisioning".
 26a. Verdict wait (`REPOS_RETRY_SLEEP_SECONDS=0`): the act-as line appears in round 5 → exit 0, two
-    progress lines; it never appears → 22 rounds, then one V2 error; V1 and V2 both late → still 22
-    rounds at most.
+    progress lines with the act-as text of D10, "20 s" in them; it never appears → 22 rounds, then one V2
+    error; V1 and V2 both late → still 22 rounds at most, and one line a minute, naming the V1 gap.
 27. Two registers: the key in the deploy register turns the mode on; the key only in the environment
     register does not.
 28. Order by `needs:` is the same as case 15; no call passes `report_only`; `verdict` has

@@ -33,8 +33,8 @@ service-account key.
 ## In the mode `accounts: project-owned`
 
 > Added in v8.2.0. Without the key everything above holds: no service-account policy is written,
-> `needs-jgd` is reported, nothing is retried. The additions there are a warning for a policy that
-> carries an IAM condition and a job limit of 60 minutes instead of 30. Keys, rules and plan shapes:
+> `needs-jgd` is reported, nothing is retried, no new warning. Only the job limit is 60 minutes instead
+> of 30 for every caller: an upper bound for a hung job, so no run gets slower. Keys, rules and plan shapes:
 > [repos-register.md §12](repos-register.md#12-the-opt-in-mode-accounts-project-owned).
 
 F7 is the only writer of two more things: who may act as `<d>-run`, and which accounts may call the
@@ -54,7 +54,8 @@ are seen in `report_only` runs, which do not wait. An outside account is only a 
 writes its policy, so it needs no marker.
 
 The fetch step itself refuses a policy with an IAM condition on `<d>-run` or on the service, because
-the live state cannot show a condition to the planner. Texts:
+the live state cannot show a condition to the planner. A condition on a registry's policy is only a
+warning. Texts:
 [§12.4](repos-register.md#124-live-state-and-plan-shapes-in-the-mode).
 
 **What F7 writes, per `cloud_run` entry, in this order.** Step 1 runs for all services first, then
@@ -72,7 +73,9 @@ steps 2 to 5 service by service:
 5. `roles/artifactregistry.writer` for `<d>-deployer`, only when the entry has `image_repository`.
    Without it F7 reads and writes no registry.
 
-Only missing lines are planned. In `report` each becomes a `drift`.
+Only missing lines are planned. In `report` each becomes a `drift`. A repo gets `in-sync` only when the
+plan holds nothing else for it: an act-as line from step 1 or an extra member reported below counts as an
+entry.
 
 **`invokers` can never open a service to everyone.** The register check refuses `allUsers` and
 `allAuthenticatedUsers` there. The apply step checks again: a `roles/run.invoker` line must be either
@@ -99,8 +102,8 @@ nothing is applied:
 No file, `{}`, or a missing key means such a line is never allowed. All of today's checks stay.
 
 **Extra members are reported, never removed.** Every other line on `<d>-run`'s policy, and every other
-line on the service's policy, is an `unregistered-binding` (account first, then service, in policy
-order) and a run warning: `<resource> has a line the register does not list: <role> <member>`. A
+line on the service's policy, is an `unregistered-binding` (after that repo's own actions; account first,
+then service, in policy order) and a run warning: `<resource> has a line the register does not list: <role> <member>`. A
 public service without `public: true` keeps its own report (`remove-public-invoker`) and is not listed
 twice. The exit code stays `0` in a normal run; a weekly
 [`report_only`](repos-register.md#128-report_only-and-the-weekly-run) run fails on it. Taking a name out of `also_deployed_by` or `invokers` therefore does
@@ -113,7 +116,7 @@ known yet, and, only when a new service is created, `repo-admin` may not act as 
 last one is expected on a first run, because Google typically takes 2 minutes to honour the line from
 step 1. The exact texts are in
 [§12.5](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation). Everything else fails
-at once. The job's `timeout-minutes` is 60 (30 before v8.2.0).
+at once. The job's `timeout-minutes` is 60 (30 before v8.2.0), with or without the mode.
 
 A second run on a finished project finds nothing missing and writes nothing. A run that failed halfway
 is run again: it plans only what is still missing.

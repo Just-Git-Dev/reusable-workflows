@@ -60,6 +60,7 @@ For a bucket that must never be reachable by a public address. No domain, no zon
 
 | Step | Rule in private mode |
 |---|---|
+| Validate `mode` (in every mode) | `public` or `private`, else `::error::mode must be public or private (got '<value>').` |
 | Validate | `custom_domain` and `zone_id` must be empty: `::error::custom_domain and zone_id must be empty with mode: private.` |
 | Ensure the bucket | as in public mode: created only if `GET` answers 404 |
 | Check custom domains | `GET .../domains/custom`: **any** attached domain, enabled or not, fails the run |
@@ -182,7 +183,7 @@ existing public-mode cases stay where they are and must pass unchanged, so a ste
 
 1. `mode` not given: the same calls in the same order as v8.1.0.
 2. `mode: public` without `custom_domain`, and without `zone_id`: exit 1 with its message, no call.
-3. `mode: ''` and `mode: Private`: refused, no call.
+3. `mode: ''` and `mode: Private`: refused with the `mode must be` message, no call.
 4. `mode: private` with `custom_domain` or `zone_id` set: exit 1 with the message, no call.
 5. Private, the bucket is absent: created; both checks run; `changed` and `bucket_created` are `true`,
    `domain_attached` is `false`, `public_url` is empty.
