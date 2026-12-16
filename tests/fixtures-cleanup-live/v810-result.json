@@ -1,0 +1,86 @@
+{
+  "live_digests": [
+    "sha256:build-old",
+    "sha256:rel2",
+    "sha256:webdig"
+  ],
+  "plan": {
+    "blocked_by_parent": [],
+    "build_retention_releases": 2,
+    "cutoff": {
+      "api": "2026-11-01T10:00:00+00:00",
+      "web": "2026-11-02T10:00:00+00:00"
+    },
+    "grace_period_days": 0,
+    "inert": [],
+    "inert_allowed": [],
+    "keep_semver_count": 5,
+    "kept": 8,
+    "live_digests": 3,
+    "per_package": {
+      "api": {
+        "delete": 2,
+        "total": 7
+      },
+      "web": {
+        "delete": 1,
+        "total": 4
+      }
+    },
+    "retention": {
+      "api": {
+        "boundary_tags": [
+          "v1.0.0"
+        ],
+        "boundary_time": "2026-11-01T10:00:00+00:00",
+        "builds": 5,
+        "builds_kept": 2,
+        "releases": 2,
+        "releases_kept": 2
+      },
+      "web": {
+        "boundary_tags": [
+          "v1.0.0"
+        ],
+        "boundary_time": "2026-11-02T10:00:00+00:00",
+        "builds": 2,
+        "builds_kept": 0,
+        "releases": 2,
+        "releases_kept": 2
+      }
+    },
+    "to_delete": [
+      {
+        "age_days": 118,
+        "digest": "sha256:build-extra",
+        "image": "api@sha256:build-extra",
+        "package": "api",
+        "reason": "outside the keep-set and older than the retention cutoff 2026-11-01",
+        "tags": [
+          "ffffffffffffffffffffffffffffffffffffffff"
+        ]
+      },
+      {
+        "age_days": 137,
+        "digest": "sha256:build-dead",
+        "image": "api@sha256:build-dead",
+        "package": "api",
+        "reason": "outside the keep-set and older than the retention cutoff 2026-11-01",
+        "tags": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      },
+      {
+        "age_days": 168,
+        "digest": "sha256:web-dead",
+        "image": "web@sha256:web-dead",
+        "package": "web",
+        "reason": "outside the keep-set and older than the retention cutoff 2026-11-02",
+        "tags": [
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ]
+      }
+    ],
+    "total_images": 11
+  }
+}

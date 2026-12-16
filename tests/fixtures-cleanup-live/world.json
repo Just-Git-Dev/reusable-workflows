@@ -1,0 +1,144 @@
+{
+  "repo_path": "asia-southeast1-docker.pkg.dev/proj-main/backend",
+  "project": "proj-main",
+  "region": "asia-southeast1",
+  "service_account": "sweeper@proj-main.iam.gserviceaccount.com",
+  "tags": {
+    "asia-southeast1-docker.pkg.dev/proj-main/backend/api:v2.0.0": "sha256:rel2",
+    "asia-southeast1-docker.pkg.dev/proj-main/backend/api:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "sha256:build-old",
+    "asia-southeast1-docker.pkg.dev/proj-main/backend/api:ffffffffffffffffffffffffffffffffffffffff": "sha256:build-extra",
+    "asia-southeast1-docker.pkg.dev/proj-main/backend/web:v1.1.0": "sha256:web-rel2"
+  },
+  "main": {
+    "services": [
+      {
+        "name": "svc-api",
+        "image": "asia-southeast1-docker.pkg.dev/proj-main/backend/api:v2.0.0"
+      },
+      {
+        "name": "svc-web",
+        "image": "asia-southeast1-docker.pkg.dev/proj-main/backend/web@sha256:webdig"
+      },
+      {
+        "name": "svc-ext",
+        "image": "other-docker.pkg.dev/x/y/z:1"
+      }
+    ],
+    "jobs": [
+      {
+        "name": "job-migrate",
+        "image": "asia-southeast1-docker.pkg.dev/proj-main/backend/api:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      }
+    ]
+  },
+  "images": [
+    {
+      "package": "api",
+      "version": "sha256:rel2",
+      "tags": [
+        "v2.0.0"
+      ],
+      "createTime": "2026-11-20T10:00:00Z",
+      "uploadTime": "2026-11-20T10:00:00Z",
+      "updateTime": "2026-11-20T10:00:00Z"
+    },
+    {
+      "package": "api",
+      "version": "sha256:rel1",
+      "tags": [
+        "v1.0.0"
+      ],
+      "createTime": "2026-11-01T10:00:00Z",
+      "uploadTime": "2026-11-01T10:00:00Z",
+      "updateTime": "2026-11-01T10:00:00Z"
+    },
+    {
+      "package": "api",
+      "version": "sha256:build-new",
+      "tags": [
+        "cccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "createTime": "2026-11-25T10:00:00Z",
+      "uploadTime": "2026-11-25T10:00:00Z",
+      "updateTime": "2026-11-25T10:00:00Z"
+    },
+    {
+      "package": "api",
+      "version": "sha256:build-mid",
+      "tags": [
+        "dddddddddddddddddddddddddddddddddddddddd"
+      ],
+      "createTime": "2026-11-10T10:00:00Z",
+      "uploadTime": "2026-11-10T10:00:00Z",
+      "updateTime": "2026-11-10T10:00:00Z"
+    },
+    {
+      "package": "api",
+      "version": "sha256:build-old",
+      "tags": [
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      ],
+      "createTime": "2026-09-01T10:00:00Z",
+      "uploadTime": "2026-09-01T10:00:00Z",
+      "updateTime": "2026-09-01T10:00:00Z"
+    },
+    {
+      "package": "api",
+      "version": "sha256:build-extra",
+      "tags": [
+        "ffffffffffffffffffffffffffffffffffffffff"
+      ],
+      "createTime": "2026-08-20T10:00:00Z",
+      "uploadTime": "2026-08-20T10:00:00Z",
+      "updateTime": "2026-08-20T10:00:00Z"
+    },
+    {
+      "package": "api",
+      "version": "sha256:build-dead",
+      "tags": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "createTime": "2026-08-01T10:00:00Z",
+      "uploadTime": "2026-08-01T10:00:00Z",
+      "updateTime": "2026-08-01T10:00:00Z"
+    },
+    {
+      "package": "web",
+      "version": "sha256:web-rel2",
+      "tags": [
+        "v1.1.0"
+      ],
+      "createTime": "2026-11-18T10:00:00Z",
+      "uploadTime": "2026-11-18T10:00:00Z",
+      "updateTime": "2026-11-18T10:00:00Z"
+    },
+    {
+      "package": "web",
+      "version": "sha256:web-rel1",
+      "tags": [
+        "v1.0.0"
+      ],
+      "createTime": "2026-11-02T10:00:00Z",
+      "uploadTime": "2026-11-02T10:00:00Z",
+      "updateTime": "2026-11-02T10:00:00Z"
+    },
+    {
+      "package": "web",
+      "version": "sha256:webdig",
+      "tags": [],
+      "createTime": "2026-08-15T10:00:00Z",
+      "uploadTime": "2026-08-15T10:00:00Z",
+      "updateTime": "2026-08-15T10:00:00Z"
+    },
+    {
+      "package": "web",
+      "version": "sha256:web-dead",
+      "tags": [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ],
+      "createTime": "2026-07-01T10:00:00Z",
+      "uploadTime": "2026-07-01T10:00:00Z",
+      "updateTime": "2026-07-01T10:00:00Z"
+    }
+  ]
+}
