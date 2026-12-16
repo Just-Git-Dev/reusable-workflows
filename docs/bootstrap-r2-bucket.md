@@ -8,7 +8,11 @@ trip proves the public path works. Idempotent: a second run changes nothing and 
 uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-r2-bucket.yml@v8.1.0
 ```
 
+Since v8.2.0 it can also make a [private bucket](#private-mode-mode-private), with no public address at all.
+
 ## What a run does
+
+This is public mode, the default.
 
 | Step | Cloudflare API call | Rule |
 |---|---|---|
@@ -47,19 +51,66 @@ same objects at a second, uncontrolled address.
 
 The REST upload endpoint is capped at 300 MB per object; a probe is a few bytes.
 
+## Private mode: `mode: private`
+
+> **Added in v8.2.0.** Before it, every bucket this workflow makes is public.
+
+For a bucket that must never be reachable by a public address. No domain, no zone, no probe.
+`mode: public`, the default, is today's behaviour, exactly.
+
+| Step | Rule in private mode |
+|---|---|
+| Validate | `custom_domain` and `zone_id` must be empty: `::error::custom_domain and zone_id must be empty with mode: private.` |
+| Ensure the bucket | as in public mode: created only if `GET` answers 404 |
+| Check custom domains | `GET .../domains/custom`: **any** attached domain, enabled or not, fails the run |
+| Check `r2.dev` | `GET .../domains/managed`: switched on fails the run |
+| Probe | none. No object is written, read or deleted |
+
+It **reports** a public address and never removes one. Taking an address away can break whoever uses it, and
+one on a bucket meant to be private needs a person to ask how long it was open:
+
+- `::error::bucket <name> is meant to be private but has custom domain(s): <domains>. Detach them in the Cloudflare dashboard (R2 → <name> → Settings → Custom Domains), then re-run.`
+- `::error::bucket <name> is meant to be private but its r2.dev public URL is on. Switch it off in the Cloudflare dashboard (R2 → <name> → Settings → Public Development URL), then re-run.`
+
+Both checks run, and both messages are printed, before the run stops. A check whose answer cannot be read
+fails the run. Both run on a bucket this run just created too.
+
+Outputs: `public_url` is empty, `domain_attached` is `false`, `changed` equals `bucket_created`. The summary
+table shows `Bucket`, `Custom domains: none`, `r2.dev public URL: off`.
+
+Token: only **Workers R2 Storage: Edit** on the account. No zone permission.
+
+**What "private" does not cover.** Anyone with an R2 key for the bucket, a signed link, or a Worker bound to
+it can still serve its files. This workflow cannot see those.
+
+```yaml
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-r2-bucket.yml@v8.1.0   # mode needs v8.2.0
+    with:
+      mode: private
+      account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      bucket_name: my-private-bucket
+    secrets:
+      cloudflare_api_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+```
+
 ## Inputs
 
 | Input | | Default | Notes |
 |---|---|---|---|
 | `account_id` | required | | Cloudflare account id (32 hex characters) |
 | `bucket_name` | required | | 3–63 chars, lower-case letters, digits, hyphens |
-| `custom_domain` | required | | Hostname to serve the bucket on, e.g. `downloads.example.com` |
-| `zone_id` | required | | Id of the zone that owns `custom_domain` (32 hex characters) |
+| `mode` | optional | `public` | **added in v8.2.0.** `public` or `private`; anything else is refused. See [Private mode](#private-mode-mode-private) |
+| `custom_domain` | public mode | | Hostname to serve the bucket on, e.g. `downloads.example.com`. Must be empty in private mode |
+| `zone_id` | public mode | | Id of the zone that owns `custom_domain` (32 hex characters). Must be empty in private mode |
 | `jurisdiction` | optional | `default` | `default`, `eu`, `us`, `fedramp` or `fedramp-high`; fixed at bucket creation |
 | `location_hint` | optional | empty | `apac`, `eeur`, `enam`, `weur`, `wnam` or `oc`; only used when the bucket is **created** |
 | `probe_timeout_seconds` | optional | `300` | How long to wait for the custom domain to start serving |
 | `probe_poll_seconds` | optional | `15` | Seconds between probe attempts |
 | `timeout_minutes` | optional | `15` | Job timeout |
+
+Since v8.2.0 `custom_domain` and `zone_id` are optional in the workflow's declaration, because private mode
+has neither. In public mode a missing one still stops the run before any call, now from the validation step
+(`::error::custom_domain is required with mode: public.`, same for `zone_id`) rather than from GitHub at start-up.
 
 ## Secrets
 
@@ -87,7 +138,7 @@ failed call.
 | `changed` | `true` if the run created or modified anything, else `false` |
 | `bucket_created` | `true` if this run created the bucket |
 | `domain_attached` | `true` if this run attached or re-enabled the custom domain |
-| `public_url` | `https://<custom_domain>` |
+| `public_url` | `https://<custom_domain>`; empty in private mode |
 
 ## Copy-paste
 

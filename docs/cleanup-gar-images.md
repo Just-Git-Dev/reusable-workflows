@@ -23,7 +23,8 @@ protected *nothing* and age silently made every decision.
 
 An artifact is **kept** if any of these holds:
 
-1. its digest is live on a Cloud Run Service or Job
+1. its digest is live on a Cloud Run Service or Job, in `gcp_project` or (since v8.2.0) in a project
+   listed in [`live_image_projects`](#images-that-run-in-another-project-live_image_projects)
 2. it carries a tag in `keep_tags` or matching `keep_tag_prefixes`
 3. it is among the most-recent `keep_semver_count` **releases**
 4. it is a **build newer than the boundary** — the `build_retention_releases`-th
@@ -141,7 +142,7 @@ warning rather than passing quietly.
 | `dry_run` | no | `true` | `true` prints the plan and deletes nothing |
 | `fail_on_inert` | no | `false` | `true` ends the run **red** if any image has zero release-tagged images. Fails last, dry runs included; see [Making an inert sweep fail](#making-an-inert-sweep-fail) |
 | `allow_inert_images` | no | `''` | comma-separated image names (last path segment of the package) exempt from `fail_on_inert`; they keep the warning only |
-
+| `live_image_projects` | no | `''` | **added in v8.2.0.** JSON list of up to 3 more projects to read running images from, each with its own login. Empty = `gcp_project` only, as today. See [Images that run in another project](#images-that-run-in-another-project-live_image_projects) |
 | `environment` | no | `''` | the calling repo's GitHub environment the job runs in. Empty = no environment (existing callers unchanged); see [Running in an environment](#running-in-an-environment) |
 
 The repo path is derived as `<gcp_region>-docker.pkg.dev/<gcp_project>/<gar_repo>`.
@@ -156,6 +157,131 @@ becomes `repo:<owner>/<repo>:environment:<name>` (not `...:ref:refs/heads/<branc
 consumer's WIF binding (`principalSet` / attribute condition) must match that subject. The
 environment must exist in the calling repo, and its deployment-branch policy applies to the run.
 
+
+## Images that run in another project: `live_image_projects`
+
+> **Added in v8.2.0.** Before it, the sweep looks for running images in `gcp_project` only.
+
+One registry can feed several projects, for example production's registry that staging also runs images
+from. The sweep must then know what staging runs, or it deletes an image staging needs at its next start.
+
+`live_image_projects` is a JSON list, **at most 3 entries**, each with its own login:
+
+```yaml
+      live_image_projects: |
+        [{"project": "my-project-staging",
+          "region": "asia-southeast1",
+          "wif_provider": "${{ vars.STAGE_GCP_WIF_PROVIDER }}",
+          "service_account": "cleaner@my-project-staging.iam.gserviceaccount.com"}]
+```
+
+| Key | Required | Default |
+|---|---|---|
+| `project`, `wif_provider`, `service_account` | yes | |
+| `region` | no | `gcp_region` |
+
+Checked before any login; each problem stops the run: not a JSON list, more than 3 entries, an unknown or
+empty key, the same `project` and `region` twice, or an entry equal to `gcp_project` and `gcp_region`. To
+read a project in two regions, give it two entries.
+
+**Empty (`''` or `[]`, the default) = today's behaviour:** same calls, same delete plan, same summary.
+
+### What changes when it is set
+
+- **The images each listed project runs are kept**, by the same rule as for `gcp_project`: the image of the
+  first container in each Cloud Run Service's and Job's current template, if it is in this registry
+  repository. Images from elsewhere are skipped, as today.
+- **Anything unreadable means nothing is deleted and the run fails**, on a dry run too. That covers a login,
+  the list of services, the list of jobs, one service or job, an empty image, and an image tag that
+  does not resolve. It holds for `gcp_project` as well as the listed ones. All reading happens before the
+  plan is made, so before any unlock or delete. Message: `::error::could not read running images in
+  <project>/<region>: <what> (as <service_account>). Nothing was deleted.`
+- The existing stop, "no live digests resolved", still looks at `gcp_project` alone. A listed project's
+  images cannot hide that production's came back empty.
+- A listed project that reads fine and runs nothing is allowed, since it may not be deployed yet. It gets a
+  `::warning::<project>/<region> was read and runs 0 services and 0 jobs.`
+- The step summary gains a section that names **every** project read:
+
+```text
+### Projects read for running images
+
+- `my-project-production` (asia-southeast1): 5 service(s), 2 job(s), 6 image(s) from this repository
+- `my-project-staging` (asia-southeast1): 3 service(s), 1 job(s), 3 image(s) from this repository
+```
+
+**Access.** Each entry's account needs `run.services.list`, `run.services.get`, `run.jobs.list` and
+`run.jobs.get` on its own project (`roles/run.viewer` has them), and nothing on the registry: a tag is turned
+into a digest with the main login, which can already read the repository.
+
+### Why a list with a fixed ceiling
+
+A step that `uses:` an action cannot be repeated in a loop, so the number of logins has to be written in
+the workflow file. Three ways were weighed:
+
+| Way | Verdict |
+|---|---|
+| a JSON list, with three login steps in the file, each skipped when its entry is absent | **chosen**: one input, the same pinned Google login action as everywhere else, and more slots can be added later without changing the input |
+| numbered inputs (`extra_project_1`, `extra_sa_1`, ...) | four inputs per project, and each further slot changes the contract |
+| one job per project (a matrix), or our own token exchange in a script | digests would have to travel between jobs, where a lost hand-over looks like "nothing runs there"; or login code of our own |
+
+How: a first step validates the list and sets plain outputs per slot. Slot *n*'s login runs only if its
+output is set, after the main login, with `export_environment_variables: false`, so the main login stays the
+default for every other step. The collecting step runs `gcloud run ...` for that project with
+`CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` set to that slot's credentials file, for that command only. A last
+`always()` step deletes those files.
+
+All logins happen in one job, so they share one GitHub environment: **each account must accept a login from
+the same repository and `environment`.**
+
+### Limits, the same for every project read
+
+Only the first container of a service's or job's *current template* is seen. An older revision that still
+gets traffic, or a second container's image, is not. And with an empty list, a failed service or job listing
+in `gcp_project` is not always noticed, as before v8.2.0: the run stops only when *no* image resolves.
+
+## Keeping the production image when versions are staged first
+
+Some teams tag a version, deploy it to staging, and ship it later or never. Then a version tag means
+"built and staged", **not** "running in production".
+
+The sweep cannot tell the difference. Every image with a version tag is a RELEASE, so `keep_semver_count` and
+`build_retention_releases` count **staged** versions. Stage five versions without shipping, and the version
+production ran before its current one can fall out of the window. Production's *current* image is safe, because
+it is running. Its **rollback** image is not.
+
+Protect it with two marker tags that production's deploy moves:
+
+| Tag | Points at |
+|---|---|
+| `prod-current` | the image production runs now |
+| `prod-previous` | the image it ran just before |
+
+```yaml
+      keep_tags: latest,prod-current,prod-previous
+      immutable_tags_policy: preserve
+```
+
+Why this works, in terms of [the model](#the-model):
+
+- A tag in `keep_tags` keeps its image, whatever its age or version. The manifests inside a multi-platform
+  image stay too, since the registry refuses to delete a child of an image that is kept.
+- When a marker moves, the image it left has no marker and goes back to the normal rules.
+- A marker does not move the delete cutoff, so one old rollback image does not switch off the sweep.
+
+Four things to get right:
+
+1. **`keep_tags` replaces the default, it does not add to it.** Keep `latest` in the list if any image still
+   has that tag.
+2. **The markers must be able to move, so the repository must not be immutable.** The default
+   `immutable_tags_policy: enforce` locks the repository on the first real sweep, and the next marker move
+   then fails. Use `preserve`, on a repository that is not locked.
+3. **Order, after production's deploy succeeded:** first `prod-previous` to the image it ran before, then
+   `prod-current` to the new one. The first time, read the image from the running service.
+4. **Every image name needs its own markers.** Tags belong to one image name.
+
+The sweep does not warn when a marker is missing; check the first one by hand. And it does not protect a
+version that was staged but never shipped: once enough newer versions exist and nothing runs it, it is
+deleted. Shipping it later must fail before anything changes, and the answer is a new version.
 
 ## Immutable tags
 
@@ -273,7 +399,8 @@ digest that is mid-promotion when the sweep runs is not removed underneath it.
 ## Required IAM
 
 On `service_account`: **`roles/artifactregistry.admin`** (on the target repo) and
-`roles/run.viewer` (to enumerate live Services and Jobs).
+`roles/run.viewer` (to enumerate live Services and Jobs). Each account in `live_image_projects` needs only
+the Cloud Run reads, on its own project.
 
 `repoAdmin` is not enough — it is *"access to manage artifacts in repositories"*, so it
 carries `repositories.deleteArtifacts` but not `repositories.update`, and

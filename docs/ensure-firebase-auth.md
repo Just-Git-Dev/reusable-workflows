@@ -1,0 +1,230 @@
+# ensure-firebase-auth
+
+> **Added in v8.2.0.** This page is the specification the workflow is built from, test-first from
+> [Test cases](#test-cases). No release before v8.2.0 has it.
+
+Sets three Firebase Authentication settings of one project, reads them back, and returns the
+non-secret values a web app needs to sign people in. A second run with the same inputs writes nothing.
+
+| Setting | Enforced to |
+|---|---|
+| authorized domains (which sites may open a sign-in) | exactly `authorized_domains`, plus `<gcp_project>.firebaseapp.com` |
+| test phone numbers (sign in with a fixed code, no SMS sent) | exactly the numbers in the `test_phone_numbers` secret |
+| SMS regions (where a real SMS may go) | exactly `sms_allowed_regions`; empty, the default, means **no region**, so no SMS |
+
+```yaml
+uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-firebase-auth.yml@v8.1.0   # first exists in v8.2.0; the release stamps this pin
+```
+
+## What a person does first
+
+These steps are in the Firebase console and only once per project. The workflow checks them and stops
+with the click path if one is missing; it never does them.
+
+1. `https://console.firebase.google.com` → **Add project** → choose the existing Google Cloud project →
+   accept the terms.
+2. **Authentication** → **Get started** → **Sign-in method** → enable each provider the app uses.
+3. **Project settings** (gear) → **General** → **Your apps** → **Web** (`</>`) → register an app.
+
+## Inputs
+
+| Input | Required | Default | Notes |
+|---|---|---|---|
+| `gcp_project` | yes | | project id |
+| `wif_provider` / `service_account` | yes | | the login; see [Required IAM](#required-iam) |
+| `authorized_domains` | yes | | hostnames, separated by commas, spaces or new lines. Lower case; no scheme, port, path or `*`. `localhost` is allowed, and is **removed** if you do not list it |
+| `sms_allowed_regions` | no | `''` | two-letter region codes, comma-separated (`IN,SG`). Empty = none |
+| `web_app_name` | no | `''` | display name of the web app whose values are returned. Empty = the project's only web app |
+| `required_providers` | no | `''` | comma list of `google.com` and `phone`: the run fails if one is off. Empty = not checked |
+| `allow_no_test_numbers` | no | `false` | `true` = an empty `test_phone_numbers` is meant, and every live test number is removed |
+| `environment` | no | `''` | GitHub environment of the calling repo the job runs in. Empty = none. It must already exist with its branch rule ([repos-environments](repos-environments.md)) |
+| `dry_run` | no | `true` | `true` = check, read, print the plan, write nothing |
+
+## Secrets
+
+| Secret | Required | Notes |
+|---|---|---|
+| `test_phone_numbers` | unless `allow_no_test_numbers` | a JSON object, number to code: `{"+16505550100": "123456"}`. At most 10 entries. Number: `^\+[1-9][0-9]{7,14}$`. Code: `^[0-9]{6}$` |
+
+If the secret is empty and `allow_no_test_numbers` is `false`, the run stops before any login:
+`::error::test_phone_numbers is empty. If it lives in a GitHub environment, pass it by name and set
+'environment'. To remove every test number on purpose, set allow_no_test_numbers: true.` A secret that did
+not arrive must never read as "remove them all". Setting both is refused:
+`::error::test_phone_numbers is set and allow_no_test_numbers is true: choose one.`
+
+**Numbers and codes are never printed.** Anyone who knows one can sign in as that test user. Both are
+masked before anything else runs, stay out of command lines (the request body goes on standard input),
+and a response body is never echoed, not even on an error: only the HTTP code and Google's
+`error.status` are. The log and summary show counts only. A bad entry is named by position:
+`test_phone_numbers entry 3: not a phone number in +<country><number> form`.
+
+## What a run does
+
+1. Validate every input and the secret. Print every problem, then stop if there is one.
+2. Log in and check the five [permissions](#required-iam) on the project (`testIamPermissions`,
+   read-only). A gap: `<service_account> lacks <permissions> on project <gcp_project>. Nothing was written.`
+3. Read the Firebase project (`GET firebase.googleapis.com/v1beta1/projects/<p>`). Not found → stop.
+4. List its web apps (all pages, deleted ones ignored) and choose one. None, several or no match → stop.
+5. Read the sign-in settings (`GET identitytoolkit.googleapis.com/v2/projects/<p>/config`). Not found → stop.
+6. Check `required_providers`: `phone` from `signIn.phoneNumber.enabled` in step 5's answer;
+   `google.com` from `enabled` in `.../defaultSupportedIdpConfigs/google.com`. That second answer can hold
+   an OAuth client secret: only `enabled` is read from it and nothing else is stored.
+7. Compare and print the plan. A dry run goes to step 10.
+8. One `PATCH` of the same config with an `updateMask` naming **only** the settings that differ, out of
+   `authorizedDomains`, `signIn.phoneNumber.testPhoneNumbers`, `smsRegionConfig`. No difference = no
+   `PATCH`. No other setting is ever sent.
+9. Read the config again and compare all three. A difference fails the run:
+   `read-back differs: <setting names>`, with no test number shown.
+10. Read the chosen web app's config and set the outputs.
+
+Lists are compared as sets, so order does not matter. "No SMS region" is written as
+`{"allowlistOnly": {"allowedRegions": []}}`. It reads back as correct when `allowlistOnly` is present with
+`allowedRegions` empty or absent. A config with **no** region policy at all is *not* "none": it is a
+difference.
+
+### When a console step is missing
+
+Each stops the run with exit 1, on a dry run too. Nothing has been written.
+
+| Found | Message |
+|---|---|
+| not a Firebase project | `<project> has no Firebase project. Open https://console.firebase.google.com → Add project → choose <project> → accept the terms, then re-run.` |
+| sign-in never started | `Firebase Authentication is not started in <project>. Open https://console.firebase.google.com/project/<project>/authentication → Get started, then re-run.` |
+| **no web app** | `<project> has no Firebase web app. Open https://console.firebase.google.com/project/<project>/settings/general → Your apps → Web (</>) → register one, then re-run.` |
+| several web apps, `web_app_name` empty | `<project> has <n> web apps: <names>. Set web_app_name to one of them.` |
+| no web app, or more than one, with that name | `<n> web apps are named '<name>' in <project>. Found: <names>.` |
+| a required provider is off | `sign-in provider <provider> is off in <project>. Open https://console.firebase.google.com/project/<project>/authentication/providers → <Google or Phone> → Enable, then re-run.` |
+
+### Plan output
+
+```text
+plan for my-project-staging (dry run)
+web app: my-app-web
+would update authorized domains: + stage-app.example.com, - localhost
+unchanged test phone numbers: 2
+would update SMS regions: not set -> none
+```
+
+When the numbers differ the line is `would update test phone numbers: 2 live, 3 wanted`, or, for equal
+counts, `would update test phone numbers: 3, entries differ`. A real run prints `updated ...`, then
+`read back: 3 settings match`.
+
+## Outputs
+
+All are public by design: the app sends them to every browser. The workflow writes them to no repo; the
+caller passes them on.
+
+| Output | From the web app's config |
+|---|---|
+| `api_key` | `apiKey` |
+| `auth_domain` | `authDomain` |
+| `project_id` | `projectId` |
+| `app_id` | `appId` |
+| `messaging_sender_id` | `messagingSenderId` |
+| `changed` | `true` if the run wrote anything, else `false` |
+
+An empty one of the first five fails the run: `web app config has no <field>`. On a dry run they are
+returned too. They must not be masked: GitHub drops a job output that contains a masked value.
+
+The Firebase web API key only names the project. What protects the project is the authorized-domain list
+and the app's own server-side checks.
+
+## Required IAM
+
+On the project, for `service_account`. These five permissions, and no others, are the custom role
+`firebaseAuthConfigurer`:
+
+```text
+firebase.projects.get
+firebase.clients.get
+firebase.clients.list
+firebaseauth.configs.get
+firebaseauth.configs.update
+```
+
+Absent on purpose: every `firebaseauth.users.*` (it cannot read or create a user),
+`firebaseauth.configs.getSecret` and `getHashConfig` (it cannot read a provider's secret or the password
+hash settings), and every `create`.
+
+`firebaseauth.configs.update` covers the whole sign-in configuration, not only these three settings;
+Google has no narrower one. The `updateMask` is what limits a run.
+
+**APIs on in the project:** Firebase Management (`firebase`), Identity Toolkit (`identitytoolkit`), Cloud
+Resource Manager. The app's own sign-in also needs `securetoken`.
+
+### Not confirmed from a file
+
+Field names, paths and methods were read from Google's published API descriptions, and the permission
+names (all usable in a custom role) from Google's permission list, both on 2026-12-16. These are proved only
+by the first real run:
+
+- that the five permissions are enough, in particular that `firebase.clients.get` returns `apiKey`, and that
+  `firebaseauth.configs.get` is enough to read the Google provider's `enabled`;
+- that Google accepts an empty allow-list for SMS and returns it as described. If it does not, the
+  read-back fails; it never passes quietly;
+- which HTTP code answers for a project where Firebase or Authentication was never started. The workflow
+  treats `404` as "not started" and any other failure as "could not read", naming the code;
+- the limit of 10 test numbers, and the console's button names;
+- that a secret held only in the calling repo's environment reaches this workflow when passed by name.
+  [env-up](env-up.md#open-points-for-the-builder) records one consumer where that pattern worked. If it
+  does not arrive, the empty-secret refusal above fires.
+
+## Example caller
+
+```yaml
+name: Firebase sign-in settings
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  auth:
+    permissions:
+      contents: read
+      id-token: write
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-firebase-auth.yml@v8.1.0
+    with:
+      gcp_project: my-project-staging
+      wif_provider: ${{ vars.GCP_WIF_PROVIDER }}
+      service_account: auth-admin@my-project-staging.iam.gserviceaccount.com
+      environment: repo-admin
+      authorized_domains: |
+        stage-app.example.com
+        stage-admin.example.com
+      required_providers: google.com,phone
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      test_phone_numbers: ${{ secrets.STAGE_FIREBASE_TEST_NUMBERS }}
+```
+
+## Concurrency
+
+`ensure-firebase-auth-<gcp_project>`, without `cancel-in-progress`.
+
+## Test cases
+
+The logic is inline in the workflow file; the tests extract it and run it against a fake `curl` and
+`gcloud` that record every call.
+
+1. All three settings differ: one `PATCH`, its `updateMask` names the three; read-back; `changed` is `true`.
+2. One setting differs: the mask names only that one.
+3. Nothing differs: no `PATCH`, `changed` is `false`.
+4. Dry run with differences: no `PATCH`; outputs still set.
+5. No web app: exit 1, the message holds the click path, no write. Same for each row of the table above.
+6. Deleted web apps do not count; apps on a second page do.
+7. **No number and no code appears** in the log, the summary, the outputs or any command line: on success,
+   on a difference, on a bad entry, and on a Google error whose body repeats the request.
+8. Empty secret: refused; with `allow_no_test_numbers: true`, live numbers are removed; both set, refused.
+9. 11 numbers, a bad number, a bad code, a repeated JSON key: refused before login, by position.
+10. SMS regions: no policy live → updated; read back as `{"allowlistOnly": {}}` → passes; read back as
+    `allowByDefault` → fails.
+11. `localhost` live and not listed: removed, and shown in the plan.
+12. A Google provider answer holding a client secret: the secret appears nowhere.
+13. A missing permission, or a permission answer that is not 200: stops before any write.
+14. Read-back differing: exit 1, setting named, no value of a test number shown.

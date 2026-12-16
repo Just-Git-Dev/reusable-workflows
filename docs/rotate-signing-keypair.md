@@ -47,6 +47,37 @@ that overlap `sync-bundle-key`.
   old-version disable, so first-run setup doesn't block. Run scheduled rotations
   with `bootstrap: false`.
 
+## Two logins: `run_service_account`
+
+> **Added in v8.2.0.**
+
+The same split as in the sync, with the same rules, check and messages:
+[Two logins](sync-bundle-key.md#two-logins-run_service_account). When set, `run_service_account` makes
+**every** Cloud Run call and `service_account` makes only Secret Manager calls. Empty = today's
+behaviour, exactly.
+
+Only what is particular to this workflow:
+
+- The second login and the check come right after the first login, **before** a key is generated.
+- "Every Cloud Run call" includes the reads in the step that rolls the secret back after a failed roll.
+  That step's secret calls stay with `service_account`.
+- With `bootstrap: true`, a service that does not exist yet is skipped by the check with a
+  `::warning::`, as the roll does. Every other gap still stops the run.
+- The roll and keep-set bodies stay identical to the sync's (a test compares them), so both files gain the
+  same `run_gcloud` function.
+
+## Running in an environment: `environment`
+
+> **Added in v8.2.0.**
+
+The GitHub environment of the calling repo the job runs in. A job that calls a reusable workflow cannot
+declare `environment:` itself, so without this input an account that may be used only from an
+environment could never log in here. Empty (the default) = no environment, as today.
+
+The environment must already exist with its branch rule
+([repos-environments](repos-environments.md)): GitHub creates a missing one with no rule at all. This
+workflow does not check that, the same as [cleanup-gar-images](cleanup-gar-images.md#running-in-an-environment).
+
 ## Serialisation — one lock across all three bundle writers
 
 `sync-bundle-key` and `rotate-signing-keypair`
@@ -77,6 +108,8 @@ bundle if that is a real risk.
 |---|---|---|---|
 | `gcp_project` | input (req) | — | holds the bundle secret + Cloud Run services |
 | `wif_provider` / `service_account` | input (req) | — | |
+| `run_service_account` | input | `''` | **added in v8.2.0.** A second account for every Cloud Run call. Empty = one account, as today. See [Two logins](#two-logins-run_service_account) |
+| `environment` | input | `''` | **added in v8.2.0.** GitHub environment the job runs in. Empty = none. See [Running in an environment](#running-in-an-environment-environment) |
 | `gcp_region` | input | `asia-southeast1` | region of the services |
 | `bundle_secret` | input | `app-secrets` | dotenv bundle secret |
 | `mount_path` | input (req) | — | container path the bundle mounts at; must match the service's existing mount, e.g. `/secrets/app.env` (no default since v3.0.0) |
@@ -101,6 +134,10 @@ The `kid` is the first 16 hex chars of `SHA-256` over the public PEM — stable 
 given key, so a JWKS builder can key on it.
 
 ## Required IAM
+
+With `run_service_account` set (added in v8.2.0), `service_account` needs only the Secret Manager roles
+below, and `run_service_account` needs the Cloud Run side, as listed in
+[the check before any write](sync-bundle-key.md#the-check-before-any-write). The one-account form:
 
 On `service_account`: `roles/secretmanager.secretVersionManager` and
 `roles/secretmanager.secretAccessor` on `bundle_secret`, plus
