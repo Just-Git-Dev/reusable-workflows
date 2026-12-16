@@ -255,6 +255,26 @@ def mode_checks():
     expect_error("report-only: an unmarked account still refuses", mode_register(), state(live(PR, "plain", PR)),
                  msg % PR, extra=ro)
 
+    # review S5: a YAML block text ends in a newline that the apply step cannot carry; in the mode it is
+    # compared and written without it, so a second run plans nothing (case 19). Off stays v8.1.0.
+    block = DEP_D + "\n"
+    blk = mode_register(service_accounts=[{"name": PR, "description": RUN_D + "\n\n"},
+                                          {"name": PD, "description": block}, {"name": LR, "description": "r"},
+                                          {"name": LD, "description": "d"}])
+    expect("mode: a description with a trailing newline is created without it", blk, state(),
+           [act("create-service-account", name=PR, display_name=PR, description=MK + RUN_D),
+            act("create-service-account", name=PD, display_name=PD, description=MK + DEP_D),
+            act("create-service-account", name=LR, display_name=LR, description=MK + "r"),
+            act("create-service-account", name=LD, display_name=LD, description=MK + "d")])
+    expect("mode: live text without the newline is in sync (second run, case 19)", blk,
+           state(mlive(PR, RUN_D), mlive(PD, DEP_D), mlive(LR, "r"), mlive(LD, "d")), [insync()] * 4)
+    expect("mode: an update compares and writes without the newline", blk,
+           state(mlive(PR, "old"), mlive(PD, DEP_D), mlive(LR, "r"), mlive(LD, "d")),
+           [update(PR, "description", MK + "old", MK + RUN_D), insync(), insync(), insync()])
+    expect("off: the newline still plans an update, as in v8.1.0",
+           register([entry(PD, description=DEP_D + "\n")]), state(live(PD, DEP_D)),
+           [update(PD, "description", DEP_D, DEP_D + "\n")])
+
     # the shared rules apply from F6, and the old name rule is not used in the mode
     expect_error("mode: rule 8 from F6", mode_register(service_accounts=mode_register()["service_accounts"] +
                                                        [{"name": "repo-admin", "description": "x"}]), state(),

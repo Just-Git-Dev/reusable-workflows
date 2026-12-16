@@ -277,11 +277,117 @@ def cases():
     check("wait_for_accounts: an untrusted list fails at once", rc == 1 and len(calls) == 1 and "cannot be trusted" in err, (rc, err))
 
 
+SLEEP_DRIVER = """
+import json, os, sys
+sys.path.insert(0, os.environ["SCRIPTS"])
+import repos_wait
+rec = []
+repos_wait.time.sleep = rec.append
+kind = os.environ["KIND"]
+rc = 0
+try:
+    if kind == "run":
+        rc = repos_wait.main(json.loads(os.environ["ARGV"]))
+    else:
+        repos_wait.wait_for_accounts("example-proj", os.environ["MUST_HOLD"], iter(json.loads(os.environ["NAMES"])),
+                                     wait=os.environ.get("WAIT", "1") == "1")
+except SystemExit as e:
+    rc = e.code
+open(os.environ["REC"], "w").write(json.dumps(rec))
+sys.exit(rc or 0)
+"""
+
+
+def run_sleeps(scenario, kind, argv=None, names=None, wait=True):
+    """Run with time.sleep patched and the sleep variable UNSET; return (rc, the recorded sleeps, stderr)."""
+    e = Env(scenario)
+    try:
+        e.env.pop("REPOS_RETRY_SLEEP_SECONDS", None)
+        rec = e.t / "rec.json"
+        e.env.update(SCRIPTS=str(ROOT / "scripts"), KIND=kind, ARGV=json.dumps(argv or []), MUST_HOLD=ADMIN,
+                     NAMES=json.dumps(names or []), WAIT="1" if wait else "0", REC=str(rec))
+        p = subprocess.run([sys.executable, "-c", SLEEP_DRIVER], capture_output=True, text=True, env=e.env, timeout=60)
+        return p.returncode, (json.loads(rec.read_text()) if rec.exists() else None), p.stderr
+    finally:
+        e.close()
+
+
+def more_cases():
+    """Review S4, M1, M2, M6 and the shell form of list_accounts."""
+    cmdline = ["run", "--for", "W1", "--email", RUN_EMAIL, "--", "cmd", "x"]
+    # S4: the helper really sleeps 20 s between tries: 21 sleeps, none when accepted at once or not waiting
+    rc, rec, err = run_sleeps([NOT_FOUND], "run", cmdline)
+    check("sleeps: never accepted = 21 sleeps of 20 s (7 minutes)", rc == 1 and rec == [20.0] * 21, (rc, rec))
+    rc, rec, err = run_sleeps([OK], "run", cmdline)
+    check("sleeps: accepted on try 1 = no sleep", rc == 0 and rec == [], (rc, rec))
+    rc, rec, err = run_sleeps([NOT_FOUND] * 4 + [OK], "run", cmdline)
+    check("sleeps: accepted on try 5 = 4 sleeps", rc == 0 and rec == [20.0] * 4, (rc, rec))
+    miss = json.dumps([{"email": ADMIN}])
+    rc, rec, err = run_sleeps([{"rc": 0, "out": miss}], "wait", names=["payments-api-run"])
+    check("sleeps: wait_for_accounts never found = 21 sleeps of 20 s", rc == 1 and rec == [20.0] * 21, (rc, rec))
+    rc, rec, err = run_sleeps([{"rc": 0, "out": miss}], "wait", names=["payments-api-run"], wait=False)
+    check("sleeps: wait=False never sleeps", rc == 0 and rec == [], (rc, rec))
+
+    # M1: a generator passed as `names` is used up in round 1; the helper must still wait for the account
+    have = json.dumps([{"email": ADMIN}, {"email": RUN_EMAIL}])
+    rc, rec, err = run_sleeps([{"rc": 0, "out": miss}, {"rc": 0, "out": miss}, {"rc": 0, "out": have}], "wait",
+                              names=["payments-api-run"])
+    check("a generator as names: waits for the account, then returns", rc == 0 and len(rec) == 2, (rc, rec, err))
+
+    # M2: a command that is not installed is one line and exit 127, never a traceback
+    rc, out, err, calls = run_cli([OK], "run", "--for", "W1", "--email", RUN_EMAIL, "--", "no-such-command-here", "x")
+    check("missing command: one line, exit 127, no traceback",
+          rc == 127 and out == "" and "Traceback" not in err and err.startswith("error: register: cannot run no-such-command-here: ")
+          and len(err.strip().splitlines()) == 1, (rc, err))
+
+    # M6: one case for each surviving mutation
+    other_member = f"someone-else@{PROJECT}.iam.gserviceaccount.com"
+    w2text = {"rc": 1, "err": f"ERROR: Service account {other_member} does not exist.\n"}
+    rc, out, err, calls = run_cli([w2text], "run", "--for", "W2", "--email", RUN_EMAIL, "--member", SHARED_EMAIL, "--", "cmd", "x")
+    check("W2 needs the member's own email in the text: another account's text is not retried",
+          rc == 1 and len(calls) == 1, (rc, len(calls)))
+    both = {"rc": 1, "err": f"NOT_FOUND: {SHARED_EMAIL} does not exist\n"}
+    rc, out, err, calls = run_cli([both, OK], "run", "--for", "W1", "--for", "W2", "--email", RUN_EMAIL, "--member", SHARED_EMAIL,
+                                  "--", "cmd", "x")
+    check("W2 is named before W1 when both fit", progress(SHARED_EMAIL, "the member is not known yet", (1,))[0] in err, err)
+    noisy = {"rc": 1, "out": "PARTIAL STDOUT", "err": NOT_FOUND["err"]}
+    rc, out, err, calls = run_cli([noisy], *["run", "--for", "W1", "--email", RUN_EMAIL, "--", "cmd", "x"])
+    check("never accepted: the last refused attempt's stdout is not shown", rc == 1 and out == "", (rc, out))
+    rc, out, err, calls = run_fn([{"rc": 0, "out": '{"email": "x"}'}], "list")
+    check("list_accounts: an answer that is not a JSON list fails with the gcloud text",
+          rc == 1 and "error: register: gcloud iam service-accounts list failed: " in err and "Traceback" not in err, (rc, err))
+    rc, out, err, calls = run_fn([{"rc": 0, "out": "not json at all"}], "list")
+    check("list_accounts: an answer that is not JSON fails with the gcloud text", rc == 1 and "Traceback" not in err, (rc, err))
+
+    # the shell form: list-accounts
+    acct = lambda n, d=None, dn=None: dict({"email": f"{n}@{PROJECT}.iam.gserviceaccount.com"},
+                                           **({"description": d} if d is not None else {}),
+                                           **({"displayName": dn} if dn is not None else {}))
+    good = json.dumps([acct("repo-admin"), acct("payments-api-run", "[project-owned] x", "Pay")])
+    args = ["list-accounts", "--project", PROJECT, "--must-hold", ADMIN]
+    rc, out, err, calls = run_cli([{"rc": 0, "out": good, "err": "gcloud noise\n"}], *args)
+    check("list-accounts: the map as JSON on stdout, exit 0, nothing of gcloud's stderr on stdout",
+          rc == 0 and json.loads(out) == {"repo-admin": {"description": "", "display_name": ""},
+                                          "payments-api-run": {"description": "[project-owned] x", "display_name": "Pay"}}
+          and len(calls) == 1 and f"--project={PROJECT}" in calls[0], (rc, out, err))
+    trust = f"error: register: the live account list of {PROJECT} does not hold {ADMIN}: the read cannot be trusted"
+    rc, out, err, calls = run_cli([{"rc": 0, "out": json.dumps([acct("bare")])}], *args)
+    check("list-accounts: a list without must-hold: stderr text, exit 1, empty stdout", rc == 1 and trust in err and out == "", (rc, out, err))
+    rc, out, err, calls = run_cli([{"rc": 1, "err": "ERROR: denied\n"}], *args)
+    check("list-accounts: a refused call: its text, exit 1, one call",
+          rc == 1 and "gcloud iam service-accounts list failed: ERROR: denied" in err and len(calls) == 1 and out == "", (rc, err))
+    rc, out, err, calls = run_cli([OK], "list-accounts", "--project", PROJECT)
+    check("list-accounts: no --must-hold is a wrong command line, exit 2, nothing run", rc == 2 and calls == [], (rc, calls))
+    rc, out, err, calls = run_cli([OK], "list-accounts", "--must-hold", ADMIN)
+    check("list-accounts: no --project is a wrong command line, exit 2", rc == 2 and calls == [], (rc, calls))
+
+
 def main():
     if not WAIT.is_file():
         check("scripts/repos_wait.py exists", False, f"{WAIT} is missing")
     else:
         cases()
+        more_cases()
     print(f"repos_wait: {RAN} checks, {len(FAILURES)} failed")
     return 1 if FAILURES else 0
 

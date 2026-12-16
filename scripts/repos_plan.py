@@ -206,7 +206,16 @@ def accounts_mode(reg):
 
 
 def _json(value):
-    return json.dumps(value, default=str)
+    """The value as JSON for an error line; a value JSON cannot hold (a date as a key) is shown by repr."""
+    try:
+        return json.dumps(value, default=str)
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+def _nbytes(text):
+    """Length in UTF-8 bytes; a lone surrogate (a YAML escape can make one) counts as the 3 bytes it would take."""
+    return len(text.encode("utf-8", "surrogatepass"))
 
 
 def _deploy_entries(reg):
@@ -221,15 +230,16 @@ def _deploy_entries(reg):
 
 
 def _bad_account_list(value):
-    """None when `value` is a non-empty list of unique account names, else the thing to print (a JSON value)."""
+    """(False, None) when `value` is a non-empty list of unique account names, else (True, the thing to print).
+    The pair keeps "nothing wrong" apart from a bad value that is itself null (`invokers:` left empty, `[null]`)."""
     if not isinstance(value, list) or not value:
-        return value
+        return True, value
     seen = set()
     for item in value:
         if not isinstance(item, str) or not ACCOUNT_RE.fullmatch(item) or item in seen:
-            return item
+            return True, item
         seen.add(item)
-    return None
+    return False, None
 
 
 def validate_accounts_mode(reg):
@@ -263,8 +273,8 @@ def validate_accounts_mode(reg):
     passed = set()                                                              # rule 4
     for who, i, dep, keys in keyed:
         for k in keys:
-            bad = _bad_account_list(dep[k])
-            if bad is None:
+            broken, bad = _bad_account_list(dep[k])
+            if not broken:
                 passed.add((who, i, k))
                 continue
             text = f"deploys[{i}].{k} holds {_json(bad)}: want a non-empty list of unique short service account names"
@@ -297,8 +307,8 @@ def validate_accounts_mode(reg):
             errs.append(err(s["name"], "not the runtime or deploy account of a cloud_run in the register"))
     for s in sas:                                                               # rule 9
         desc = s.get("description")
-        if isinstance(desc, str) and len(desc.encode("utf-8")) > DESCRIPTION_LIMIT_BYTES:
-            errs.append(err(s["name"], f"description is {len(desc.encode('utf-8'))} bytes, the limit is "
+        if isinstance(desc, str) and _nbytes(desc) > DESCRIPTION_LIMIT_BYTES:
+            errs.append(err(s["name"], f"description is {_nbytes(desc)} bytes, the limit is "
                                        f"{DESCRIPTION_LIMIT_BYTES} in accounts: project-owned (Google allows 256 "
                                        "and the marker takes 16)"))
     for s in sas:                                                               # rule 10
@@ -506,10 +516,41 @@ PLANNERS = {"register": plan_register, "create": plan_create,
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--feature", required=True)
+    ap.add_argument("--feature")
     ap.add_argument("--register", required=True)
     ap.add_argument("--state")
+    # two options for the shell steps of the mode `accounts: project-owned` (docs/repos-register.md 12.2); they
+    # replace inline `python3 -c`, which would put the caller's checkout on sys.path
+    ap.add_argument("--accounts-mode", action="store_true",
+                    help="print project-owned or an empty line; exit 0 whatever the register is")
+    ap.add_argument("--owned-names", action="store_true",
+                    help='print {"names": [...]} in the mode, {} without it (the second check before writing)')
     args = ap.parse_args(argv)
+    if args.accounts_mode:
+        try:
+            on = accounts_mode(load_register(args.register))
+        except Exception:                                       # unreadable counts as "without the key"
+            on = False
+        print(PROJECT_OWNED if on else "")
+        return 0
+    if args.owned_names:
+        try:
+            reg = load_register(args.register)
+            owned = {}
+            if accounts_mode(reg):
+                validate_core(reg)
+                validate_accounts_mode(reg)
+                names = {f"{d}-{s}" for _, _, dep in _deploy_entries(reg)
+                         for d in [dep.get("cloud_run")] if isinstance(d, str) for s in ("run", "deployer")}
+                owned = {"names": sorted(names)}
+        except PlanError as e:
+            for line in e.errors:
+                print(line, file=sys.stderr)
+            return 1
+        print(json.dumps(owned))
+        return 0
+    if not args.feature:
+        ap.error("the following arguments are required: --feature")
     try:
         if args.feature not in FEATURES:
             raise PlanError([err("register", f"unknown feature {args.feature!r}")])

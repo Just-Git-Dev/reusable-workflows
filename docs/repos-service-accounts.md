@@ -66,8 +66,13 @@ the warnings do not change the exit code, so a leftover account cannot block a b
 **The read must be trustworthy.** "None found" is only worth something if the list was complete. So in
 the mode the fetch step fails when the live list does not contain the workflow's own `service_account`:
 `error: register: the live account list of <project> does not hold <repo-admin email>: the read cannot be trusted`.
-The step reads the list through `repos_wait.list_accounts`, which makes this check and returns the
+The step reads the list through `repos_wait.py list-accounts --project <project> --must-hold <email>`
+(the shell form of `list_accounts`), which makes this check and returns the
 description and the display name ([§12.5](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation)).
+It learns the mode from `repos_plan.py --accounts-mode --register <file>` and writes `owned.json` with
+`repos_plan.py --owned-names --register <file>`; no step runs inline `python3 -c`.
+In the mode a description is compared and written without its trailing newlines (a YAML block text ends in one,
+which the apply step cannot carry), so a second run plans no update. Without the key nothing changes.
 `state.json` keeps today's shape, with only the accounts of this project in it. Without the key the step
 runs today's command. A register the step cannot read as YAML counts as "without the key" there: the Plan step
 refuses it, as today. F6 never waits: an account that is missing is one to create.
@@ -97,7 +102,7 @@ N is the number of `service_accounts:` entries, M the number of accounts in the 
 Without the mode F6 plans no `unregistered-account`. If a live account carries the marker all the same
 (the key was taken out of the register), a `report_only` run warns once per account, from the fetch
 step so that it shows even when the register is refused, and the exit code does not change:
-`::warning::<name> is marked [project-owned] but the register does not set defaults.accounts: project-owned`.
+`::warning::<name> is marked [project-owned] but the register cannot be read or does not set defaults.accounts: project-owned`.
 A normal run without the mode stays silent about it, as today.
 
 ## Modes

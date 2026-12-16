@@ -116,7 +116,7 @@ MODE_REG = (FIX / "register-mode.yaml").read_text()
 OFF_REG = (FIX / "register-off.yaml").read_text()
 OWNED = ["ledger-worker-deployer", "ledger-worker-run", "payments-api-deployer", "payments-api-run"]
 DEP_D = "CI deployer for payments-api only (owner: payments team, 2026-12-16)"
-WARN_OFF = "::warning::%s is marked [project-owned] but the register does not set defaults.accounts: project-owned"
+WARN_OFF = "::warning::%s is marked [project-owned] but the register cannot be read or does not set defaults.accounts: project-owned"
 WARN_UNREG = ("::warning::%s is marked [project-owned] but the register does not list it: add it to the "
               "register, or have a person delete it")
 
@@ -133,8 +133,12 @@ def wiring():
         s = step(n)
         check(f"'{n}' has an if on report_only", s is not None and "report_only" in str(s.get("if", "")), s and s.get("if"))
     check("Apply is skipped by report_only, the last step runs only with it",
-          step(APPLY) is not None and "!" in str(step(APPLY).get("if", "")) and "!" not in str(step(LAST).get("if", "")),
-          (step(APPLY) or {}).get("if"))
+          (step(APPLY) or {}).get("if") == "${{ !inputs.report_only }}"
+          and (step(LAST) or {}).get("if") == "${{ inputs.report_only }}", (step(APPLY) or {}).get("if"))
+    for n in (FETCH, PLAN):
+        check(f"'{n}' runs no inline python (the caller's checkout would reach sys.path)",
+              "python3 -c" not in body(n) and "python -c" not in body(n) and "python3 -" not in body(n).replace(".repos-src", ""),
+              body(n)[:200])
     for s in STEPS:
         r = s.get("run")
         check(f"no expression inside the run block of '{s.get('name')}'", r is None or "${{" not in r, r)
@@ -275,6 +279,42 @@ def apply_cases():
         check(f"apply, {label}: a -deployer write passes without the marker", r["rc"] == 0 and len(r["calls"]) == 1, (r["rc"], r["out"]))
 
 
+def owned_and_poison_cases():
+    # review S3: owned.json comes from the register, not from the plan: with every account already there
+    # the plan holds no create, and the four names must still be written
+    synced = {"service_accounts": [
+        {"name": "payments-api-run", "description": MK + "Cloud Run runtime identity of payments-api (owner: payments team, 2026-12-16)", "display_name": ""},
+        {"name": "payments-api-deployer", "description": MK + DEP_D, "display_name": ""},
+        {"name": "ledger-worker-run", "description": MK + "Cloud Run runtime identity of ledger-worker (owner: payments team, 2026-12-16)", "display_name": ""},
+        {"name": "ledger-worker-deployer", "description": MK + "CI deployer for ledger-worker only (owner: payments team, 2026-12-16)", "display_name": ""}]}
+    r = run_step(PLAN, {"repos.yaml": MODE_REG, "state.json": synced})
+    plan = json.loads(r["files"].get("plan.json", "null") or "null")
+    check("plan mode, accounts exist: no create in the plan", r["rc"] == 0 and plan and all(a["action"] != "create-service-account" for a in plan), (r["rc"], plan))
+    check("plan mode, accounts exist: owned.json still holds the four names (from the register, not the plan)",
+          json.loads(r["files"].get("owned.json", "null") or "null") == {"names": OWNED}, r["files"].get("owned.json"))
+
+    # review M6: the marker's trailing space counts: "[project-owned]x" is not marked, so no warning
+    r = run_step(FETCH, {"repos.yaml": OFF_REG}, live=[acct("repo-admin", "admin"), acct("no-space-aaaa-run", "[project-owned]x")],
+                 env={"REPORT_ONLY": "true"})
+    check("fetch off + report_only: a description without the marker's space is not marked", r["rc"] == 0 and "::warning" not in r["out"], r["out"])
+
+    # review S2: a root file named like a standard module in the caller's checkout changes nothing, in both layouts
+    poison = {n: 'raise RuntimeError("the caller\'s file was imported")\n' for n in ("json.py", "argparse.py", "pathlib.py", "re.py")}
+    live = [acct("repo-admin", "admin"), acct("payments-api-run", MK + "x", "Pay")]
+    cases = (("fetch off", FETCH, {"repos.yaml": OFF_REG}, {"REPORT_ONLY": "true"}),
+             ("fetch mode", FETCH, {"repos.yaml": MODE_REG}, {}),
+             ("plan off", PLAN, {"repos.yaml": OFF_REG, "state.json": json.loads((FIX / "state-off.json").read_text())}, {}),
+             ("plan mode", PLAN, {"repos.yaml": MODE_REG, "state.json": {"service_accounts": []}}, {}))
+    for label, name, files, env in cases:
+        clean = run_step(name, files, env=env, live=live)
+        dirty = run_step(name, dict(files, **poison), env=env, live=live)
+        keep = lambda x: {k: v for k, v in x["files"].items() if k in ("state.json", "plan.json", "owned.json")}
+        check(f"poisoned root files, {label}: the clean run succeeds", clean["rc"] == 0 and keep(clean), clean["out"])
+        check(f"poisoned root files, {label}: same rc, same files, same gcloud calls, same output",
+              dirty["rc"] == clean["rc"] and keep(dirty) == keep(clean) and dirty["calls"] == clean["calls"]
+              and dirty["out"] == clean["out"], (dirty["rc"], dirty["out"][-300:]))
+
+
 def last_cases():
     ins = act("in-sync", {})
     dr = act("drift", {"would": "create-service-account", "name": "a-bbbb-deployer"})
@@ -293,7 +333,7 @@ def last_cases():
 
 def main():
     wiring()
-    for fn in (fetch_cases, plan_cases, report_cases, apply_cases, last_cases):
+    for fn in (fetch_cases, plan_cases, report_cases, apply_cases, last_cases, owned_and_poison_cases):
         try:
             fn()
         except (SystemExit, Exception) as e:

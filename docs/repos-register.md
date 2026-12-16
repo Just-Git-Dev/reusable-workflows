@@ -883,7 +883,14 @@ register.
 **Validator rules.** `repos_plan.validate_accounts_mode(reg)` holds them and raises `PlanError`.
 `repos_plan.accounts_mode(reg)` returns `True` when `defaults.accounts` is exactly the string
 `project-owned`, else `False`; it never raises, whatever shape the register has, because the fetch
-steps call it before anything is validated. `validate_register_feature` calls the
+steps call it before anything is validated. For a shell step, two options of `repos_plan.py` (they need no
+`--feature`): `repos_plan.py --accounts-mode --register <file>` prints `project-owned` or an empty line and
+always exits `0`, also for a register it cannot read or parse (the fetch step treats that as "without the key",
+as today); `repos_plan.py --owned-names --register <file>` prints the JSON of the second check
+([F6](repos-service-accounts.md)): `{"names": [...]}` in the mode, `{}` without it, exit `1` with the
+`error:` lines when the register is refused. Both are run by path, never through `python3 -c`.
+A value of `also_deployed_by` or `invokers` that is null, empty or holds a non-string is rule 4's
+refusal (`holds null: ...`), never a crash. `validate_register_feature` calls the
 first before its JSON Schema check, so F1, F7, F8 and the env-up doctor get it and an error names the
 key. F5 and F6 call it themselves right after `validate_core`. F2, F3, F4 and F9 read none of these
 keys and do not judge them. The schema states the types too. Names match the whole string (a trailing newline is refused).
@@ -1098,6 +1105,14 @@ apply steps (shell).
 
 - `repos_wait.py numbers` prints `22 20` on stdout (the second number follows the environment variable),
   for env-up's verdict.
+- `repos_wait.py list-accounts --project <project> --must-hold <email>` is `list_accounts` for a shell
+  step: the map as one JSON object on stdout (`{"payments-api-run": {"description": "...", "display_name": "..."}}`),
+  every message on stderr, exit `0`; `1` for the two failures above; `2` for a wrong command line. It never waits.
+  A fetch step calls it by path, as `python3 .repos-src/scripts/repos_wait.py list-accounts ...`. **No workflow
+  step runs inline `python3 -c`**: it would put the caller's checkout on `sys.path`, where a root file named
+  `json.py` or `pathlib.py` is imported instead of the standard module. Scripts run by path only.
+- A command the helper cannot start (not installed) ends with one line, `error: register: cannot run <name>: <reason>`,
+  and exit `127`, never a traceback. `wait_for_accounts` takes any iterable of names.
 
 **Job limits.** F5 can wait twice (reads, then writes), and so can F8: under 20 minutes with the
 commands' own time, inside today's 30. F7 can wait four times (reads, act-as lines, the first new

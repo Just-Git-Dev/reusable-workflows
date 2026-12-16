@@ -144,7 +144,9 @@ def main(argv=None):
     marker = repos_protected.PROJECT_OWNED_MARKER if on else ""
     out = []
     for name, desc, dn, mode in entries:
-        desc = marker + desc
+        # in the mode a YAML block text ends in "\n", which the apply step cannot carry (`$(jq -r ...)` drops it):
+        # compare and write without it, or the same update would be planned on every run. Off stays v8.1.0.
+        desc = marker + (desc.rstrip("\n") if on else desc)
         if args.report_only:
             mode = "report"
         if name not in live:
@@ -155,7 +157,9 @@ def main(argv=None):
         cur = live[name]
         mine = []
         for field, want in (("description", desc), ("display_name", dn)):
-            if want is None or cur.get(field) == want:
+            have = cur.get(field)
+            if want is None or have == want or (on and field == "description" and isinstance(have, str)
+                                                and have.rstrip("\n") == want):
                 continue
             d = {"name": name, "field": field, "from": cur.get(field) or "", "to": want}
             mine.append(act("update-service-account", d) if mode == "enforce"

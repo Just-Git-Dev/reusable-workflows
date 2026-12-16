@@ -8,6 +8,7 @@ env-up try again when, and only when, Google gives one of three refusals:
 
     repos_wait.py run --for W1 [--for W2] [--for W3] --email <email> [--member <email>] -- <command...>
     repos_wait.py numbers                      # prints "22 20" (the second number follows the variable)
+    repos_wait.py list-accounts --project <project> --must-hold <email>     # list_accounts as JSON on stdout
 
 and, from Python, `list_accounts(project, must_hold)` and `wait_for_accounts(project, must_hold, names, wait)`.
 
@@ -85,7 +86,11 @@ def run_waiting(fors, email, member, command):
     """Run `command` with the waits in `fors`; return its exit code (stdout/stderr already forwarded)."""
     last = None
     for n in range(1, TRIES + 1):
-        p = subprocess.run(command, capture_output=True, text=True)
+        try:
+            p = subprocess.run(command, capture_output=True, text=True)
+        except OSError as e:                          # not installed, not executable: one line, not a traceback
+            say(f"error: register: cannot run {command[0]}: {e.strerror or e}")
+            return 127
         if p.returncode == 0:
             sys.stdout.write(p.stdout)
             sys.stdout.flush()
@@ -114,8 +119,12 @@ def run_waiting(fors, email, member, command):
 def list_accounts(project, must_hold):
     """{short name: {"description", "display_name"}} of this project's accounts. Exits 1 when the list cannot be
     read or does not hold `must_hold`: an incomplete list would make "none found" worthless. Never waits."""
-    p = subprocess.run(["gcloud", "iam", "service-accounts", "list", f"--project={project}", "--format=json"],
-                       capture_output=True, text=True)
+    try:
+        p = subprocess.run(["gcloud", "iam", "service-accounts", "list", f"--project={project}", "--format=json"],
+                           capture_output=True, text=True)
+    except OSError as e:
+        say(f"error: register: cannot run gcloud: {e.strerror or e}")
+        sys.exit(127)
     if p.returncode != 0:
         say("error: register: gcloud iam service-accounts list failed: " + (p.stderr.strip() or p.stdout.strip()))
         sys.exit(1)
@@ -144,6 +153,7 @@ def wait_for_accounts(project, must_hold, names, wait=True):
     """The map of `list_accounts` once every short name in `names` is in it; else the final message per missing
     name and exit 1. With wait=False: one read, whatever it found."""
     suffix = f"@{project}.iam.gserviceaccount.com"
+    names = list(names)                                # a generator would be used up by the first round
     for n in range(1, TRIES + 1):
         found = list_accounts(project, must_hold)
         missing = [x for x in names if x not in found]
@@ -169,6 +179,9 @@ def main(argv=None):
     r.add_argument("--email", required=True)
     r.add_argument("--member")
     sub.add_parser("numbers")
+    la = sub.add_parser("list-accounts")
+    la.add_argument("--project", required=True)
+    la.add_argument("--must-hold", required=True)
     command = []
     if "--" in argv:
         i = argv.index("--")
@@ -177,6 +190,9 @@ def main(argv=None):
     if args.cmd == "numbers":
         sleep = sleep_seconds()
         print(TRIES, int(sleep) if sleep == int(sleep) else sleep)
+        return 0
+    if args.cmd == "list-accounts":
+        print(json.dumps(list_accounts(args.project, args.must_hold)))
         return 0
     if not args.fors:
         ap.error("run needs at least one --for")

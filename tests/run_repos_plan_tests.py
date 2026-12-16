@@ -1193,6 +1193,85 @@ def mode_schema_states_the_three_keys():
 
 
 @case
+def mode_rule4_null_and_non_string_members_are_refused_not_a_crash():
+    """Review S1: `invokers:` left empty, `[null]` and any non-string member give rule 4's text."""
+    tail = "want a non-empty list of unique short service account names"
+    for key in ("invokers", "also_deployed_by"):
+        for val, shown in ((None, "null"), ([None], "null"), ([1], "1"), ([{"a": 1}], '{"a": 1}'),
+                           ([["x"]], '["x"]'), ([True], "true"), (["good-name-aa", None], "null")):
+            r = with_deploy(**{key: val}) if val is not None else mode_reg()
+            if val is None:
+                r["repos"][0]["deploys"][0][key] = None
+            r["repos"][0]["deploys"][0].pop("public")
+            want = f"error: payments-api: deploys[0].{key} holds {shown}: {tail}"
+            got = [l for l in mode_errors(r) if f".{key} holds" in l]
+            assert got == [want], (key, val, got)
+    # every caller of the validator: F1 and F6 print the line and exit 1, with no traceback
+    r = with_deploy(invokers=[None])
+    r["repos"][0]["deploys"][0].pop("public")
+    for feature, state in (("register", None), ("service-accounts", {"service_accounts": []})):
+        rc, out, err = run_any(feature, r, state)
+        assert rc == 1 and out == "" and "Traceback" not in err, (feature, rc, err)
+        assert "deploys[0].invokers holds null: want a non-empty list" in err, (feature, err)
+    r["repos"][0]["deploys"][0]["also_deployed_by"] = None
+    rc, out, err = run_any("register", r, None)
+    assert rc == 1 and "Traceback" not in err and "also_deployed_by holds null" in err, err
+
+
+@case
+def mode_validator_survives_a_date_key_and_a_lone_surrogate():
+    """Review M4: a mapping with a date key, and a description with a lone surrogate, give lines, not a crash."""
+    import datetime
+    r = with_deploy(invokers={datetime.date(2026, 1, 1): 1})
+    r["repos"][0]["deploys"][0].pop("public")
+    assert any("deploys[0].invokers holds" in l for l in mode_errors(r)), mode_errors(r)
+    r = mode_reg()
+    r["service_accounts"][0]["description"] = "bad \ud800 text"
+    mode_errors(r)
+    r["service_accounts"][0]["description"] = "[project-owned] \ud800"
+    assert any("must not start with [project-owned]" in l for l in mode_errors(r))
+
+
+@case
+def mode_accounts_mode_option_prints_the_mode_and_never_fails():
+    sa = ROOT / "scripts" / "repos_plan.py"
+
+    def probe(register):
+        p = subprocess.run([sys.executable, str(sa), "--accounts-mode", "--register", str(register)],
+                           capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+    assert probe(_write(mode_reg(), ".yaml")) == (0, "project-owned\n", "")
+    assert probe(_write(mode_reg(defaults={"mode": "enforce"}), ".yaml")) == (0, "\n", "")
+    assert probe(_write(mode_reg(defaults={"accounts": "other"}), ".yaml")) == (0, "\n", "")
+    bad = WORK / "broken.yaml"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("{ not: [yaml")
+    assert probe(bad) == (0, "\n", ""), probe(bad)
+    assert probe(WORK / "missing.yaml") == (0, "\n", "")
+    bad.write_bytes(b"\xff\xfe\x00 not utf-8")
+    assert probe(bad) == (0, "\n", "")
+    for odd in ([], "text", 7):
+        assert probe(_write(odd, ".yaml")) == (0, "\n", ""), odd
+
+
+@case
+def mode_owned_names_option_is_the_register_not_the_plan():
+    sa = ROOT / "scripts" / "repos_plan.py"
+
+    def owned(register):
+        p = subprocess.run([sys.executable, str(sa), "--owned-names", "--register", str(_write(register, ".yaml"))],
+                           capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+    rc, out, err = owned(mode_reg())
+    assert rc == 0 and json.loads(out) == {"names": ["ledger-worker-deployer", "ledger-worker-run",
+                                                      "payments-api-deployer", "payments-api-run"]}, (rc, out, err)
+    rc, out, err = owned(mode_reg(defaults={"mode": "enforce"}))
+    assert rc == 0 and json.loads(out) == {}, (rc, out)
+    rc, out, err = owned(with_deploy(invokers=["x"]))
+    assert rc == 1 and out == "" and "deploys[0].invokers holds" in err, (rc, out, err)
+
+
+@case
 def mode_wait_helper_exists():
     assert (ROOT / "scripts" / "repos_wait.py").is_file()
 
