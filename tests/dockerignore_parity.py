@@ -17,8 +17,9 @@ claims otherwise about its presence. A path NOT in that list must arrive with it
 A case whose ignore file Docker rejects must be refused by `parse_ignore` as well; a case Docker
 accepts must not be refused. The patterns that are refused on purpose are checked without a build.
 
-A control runs a deliberately wrong matcher (one that excludes nothing) through the same judge and
-requires it to be caught. The run fails when it builds no case at all.
+Two controls run a deliberately wrong matcher through the same judge and require it to be caught: one
+that excludes nothing, and the plausible rule "the last line that matches the path or a parent wins".
+The run fails when it builds no case at all.
 
 The Dockerfile sits outside the context, except in one case where it is inside and excluded.
 
@@ -339,6 +340,23 @@ def wrong_matcher(entries, patterns):
     return sorted((p for p, _ in entries), key=os.fsencode)
 
 
+def last_match_matcher(key):
+    """The second control: "the last line that matches the path or any parent of it wins"."""
+    def matcher(entries, patterns):
+        kept = []
+        for path, _ in entries:
+            parts = path.split("/")
+            chain = ["/".join(parts[:k]) for k in range(1, len(parts) + 1)]
+            excluded = False
+            for p in patterns:
+                if any(p.match(c) for c in chain):
+                    excluded = not p.exclusion
+            if not excluded:
+                kept.append(path)
+        return sorted(kept, key=os.fsencode)
+    return matcher
+
+
 def version_line(cmd, pattern):
     r = subprocess.run(cmd, capture_output=True, text=True)
     m = re.search(pattern, r.stdout + r.stderr, re.I | re.M)
@@ -386,6 +404,11 @@ def main():
               if judge(key, c, matcher=wrong_matcher)[0] and "harness" not in c]
     check(f"control: a matcher that excludes nothing is caught in {len(caught)} of {len(built)} cases",
           len(caught) >= 1 and "docs" in caught, caught)
+
+    caught = [c["name"] for c in built
+              if judge(key, c, matcher=last_match_matcher(key))[0] and "harness" not in c]
+    check(f"control: the last-match rule is caught in {len(caught)} of {len(built)} cases",
+          "star-bang-nested-then-parent" in caught, caught)
 
     check(f"at least one case was built, built {len(built)}", len(built) > 0)
     print(f"\n{CASES} cases, {len(FAILURES)} failed")

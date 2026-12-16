@@ -164,12 +164,11 @@ file under the context, in either direction, and names the first one. Directorie
 opened, so they are not part of this check.
 
 **Accepted:** plain names, `*`, `**`, `?`, `!` lines and `#` comments. Letter case counts. Lines
-end at a line feed, and a carriage return before it is dropped. A form feed or any other
-character inside a line is part of the pattern.
+end at a line feed, and a carriage return before it is dropped.
 
 **Refused**, with the line number: a character class (`[`), a backslash escape, a lone `]`, a bare
-`!`, and a wildcard in the same pattern as `{n}` or `{n,m}`, which cannot be matched exactly as
-Docker does.
+`!`, a control character inside a pattern (Docker fails the build on both), and a wildcard in the
+same pattern as `{n}` or `{n,m}`, which cannot be matched exactly as Docker does.
 
 **A known limit.** A Dockerfile that names its own frontend with `# syntax=` may read the ignore
 file differently from the default one. Only the default frontend is tested.
@@ -247,7 +246,6 @@ output written**. A message escapes `%`, carriage return and line feed. The refu
   sent, and requires the matcher's list to be the same. It runs only in CI, in the `buildx-live`
   job.
 
-The statements on this page about what Docker does come from reading the source of BuildKit, its
-`fsutil` library and its `patternmatcher` library. They have not been run: until
-`tests/dockerignore_parity.py` has passed in CI they are unconfirmed, and the action is not
-released.
+The matcher is ported from the source of BuildKit v0.35.2 and the versions of `fsutil` and
+`patternmatcher` it pins. The comparison runs against the current stable BuildKit on every CI run,
+so a change in Docker's behaviour on any case of the corpus turns that job red.

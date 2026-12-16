@@ -393,14 +393,21 @@ def _():
     assert isinstance(out, list)
 
 
-@case("lines end at LF only: a CR before it is dropped, a CR, form feed or U+2028 inside stays")
+@case("lines end at LF only: a CR before it is dropped, U+2028 inside stays, a control character is refused")
 def _():
     t = ents("docs/a", "app/b")
     assert KEY.docker_list(t, KEY.parse_ignore("docs\r\napp\r\n")) == KEY.docker_list(t, KEY.parse_ignore("docs\napp\n"))
-    for sep in ("\r", "\x0c", " "):
-        paths = [f"a{sep}b", "a", "b"]
-        got = listed(f"a{sep}b\n", *paths)
-        assert got == sorted(["a", "b"], key=os.fsencode), (repr(sep), got)
+    got = listed("a b\n", "a b", "a", "b")
+    assert got == ["a", "b"], got
+    # At the ends of a line Docker trims a form feed; anywhere else a control character fails its build.
+    assert listed("docs\x0c\n", "docs", "app") == ["app"]
+    for text in ("ok\na\rb\n", "ok\na\x0cb\n", "ok\n\x1cdocs\x1c\n", "ok\na\x7fb\n"):
+        try:
+            KEY.parse_ignore(text)
+        except KEY.KeyRefused as e:
+            assert "line 2" in str(e), (repr(text), str(e))
+        else:
+            raise AssertionError(f"accepted {text!r}")
 
 
 @case("letter case counts")

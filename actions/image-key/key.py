@@ -157,7 +157,8 @@ def parse_ignore(text):
     """The patterns Docker would build from this ignore file, or KeyRefused naming the line.
 
     Lines end at LF; a CR before it is dropped; a BOM on the first line is dropped. Refused: a
-    character class, a backslash, a lone `]` and a bare `!` (which Docker itself rejects).
+    character class, a backslash, a lone `]`, and what Docker itself rejects: a bare `!` and an
+    ASCII control character left in a pattern after trimming.
     """
     pats = []
     lines = text.split("\n")
@@ -191,6 +192,8 @@ def parse_ignore(text):
         for bad, what in (("[", "a character class `[`"), ("]", "a lone `]`"), ("\\", "a backslash escape")):
             if bad in p:
                 raise KeyRefused(f"line {n}: {what} is not supported; write the names out or use *, ** and ?")
+        if _has_control(p):
+            raise KeyRefused(f"line {n}: a control character in a pattern makes Docker fail the build; remove it")
         pats.append(_Pattern(p, exclusion, n))
     return pats
 
