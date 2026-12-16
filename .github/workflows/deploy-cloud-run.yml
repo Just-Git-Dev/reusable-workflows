@@ -235,6 +235,27 @@ on:
         type: number
         required: false
         default: 400
+      github_environment:
+        description: >-
+          The GitHub Environment of the calling repo the job runs in (v8.2.0). Empty = none, as
+          before. Not the same as `environment`, which is only the label of the Deployment record.
+        type: string
+        required: false
+        default: ''
+      reuse_existing_image:
+        description: >-
+          With build_only (v8.2.0): if image_tag is already in the registry, use that image and do not
+          build. Needs image_tag and also_tag_latest: false.
+        type: boolean
+        required: false
+        default: false
+      release_tag:
+        description: >-
+          A second tag, vX.Y.Z, for the same image (v8.2.0). Refused when it already names another
+          image: a released tag is never moved. Needs reuse_existing_image.
+        type: string
+        required: false
+        default: ''
     outputs:
       image:
         description: 'Fully-qualified image reference that was built (the input digest reference when image is set).'
@@ -242,6 +263,11 @@ on:
       service_url:
         description: 'Cloud Run service URL after the deploy.'
         value: ${{ jobs.deploy.outputs.service_url }}
+      image_digest:
+        description: >-
+          The image's digest alone, sha256:<64 hex>, no registry path (v8.2.0). Empty on a dry run that
+          would have built: nothing was pushed.
+        value: ${{ jobs.deploy.outputs.image_digest }}
 
 permissions:
   contents: read
@@ -249,8 +275,10 @@ permissions:
 concurrency:
   # Never cancel an in-flight deploy of the same service. build_only runs mutate
   # nothing, so they key per-commit instead — a `main` build must not queue
-  # behind (or serialise with) a production roll of the same service.
-  group: deploy-cloud-run-${{ inputs.gcp_project }}-${{ inputs.build_only && format('build-{0}', github.sha) || inputs.service }}
+  # behind (or serialise with) a production roll of the same service. With
+  # reuse_existing_image the key is the image and tag instead, so two images
+  # never wait for each other and one image is never built twice at once.
+  group: deploy-cloud-run-${{ inputs.gcp_project }}-${{ inputs.build_only && (inputs.reuse_existing_image && format('image-{0}/{1}:{2}', inputs.gar_repo, inputs.image_name, inputs.image_tag) || format('build-{0}', github.sha)) || inputs.service }}
   cancel-in-progress: false
 
 env:
@@ -267,10 +295,15 @@ jobs:
       deployments: write
     name: build · push · ${{ inputs.build_only && 'build-only' || inputs.deploy_mode }}
     runs-on: ubuntu-latest
+    # The calling repo's Environment, or none. The object form switches off the deployment GitHub
+    # would write for the job: the only record is this workflow's own (docs/deploy-cloud-run.md,
+    # "Running in a GitHub Environment"). Null, not '', when empty: GitHub does not document ''.
+    environment: ${{ inputs.github_environment != '' && fromJSON(format('{{"name":{0},"deployment":false}}', toJSON(inputs.github_environment))) || null }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     outputs:
       image: ${{ steps.ref.outputs.image }}
       service_url: ${{ steps.url.outputs.url }}
+      image_digest: ${{ steps.reuse.outputs.digest || steps.verify.outputs.digest || (!inputs.dry_run && steps.build.outputs.digest) || '' }}
     defaults:
       run:
         shell: bash
@@ -291,7 +324,48 @@ jobs:
           IMAGE: ${{ inputs.image }}
           DOCKER_TARGET: ${{ inputs.docker_target }}
           BUILD_ARGS: ${{ inputs.build_args }}
+          REUSE_EXISTING: ${{ inputs.reuse_existing_image }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          GH_ENVIRONMENT: ${{ inputs.github_environment }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          ENFORCE_FORWARD_ONLY: ${{ inputs.enforce_forward_only }}
         run: |
+          # v8.2.0: refused before login, so nothing is read or written for a bad setting.
+          if [ "$REUSE_EXISTING" = "true" ]; then
+            if [ "$BUILD_ONLY" != "true" ]; then
+              echo "::error::reuse_existing_image needs build_only: true" >&2
+              exit 1
+            fi
+            if [ -z "$IN_TAG" ]; then
+              echo "::error::reuse_existing_image needs image_tag: a branch name as the tag would reuse an old image for new code" >&2
+              exit 1
+            fi
+            if [ "$ALSO_LATEST" = "true" ]; then
+              echo "::error::reuse_existing_image needs also_tag_latest: false: a reused image may be older than :latest" >&2
+              exit 1
+            fi
+          fi
+          if [ -n "$RELEASE_TAG" ]; then
+            if [ "$REUSE_EXISTING" != "true" ]; then
+              echo "::error::release_tag needs reuse_existing_image: true" >&2
+              exit 1
+            fi
+            if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::release_tag '$RELEASE_TAG' is not vX.Y.Z" >&2
+              exit 1
+            fi
+            if [ "$RELEASE_TAG" = "$IN_TAG" ]; then
+              echo "::error::release_tag and image_tag are the same" >&2
+              exit 1
+            fi
+          fi
+          # Forward-only reads this workflow's own deployment records under `environment`. An Environment of
+          # the same name would also get GitHub's own records, which it would read as live.
+          if [ -n "$GH_ENVIRONMENT" ] && [ "$BUILD_ONLY" != "true" ] && [ "$ENFORCE_FORWARD_ONLY" = "true" ] \
+             && [ "$(printf '%s' "$ENVIRONMENT" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$GH_ENVIRONMENT" | tr '[:upper:]' '[:lower:]')" ]; then
+            echo "::error::environment and github_environment are both '$ENVIRONMENT'. Forward-only would read GitHub's own deployments as live. Use another label for environment." >&2
+            exit 1
+          fi
           if [ -n "$IMAGE" ]; then
             if [ "$BUILD_ONLY" = "true" ]; then
               echo "::error::'image' (deploy a prebuilt image) cannot be combined with build_only: true" >&2
@@ -469,16 +543,93 @@ jobs:
           fi
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
+      # v8.2.0, docs/deploy-cloud-run.md "Build once, reuse on a re-run". After login and before any
+      # build: read image_tag and release_tag, decide build or reuse, and refuse a release tag that
+      # would move. Only a "not found" answer means absent (same match as promote-image); any other
+      # failed read stops the run, with nothing written.
+      - name: Read existing tags
+        id: reuse
+        if: ${{ inputs.reuse_existing_image }}
+        env:
+          REGION: ${{ inputs.gcp_region }}
+          PROJECT: ${{ inputs.gcp_project }}
+          GAR_REPO: ${{ inputs.gar_repo }}
+          IMAGE_NAME: ${{ inputs.image_name }}
+          IMAGE_TAG: ${{ steps.ref.outputs.tag }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          BASE="${REGION}-docker.pkg.dev/${PROJECT}/${GAR_REPO}/${IMAGE_NAME}"
+          ERR="${RUNNER_TEMP}/tag-read.err"
+          # Sets TAG_DIGEST: the digest the tag is on, or '' when the registry says it is not there.
+          read_tag() {
+            if TAG_DIGEST="$(gcloud artifacts docker images describe "${BASE}:$1" \
+                               --format='value(image_summary.digest)' 2>"$ERR")"; then
+              if [ -z "$TAG_DIGEST" ]; then
+                echo "::error::could not read tag $1 (not a \"not found\" answer). Nothing was written." >&2
+                exit 1
+              fi
+            elif grep -qiE 'not found|does not exist|NOT_FOUND|manifest unknown' "$ERR"; then
+              TAG_DIGEST=""
+            else
+              echo "::error::could not read tag $1 (not a \"not found\" answer). Nothing was written." >&2
+              head -c 300 "$ERR" >&2
+              exit 1
+            fi
+          }
+          read_tag "$IMAGE_TAG"
+          IMG_DIGEST="$TAG_DIGEST"
+          REL_DIGEST=""
+          if [ -n "$RELEASE_TAG" ]; then
+            read_tag "$RELEASE_TAG"
+            REL_DIGEST="$TAG_DIGEST"
+          fi
+          refuse() {
+            echo "::error::release_tag $RELEASE_TAG already exists on $REL_DIGEST, not on $IMAGE_TAG (${IMG_DIGEST:-absent}). A released tag is never moved. Nothing was written." >&2
+            exit 1
+          }
+          REUSE=false
+          ADD=false
+          if [ -n "$IMG_DIGEST" ]; then
+            REUSE=true
+            if [ -n "$RELEASE_TAG" ]; then
+              if [ -z "$REL_DIGEST" ]; then
+                ADD=true
+              elif [ "$REL_DIGEST" != "$IMG_DIGEST" ]; then
+                refuse
+              fi
+            fi
+          elif [ -n "$RELEASE_TAG" ]; then
+            if [ -n "$REL_DIGEST" ]; then
+              refuse
+            fi
+            ADD=true
+          fi
+          if [ "$DRY_RUN" = "true" ]; then P="DRY RUN — would"; else P="::notice::will"; fi
+          if [ "$REUSE" = "true" ]; then
+            echo "$P reuse ${BASE}:${IMAGE_TAG} on ${IMG_DIGEST} and not build."
+          else
+            echo "$P build and push ${BASE}:${IMAGE_TAG} (not in the registry)."
+          fi
+          if [ "$ADD" = "true" ]; then
+            echo "$P add tag ${RELEASE_TAG} to ${IMG_DIGEST:-the pushed digest}."
+          fi
+          {
+            echo "reuse=$REUSE"
+            echo "add_release=$ADD"
+            if [ "$REUSE" = "true" ]; then echo "digest=$IMG_DIGEST"; fi
+          } >> "$GITHUB_OUTPUT"
+
       - name: Configure docker for Artifact Registry
-        if: ${{ inputs.image == '' }}
+        if: ${{ inputs.image == '' && steps.reuse.outputs.reuse != 'true' }}
         run: gcloud auth configure-docker "${{ inputs.gcp_region }}-docker.pkg.dev" --quiet
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: ${{ inputs.image == '' }}
+        if: ${{ inputs.image == '' && steps.reuse.outputs.reuse != 'true' }}
 
       - name: Build & push image
         id: build
-        if: ${{ inputs.image == '' }}
+        if: ${{ inputs.image == '' && steps.reuse.outputs.reuse != 'true' }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ inputs.context }}
@@ -495,6 +646,48 @@ jobs:
           # Empty string ⇒ build-push-action's list input parses to no entries ⇒ no cache.
           cache-from: ${{ inputs.build_cache && 'type=gha' || '' }}
           cache-to: ${{ inputs.build_cache && 'type=gha,mode=max' || '' }}
+
+      # v8.2.0: the release tag is added on the DIGEST (the pushed one, or the reused one), never on
+      # the image tag, and read back. `tags add` moves an existing tag by deleting and recreating it,
+      # so the tag is read once more right before: a released tag is never moved.
+      - name: Add release tag
+        id: relt
+        if: ${{ inputs.release_tag != '' && !inputs.dry_run && steps.reuse.outputs.add_release == 'true' }}
+        env:
+          REGION: ${{ inputs.gcp_region }}
+          PROJECT: ${{ inputs.gcp_project }}
+          GAR_REPO: ${{ inputs.gar_repo }}
+          IMAGE_NAME: ${{ inputs.image_name }}
+          IMAGE_TAG: ${{ steps.ref.outputs.tag }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          DIGEST: ${{ steps.reuse.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          BASE="${REGION}-docker.pkg.dev/${PROJECT}/${GAR_REPO}/${IMAGE_NAME}"
+          ERR="${RUNNER_TEMP}/tag-add.err"
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::no image digest to put release_tag $RELEASE_TAG on (got '$DIGEST'). Nothing was written." >&2
+            exit 1
+          fi
+          if NOW="$(gcloud artifacts docker images describe "${BASE}:${RELEASE_TAG}" \
+                      --format='value(image_summary.digest)' 2>"$ERR")" && [ -n "$NOW" ]; then
+            if [ "$NOW" != "$DIGEST" ]; then
+              echo "::error::release_tag $RELEASE_TAG already exists on $NOW, not on $IMAGE_TAG ($DIGEST). A released tag is never moved. Nothing was written." >&2
+              exit 1
+            fi
+            echo "::notice::release_tag $RELEASE_TAG is already on $DIGEST."
+            exit 0
+          elif ! grep -qiE 'not found|does not exist|NOT_FOUND|manifest unknown' "$ERR"; then
+            echo "::error::could not read tag $RELEASE_TAG (not a \"not found\" answer). Nothing was written." >&2
+            head -c 300 "$ERR" >&2
+            exit 1
+          fi
+          gcloud artifacts docker tags add "${BASE}@${DIGEST}" "${BASE}:${RELEASE_TAG}"
+          if ! GOT="$(gcloud artifacts docker images describe "${BASE}:${RELEASE_TAG}" \
+                        --format='value(image_summary.digest)')" || [ "$GOT" != "$DIGEST" ]; then
+            echo "::error::release_tag $RELEASE_TAG is not on $DIGEST after the add (read back: '${GOT:-nothing}')." >&2
+            exit 1
+          fi
+          echo "::notice::release_tag $RELEASE_TAG added on $DIGEST."
 
       # The secret-looking rule is the PR-time lint's own file at this workflow's version
       # (docs/deploy-env-lint.md rule 7), so the lint and the deploy cannot disagree.
