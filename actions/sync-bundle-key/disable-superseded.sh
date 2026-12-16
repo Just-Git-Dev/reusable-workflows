@@ -21,6 +21,30 @@
 # roles/logging.viewer nor roles/run.viewer. See DECISIONS.md 2026-08-17.
 set -eo pipefail
 
+# Every Cloud Run call goes through this function. With run_service_account set (RUN_SERVICE_ACCOUNT)
+# it runs under the second login's credentials file for that one command and never falls back to the
+# first login. Empty = plain gcloud, as before v8.2.0. docs/sync-bundle-key.md "Two logins".
+# 0 when run_service_account is not in use or its credentials file is there. Otherwise prints the error
+# on stdout and returns 1. Called first by roll, keep-set and undo, because their gcloud calls send
+# stderr to files and would hide the message.
+run_login_ready() {
+  [ -n "${RUN_SERVICE_ACCOUNT:-}" ] || return 0
+  if [ -z "${RUN_CREDENTIALS_FILE:-}" ] || [ ! -s "$RUN_CREDENTIALS_FILE" ]; then
+    echo "::error::run_service_account is set but its credentials file is missing. Refusing to use service_account for a Cloud Run call."
+    return 1
+  fi
+}
+run_gcloud() {
+  if [ -z "${RUN_SERVICE_ACCOUNT:-}" ]; then
+    gcloud "$@"
+    return
+  fi
+  run_login_ready >&2 || return 1
+  CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$RUN_CREDENTIALS_FILE" gcloud "$@"
+}
+
+run_login_ready || exit 1
+
 case "$KEEP_ENABLED_COUNT" in
   ''|*[!0-9]*)
     echo "::error::keep_enabled_count must be a non-negative integer (got '$KEEP_ENABLED_COUNT')."
@@ -66,7 +90,7 @@ PINS_JQ='def pins($s): . as $r
                | select(.name == $s) | .key | tostring | sub("^.*/"; "")] );'
 # No --region: list every region the project uses; the label carries each one's region.
 LOC='metadata.labels."cloud.googleapis.com/location"'
-gcloud --project="$GCP_PROJECT" run services list \
+run_gcloud --project="$GCP_PROJECT" run services list \
   --format="value(metadata.name,${LOC})" </dev/null > /tmp/consumers.raw 2> /tmp/consumers.err
 # An all-region list that skipped a region ("did not respond ... may be incomplete") would
 # hide that region's consumers from the keep-set: refuse, disable nothing.
@@ -86,10 +110,10 @@ awk -F'\t' -v r="$GCP_REGION" 'NF && $1 != "" { print $1 "\t" ($2 == "" ? r : $2
   /tmp/consumers.raw | sort -u > /tmp/consumers.txt
 while IFS=$'\t' read -r svc reg; do
   [ -n "$svc" ] || continue
-  gcloud --project="$GCP_PROJECT" run services describe "$svc" \
+  run_gcloud --project="$GCP_PROJECT" run services describe "$svc" \
     --region="$reg" --format=json </dev/null > /tmp/service.json
   [ -s /tmp/service.json ] || echo '{}' > /tmp/service.json
-  gcloud --project="$GCP_PROJECT" run revisions list --service="$svc" \
+  run_gcloud --project="$GCP_PROJECT" run revisions list --service="$svc" \
     --region="$reg" \
     --sort-by=~metadata.creationTimestamp --limit=50 --format=json \
     </dev/null > /tmp/revisions.json
@@ -109,7 +133,7 @@ while IFS=$'\t' read -r svc reg; do
          | select(. != "")' /tmp/service.json | sort -u > /tmp/live.txt
   while read -r rev; do
     [ -n "$rev" ] || continue
-    gcloud --project="$GCP_PROJECT" run revisions describe "$rev" \
+    run_gcloud --project="$GCP_PROJECT" run revisions describe "$rev" \
       --region="$reg" --format=json </dev/null > /tmp/rev.json
     [ -s /tmp/rev.json ] || echo '{}' > /tmp/rev.json
     jq -r --arg s "$BUNDLE_SECRET" "
@@ -117,7 +141,7 @@ while IFS=$'\t' read -r svc reg; do
       pins(\$s)[] | select(test(\"^[0-9]+\$\"))" /tmp/rev.json >> /tmp/keep.txt
   done < /tmp/live.txt
 done < /tmp/consumers.txt
-gcloud --project="$GCP_PROJECT" run jobs list \
+run_gcloud --project="$GCP_PROJECT" run jobs list \
   --format="value(metadata.name,${LOC})" </dev/null > /tmp/jobs.raw 2> /tmp/jobs.err
 cat /tmp/jobs.err >&2
 if grep -qiE 'did not respond|may be incomplete' /tmp/jobs.err; then
@@ -128,7 +152,7 @@ awk -F'\t' -v r="$GCP_REGION" 'NF && $1 != "" { print $1 "\t" ($2 == "" ? r : $2
   /tmp/jobs.raw | sort -u > /tmp/jobs.txt
 while IFS=$'\t' read -r job reg; do
   [ -n "$job" ] || continue
-  gcloud --project="$GCP_PROJECT" run jobs describe "$job" \
+  run_gcloud --project="$GCP_PROJECT" run jobs describe "$job" \
     --region="$reg" --format=json </dev/null > /tmp/job.json
   [ -s /tmp/job.json ] || echo '{}' > /tmp/job.json
   jq -r --arg s "$BUNDLE_SECRET" "

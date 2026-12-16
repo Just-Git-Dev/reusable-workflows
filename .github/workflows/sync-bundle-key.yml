@@ -51,6 +51,13 @@ on:
         description: 'Service account email to impersonate via WIF.'
         type: string
         required: true
+      run_service_account:
+        description: >-
+          Added in v8.2.0. A second service account, same wif_provider, that makes every Cloud Run
+          call; service_account then only touches Secret Manager. Empty = one account, as before.
+        type: string
+        required: false
+        default: ''
       bundle_secret:
         description: 'Secret Manager bundle secret name.'
         type: string
@@ -126,6 +133,14 @@ on:
         type: string
         required: false
         default: 'deploy/secret-keys.txt'
+      secret_name_prefix:
+        description: >-
+          Added in v8.2.0. Read each listed key from the secret <prefix><KEY>, e.g. STAGE_ makes
+          DB_PASSWORD come from STAGE_DB_PASSWORD; an unprefixed secret is never read. Upper case,
+          ending in an underscore; needs payload_source environment. Empty = off.
+        type: string
+        required: false
+        default: ''
       remove_keys:
         description: >-
           CSV of key names to remove from the bundle. The only way a key leaves it (the sync is
@@ -226,6 +241,7 @@ jobs:
           gcp_region: ${{ inputs.gcp_region }}
           wif_provider: ${{ inputs.wif_provider }}
           service_account: ${{ inputs.service_account }}
+          run_service_account: ${{ inputs.run_service_account }}
           bundle_secret: ${{ inputs.bundle_secret }}
           mount_path: ${{ inputs.mount_path }}
           services_csv: ${{ inputs.services_csv }}
@@ -237,6 +253,7 @@ jobs:
           require_branch_policy: ${{ inputs.require_branch_policy }}
           payload_source: ${{ inputs.payload_source }}
           secret_keys_file: ${{ inputs.secret_keys_file }}
+          secret_name_prefix: ${{ inputs.secret_name_prefix }}
           remove_keys: ${{ inputs.remove_keys }}
           pin_versions: ${{ inputs.pin_versions }}
           keep_enabled_count: ${{ inputs.keep_enabled_count }}
