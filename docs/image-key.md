@@ -200,14 +200,17 @@ is not pinned by digest (`@sha256:` and 64 hex digits):
 - in the `# syntax=` line, in the other forms Docker accepts for it (`// syntax=`, a JSON `"syntax"`
   key, and any of them after a `#!` line), and in a `BUILDKIT_SYNTAX` build argument.
 
-Not counted: stage names, `scratch`, and a numeric `--from`. A `FROM` sees only the stages above
+Not counted: stage names, `scratch`, and a number in `COPY --from`. A `FROM` sees only the stages above
 it. The text of a heredoc is not read. `# escape=` is honoured. A reference built from an `ARG` is
 counted as unpinned, because its value is not in the file. One error lists every reference found.
 
-Lines, quotes, flags and heredocs are read with rules ported from BuildKit v0.35.2's parser. The
-check is tested against expected answers, not against a real build. Where the end of an instruction
-cannot be told, the action refuses, whatever `allow_unpinned_base` says: a heredoc that never ends,
-or a quote that never closes on a line with `<<`.
+Lines, quotes, flags and heredocs are read with rules ported from BuildKit v0.35.2's parser. Two
+things are refused whatever `allow_unpinned_base` says, because what follows them could be misread:
+
+- a heredoc that never ends (Docker fails the build on it too). Shell arithmetic such as
+  `$((1 << 4))` can look like one, to Docker as well; quote it;
+- on a line with `<<`, a `${...}` that is unfinished or holds another `${...}`. Docker may accept
+  such a line; move the `${...}` to another one.
 
 The check never changes the key: the same commit gives the same key with the check on or off.
 `allow_unpinned_base: true` is for a repository that is not ready to pin: the failure becomes a
@@ -277,3 +280,7 @@ output written**. A message escapes `%`, carriage return and line feed. The refu
 The matcher is ported from the source of BuildKit v0.35.2 and the versions of `fsutil` and
 `patternmatcher` it pins. The comparison runs against the current stable BuildKit on every CI run,
 so a change in Docker's behaviour on any case of the corpus turns that job red.
+
+The base-image check has no such job. On 2026-12-16 it was compared once with the BuildKit v0.35.2
+parser on 1.2 million random Dockerfiles, and no unpinned image passed that the parser saw. A later
+BuildKit may read a Dockerfile differently.

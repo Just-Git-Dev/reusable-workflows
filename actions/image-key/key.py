@@ -560,21 +560,27 @@ def _compute(repo, context, dockerfile, platforms, build_args, commit, target):
 # and ends and what its flags hold: frontend/dockerfile/parser/parser.go, directives.go and
 # split_command.go, and instructions/commands_runmount.go. Reading a line differently from Docker
 # could swallow a FROM, so what cannot be read for sure is refused.
-_DIRECTIVE = re.compile(r"^([A-Za-z][A-Za-z0-9]*)\s*=\s*(.+?)\s*$")
+_DIRECTIVE = re.compile(r"^([A-Za-z][A-Za-z0-9]*)\s*=\s*(.+?)\s*$", re.A)
 _PINNED = re.compile(r"@sha256:[0-9a-f]{64}")
-_HEREDOC = re.compile(r"^\d*<<(-?)\s*([^<]*)$")
+_HEREDOC = re.compile(r"^\d*<<(-?)\s*([^<]*)$", re.A)
 _HEREDOC_INSTRUCTIONS = ("RUN", "COPY", "ADD")
+_BLANKS = re.compile(r"[\t\v\f\r ]+")
 
 
 def _unpinned(ref):
     return "$" in ref or not _PINNED.search(ref)
 
 
+def _blank_or_comment(line):
+    text = _go_trim(line)
+    return not text or text[0] == "#"
+
+
 def _directives(lines, prefix):
     """{name: (index, value)} of the parser directives at the very top of `lines`."""
     found = {}
     for k, line in enumerate(lines):
-        m = _DIRECTIVE.match(line[len(prefix):].lstrip()) if line.startswith(prefix) else None
+        m = _DIRECTIVE.match(_go_trim(line[len(prefix):])) if line.startswith(prefix) else None
         if not m or m.group(1).lower() not in ("syntax", "escape", "check"):
             break
         found.setdefault(m.group(1).lower(), (k, m.group(2)))
@@ -596,8 +602,23 @@ def _syntax(lines):
     return (skip + 1, f'"syntax": "{val}"', val) if isinstance(val, str) else None
 
 
+# A ${...} Docker's lexer accepts, and one it surely rejects. _PART is what may follow the operator;
+# it leaves out whatever could change the words or the heredocs of the line.
+_PART = r"""(?:[^}$\\'"<]|<(?!<)|\\.|\$(?!\{)|'[^'<]*'|"(?:[^"$\\<]|\\.|\$(?!\{))*")*"""
+_PARAM_OK = re.compile(r"\$\{(?:[0-9]+|[@*#?\-$!]|[^\W\d]\w*)(?:\}|(?::[^#%}$\\'\"<]|[-+?#%])" + _PART + r"\}"
+                       r"|//?" + _PART.replace("[^}", "[^/}", 1) + "/" + _PART + r"\})")
+_PARAM_BAD = re.compile(r"\$\{(?:$|[{}:]|(?:[0-9]+(?![0-9])|[@*#?\-$!]|[^\W\d]\w*(?!\w))"
+                        r"(?:$|:(?:$|[#%])|[^}:+\-?#%/]))")
+_HEREDOC_OPEN = re.compile(r"<<[ \t\r]*")
+
+
+class _Unreadable(Exception):
+    """A ${...} this port cannot place in either group."""
+
+
 def _words(line):
-    """The line's words with quotes and escapes kept, or None when a quote never closes."""
+    """The line's words with quotes and escapes kept (shell/lex.go). None where Docker's lexer fails:
+    Docker then finds no heredoc on the line at all."""
     words, cur, quote, k = [], "", "", 0
     while k < len(line):
         c = line[k]
@@ -605,10 +626,23 @@ def _words(line):
             cur += line[k:k + 2]
             k += 2
             continue
+        whole = None
+        if quote != "'" and line.startswith("${", k):
+            whole = _PARAM_OK.match(line, k)
+            if not whole:
+                if _PARAM_BAD.match(line, k):
+                    return None
+                raise _Unreadable
+        elif not quote:
+            whole = _HEREDOC_OPEN.match(line, k)  # the blanks after << stay in the word
+        if whole:
+            cur += whole.group()
+            k = whole.end()
+            continue
         if quote:
             quote = "" if c == quote else quote
             cur += c
-        elif c.isspace():
+        elif c in _GO_SPACE:
             if cur:
                 words.append(cur)
             cur = ""
@@ -641,15 +675,21 @@ def _unquote(word):
 
 
 def _flags(text, esc):
-    """(flags, the rest) of an instruction's text (extractBuilderFlags)."""
+    """(flags, the rest) of an instruction's text (extractBuilderFlags). Docker reads it byte by byte, so
+    the bytes 85 and A0 end a flag even inside a longer character; latin-1 gives the same view."""
+    text = _b(text).decode("latin-1")
     flags, k, n = [], 0, len(text)
+
+    def rest():
+        return _go_trim(text[k:].encode("latin-1").decode("utf-8", "surrogateescape"))
+
     while True:
-        while k < n and text[k].isspace():
+        while k < n and text[k] in _GO_SPACE:
             k += 1
         if not text.startswith("--", k):
-            return flags, text[k:].strip()
+            return flags, rest()
         word, quote = "", ""
-        while k < n and (quote or not text[k].isspace()):
+        while k < n and (quote or text[k] not in _GO_SPACE):
             c = text[k]
             if quote and c == quote:
                 quote = ""
@@ -662,7 +702,7 @@ def _flags(text, esc):
                 word += c
             k += 1
         if word == "--":
-            return flags, text[k:].strip()
+            return flags, rest()
         flags.append(word)
 
 
@@ -676,15 +716,15 @@ def _is_json_list(text):
 
 def _heredocs(line, ln):
     """[(name, drop leading tabs)] of the heredocs a line opens."""
-    words = _words(line)
-    if words is None:
-        raise KeyRefused(f"Dockerfile line {ln}: a quote on a line with << never closes, so where the "
-                         "instruction ends cannot be told; close or escape it")
-    out = []
-    for m in filter(None, map(_HEREDOC.match, words)):
-        if m.group(2):
-            out.append((_unquote(m.group(2)), bool(m.group(1))))
-    return out
+    try:
+        found = [m for m in map(_HEREDOC.match, _words(line) or []) if m]
+        if any("${" in m.group(2) for m in found):
+            raise _Unreadable
+    except _Unreadable:
+        raise KeyRefused(f"Dockerfile line {ln}: this check cannot read a ${{...}} on a line with <<, so it "
+                         "cannot tell where the instruction ends; move the ${...} to another line") from None
+    named = [(_unquote(m.group(2)), bool(m.group(1))) for m in found]
+    return [(name, chomp) for name, chomp in named if name]
 
 
 def check_base(dockerfile_text, build_args):
@@ -695,7 +735,7 @@ def check_base(dockerfile_text, build_args):
     syntax = _syntax(lines)
     if syntax and _unpinned(syntax[2]):
         hits.append(f"line {syntax[0]}: {syntax[1]}")
-    esc = _directives([ln.lstrip() for ln in lines], "#").get("escape", (0, "\\"))[1]
+    esc = _directives([_go_trim(ln) for ln in lines], "#").get("escape", (0, "\\"))[1]
     if esc not in ("\\", "`"):
         raise KeyRefused(f"the Dockerfile's escape directive is {esc!r}; Docker accepts only \\ and `")
     e = re.escape(esc)
@@ -703,19 +743,19 @@ def check_base(dockerfile_text, build_args):
 
     for raw in (build_args or "").split("\n"):
         name, _, val = raw.strip().partition("=")
-        if name.strip() == "BUILDKIT_SYNTAX" and _unpinned(val.strip()):
+        if name.strip() == "BUILDKIT_SYNTAX" and _unpinned(val.strip().split(" ")[0]):
             hits.append(f"build argument BUILDKIT_SYNTAX={val.strip()}")
 
-    def ref_hit(ref, ln, text, is_from_flag):
+    def ref_hit(ref, ln, text):
         low = ref.lower()
-        if low == "scratch" or low in stages or (is_from_flag and ref.isdigit()):
+        if low in ("", "scratch") or low in stages:
             return
         if _unpinned(ref):
             hits.append(f"line {ln}: {text}")
 
     n = len(lines)
     while i < n:
-        if lines[i].strip() == "" or lines[i].lstrip().startswith("#"):
+        if _blank_or_comment(lines[i]):
             i += 1
             continue
         start, buf = i + 1, ""
@@ -726,11 +766,11 @@ def check_base(dockerfile_text, build_args):
                 buf += lines[i - 1]
                 break
             buf += lines[i - 1][:m.start()] + (m.group(1) or "")
-            while i < n and (lines[i].strip() == "" or lines[i].lstrip().startswith("#")):
+            while i < n and _blank_or_comment(lines[i]):
                 i += 1
         instr, args = "ONBUILD", buf
-        while instr == "ONBUILD" and args.strip():
-            parts = args.split(None, 1)
+        while instr == "ONBUILD" and _go_trim(args):
+            parts = _BLANKS.split(_go_trim(args), maxsplit=1)
             instr = parts[0].upper()
             flags, args = _flags(parts[1] if len(parts) > 1 else "", esc)
         if instr in _HEREDOC_INSTRUCTIONS and "<<" in buf and not _is_json_list(args):
@@ -742,15 +782,14 @@ def check_base(dockerfile_text, build_args):
                                      "it cannot be read; end it, or quote the <<")
                 i += 1
         if instr == "FROM":
-            rest = args.split()
-            if rest:
-                ref_hit(rest[0], start, f"FROM {rest[0]}", False)
-                if len(rest) > 2 and rest[1].upper() == "AS":
-                    stages.add(rest[2].lower())
+            rest = _BLANKS.split(args)
+            ref_hit(rest[0], start, f"FROM {rest[0]}")
+            if len(rest) > 2 and rest[1].upper() == "AS":
+                stages.add(rest[2].lower())
         elif instr == "COPY":
             for flag in flags:
-                if flag.startswith("--from="):
-                    ref_hit(flag[7:], start, f"COPY {flag}", True)
+                if flag.startswith("--from=") and not re.fullmatch("[0-9]+", flag[7:]):
+                    ref_hit(flag[7:], start, f"COPY {flag}")
         elif instr == "RUN":
             for flag in flags:
                 if not flag.startswith("--mount="):
@@ -758,7 +797,7 @@ def check_base(dockerfile_text, build_args):
                 for field in next(csv.reader([flag[8:]]), []):
                     name, _, val = field.partition("=")
                     if name.lower() == "from":
-                        ref_hit(val, start, f"RUN --mount ... {field}", True)
+                        ref_hit(val, start, f"RUN --mount ... {field}")
     return hits
 
 

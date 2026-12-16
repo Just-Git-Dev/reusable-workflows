@@ -702,11 +702,80 @@ def _():
     assert len(hits(PIN + "ONBUILD RUN <<E\nFROM x:1\nE\n" + tail)) == 1
 
 
-@case("check_base: a heredoc that never ends, or quotes that never close near <<, is refused, not skipped")
+@case("check_base: << EOF with a space opens a heredoc, and a stage name in its text is not a stage")
+def _():
+    assert hits(PIN + "RUN python3 << EOF\nfrom os import path\nEOF\n") == []
+    assert hits(PIN + "COPY <<\tEOF /x\nFROM x:1\nEOF\n") == []
+    assert len(hits(PIN + "RUN cat <<- EOF\nFROM alpine:3\nEOF\n")) == 1, "after the dash a blank ends the word"
+    h = hits(PIN + "RUN cat << EOF > /child\nFROM scratch AS nginx\nEOF\nCOPY --from=nginx /a /b\n")
+    assert len(h) == 1 and "nginx" in h[0], h
+
+
+@case("check_base: ADD and <<EOF with a file number open a heredoc; <<EOF keeps tabs; an empty name opens none")
+def _():
+    assert hits(PIN + "ADD <<EOF /x\nFROM x:1\nEOF\n") == []
+    assert hits(PIN + "RUN cat 3<<EOF\nFROM x:1\nEOF\n") == []
+    assert hits(PIN + "RUN cat <<EOF\n\tEOF\nFROM x:1\nEOF\n") == [], "only <<- drops tabs"
+    assert len(hits(PIN + "RUN cat <<''\nFROM alpine:3\n\n")) == 1
+    assert len(hits(PIN + 'RUN cat <<"a\\b"\nFROM x:1\na\\b\nFROM alpine:3\n')) == 1
+
+
+@case("check_base: where Docker cannot read a line's quotes or ${...}, it opens no heredoc, and nothing is hidden")
+def _():
+    for run in ("RUN echo it's <<EOF\n", 'RUN echo "${x[@]}" <<EOF\n', "RUN echo ${x,,} <<EOF\n",
+                "RUN echo ${x:%y} <<EOF\n", "RUN echo ${#x} <<EOF\n"):
+        assert len(hits(PIN + run + "FROM alpine:3\nEOF\n")) == 1, run
+    assert hits(PIN + "RUN x=$((1<<4)) # don't overflow\n") == []
+    assert hits(PIN + "RUN echo '\\' <<EOF\nFROM x:1\nEOF\n") == [], "a backslash in single quotes is plain text"
+    for var in ("${X:-a}", "${x:1:3}", "${x:=y}", '"${X:-"a b"}"', "${Z%%.*}", "${W#v}", "${a/b/c}", "'${x[@]}'", "\\${x[@]}", "$1", "${1}"):
+        assert hits(PIN + f"RUN echo {var} <<EOF\nFROM x:1\nEOF\n") == [], var
+
+
+@case("check_base: a heredoc that never ends, or a ${...} this check cannot read near <<, is refused, not skipped")
 def _():
     assert "line 2" in base_refusal(PIN + "RUN cat <<EOF\nFROM alpine:3\n")
     assert "line 2" in base_refusal(PIN + "RUN echo $((1 <<2))\nFROM alpine:3\n")
-    assert "line 2" in base_refusal(PIN + "RUN echo it's <<EOF\nFROM alpine:3\nEOF\n")
+    assert "line 2" in base_refusal(PIN + "RUN echo ${a:-${b}} <<EOF\nFROM alpine:3\nEOF\n")
+    assert "line 2" in base_refusal(PIN + "RUN cat <<${b}\nFROM alpine:3\n${b}\n")
+    assert hits(PIN + 'RUN ["sh", "-c", "echo ${a:-${b}} $((1<<2))"]\n') == [], "a JSON command opens no heredoc"
+
+
+@case("check_base: comments and blank lines inside a continued line are skipped; CRLF files read the same")
+def _():
+    text = PIN + "RUN a && \\\n# a comment\n  # another\n\n  b \\\n  c\nRUN <<EOF\nFROM x:1\nEOF\nFROM alpine:3\n"
+    for t in (text, text.replace("\n", "\r\n")):
+        h = hits(t)
+        assert len(h) == 1 and h[0].startswith("line 11:"), h
+    assert hits(PIN + "RUN a \\\n# c\nFROM x:1\n") == [], "the line after the comment belongs to the RUN"
+    assert hits(PIN + "RUN a \\\n\nFROM x:1\n") == [], "so does the line after a blank one"
+    assert len(hits(PIN + "RUN a \\\n\x1c\nFROM x:1\n")) == 1, "U+001C is not blank for Docker"
+
+
+@case("check_base: an escape directive Docker rejects is refused; the first directive of a name counts")
+def _():
+    assert "escape" in base_refusal("# escape=x\n" + PIN)
+    assert len(hits(f"# syntax=a:1\n# syntax=a@{H64}\n" + PIN)) == 1
+
+
+@case("check_base: lower-case as names a stage; a number is a stage only in COPY --from")
+def _():
+    assert hits(f"from alpine@{H64} as b\ncopy --from=B /a /b\n") == []
+    assert len(hits("FROM 0\n")) == 1
+    assert len(hits(PIN + "RUN --mount=type=bind,from=0,target=/x true\n")) == 1
+    assert hits(PIN + "RUN --mount=type=bind,from=,target=/x true\n") == []
+
+
+@case("check_base: -- ends the flags, the escape directive rules inside them, and odd bytes do not hide one")
+def _():
+    assert hits(PIN + "COPY -- --from=nginx:1 /a /b\n") == []
+    assert len(hits("# escape=`\n" + PIN + "COPY --fr`om=nginx:1 /a /b\n")) == 1
+    assert hits("# escape=`\n" + PIN + "COPY --fr\\om=nginx:1 /a /b\n") == []
+    assert len(hits(PIN + "COPY --chown=1à--from=a:1 /a /b\n")) == 1, "Docker reads flags byte by byte: A0 is a space"
+
+
+@case("check_base: BUILDKIT_SYNTAX is judged by its first word, the image Docker loads")
+def _():
+    assert len(hits(PIN, f"BUILDKIT_SYNTAX=docker/dockerfile:1 x@{H64}")) == 1
 
 
 @case("check_base: --mount and --from are read as Docker reads them: quotes, CSV and letter case")
@@ -817,6 +886,8 @@ def _():
     extra, missing = cmp_export(repo, exp)
     assert len(extra) == len(missing) == 1 and "run.sh" in extra[0], (extra, missing)
     (Path(exp) / "run.sh").chmod(0o755)
+    (Path(exp) / "src/a.txt").chmod(0o654)
+    assert cmp_export(repo, exp) == ([], []), "only the owner's bit counts, as for git"
     (Path(exp) / "src/a.txt").chmod(0o755)
     extra, _m = cmp_export(repo, exp)
     assert len(extra) == 1 and "src/a.txt" in extra[0], extra

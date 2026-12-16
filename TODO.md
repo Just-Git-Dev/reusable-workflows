@@ -305,6 +305,9 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
       `probe.health_body` uptime check (opt-in, it keeps instances warm), the `gofr-http-client` /
       `gofr-pubsub` / `gofr-cron` packs once their metrics exist to verify against, `absence`,
       raw `promql:` (GMP-only), the drift WARN for hand-written policies, and `render_dynatrace`.
+- [ ] `actions/image-key/key.py` — run the base-image check against BuildKit's own parser in CI, on the
+      current stable release, as `buildx-live` does for the matcher. Done once by hand for v0.35.2
+      (2026-12-16); without a job, a later change in BuildKit's parser goes unseen.
 - [ ] **Standard alerts on every useful GoFr metric, on each backend** (owner, 2026-12-16: backlog;
       extends the v2.11 slice above, plan both together). Today the catalog covers HTTP, SQL and Redis
       and renders to Google Managed Prometheus; Dynatrace is a documented mapping only

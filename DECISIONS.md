@@ -244,13 +244,18 @@
 - **Fix.** With any `!` line, every submodule under the context is keyed by its pin. The base check is now a port of
   BuildKit v0.35.2's line, flag, mount and heredoc rules, and refuses when the end of an instruction cannot be told.
   Nothing had been released.
+- **A second review caught the first version of that port.** It missed `<< EOF` with a space, which Docker accepts: a
+  Python heredoc with `from os import` was refused, and a stage name inside a heredoc could hide an unpinned image. The
+  lexer that reads that blank had not been among the sources ported. It is now, and the check was compared with
+  BuildKit's own parser on 1.2 million random Dockerfiles with no unpinned image passed.
 - **Also changed.** A `target` input, because two stages of one Dockerfile got the same key; added now because the key
   format is fixed from v8.1.0. `exported_dir` compares the executable bit and link text. The page says the build must use
   only the commit's files, and lists what is not covered (remote `ADD`, named contexts, the checkout's LFS and submodule
   settings).
 - **Prevention.** Tests for the forms above, a test that `action.yml` passes every input `key.py` reads, and the Docker
   comparison no longer counts a network or disk failure as agreement.
-- **Not verified.** The base check was compared with BuildKit's source, not with a real build.
+- **Not verified.** The base check was compared with BuildKit's parser, not with a real build, and that comparison does
+  not run in CI (`TODO.md`).
 - **Red runs on the branch.** 49780249331: by design, the tests were pushed before the action. 49785894656: the
   control-character difference above, fixed in the next push.
 
