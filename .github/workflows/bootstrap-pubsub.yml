@@ -1,0 +1,1132 @@
+name: Bootstrap Pub/Sub (reusable)
+
+# Creates the Pub/Sub topics and subscriptions an app needs, and says who may publish and who may
+# pull, from one manifest in the calling repo. Spec: docs/bootstrap-pubsub.md (added in v8.2.0).
+#
+# EVERY EDIT TO THIS FILE IS A SECURITY CHANGE. What bounds it:
+#   - It only ever creates, reads and updates topics and subscriptions, and sets the access policy ON them.
+#     It never deletes, never publishes, pulls or acknowledges, and never writes a project-level grant.
+#   - The only roles it grants are roles/pubsub.publisher and roles/pubsub.subscriber, only to accounts named
+#     in the manifest (made into accounts of gcp_project) and to Google's own Pub/Sub agent. The code refuses
+#     to build any other grant before the first write.
+#   - A policy write keeps every binding it does not own and carries the etag it read. A policy with a
+#     condition is refused, never rewritten.
+#   - Inputs reach a script only through `env:`, never `${{ }}` inside `run:`. The logic sits inline: a called
+#     workflow cannot see this repo's scripts at run time.
+#
+# Required IAM on service_account: the custom role of docs/bootstrap-pubsub.md#required-iam (12 permissions)
+# on the project, and roles/iam.serviceAccountUser on each signer account.
+
+on:
+  workflow_call:
+    inputs:
+      gcp_project:
+        description: 'Project id of this environment. An account name api-run becomes api-run@<gcp_project>.iam.gserviceaccount.com.'
+        type: string
+        required: true
+      wif_provider:
+        description: 'Workload Identity provider to log in with.'
+        type: string
+        required: true
+      service_account:
+        description: 'Service account to log in as (see Required IAM in the page).'
+        type: string
+        required: true
+      manifest_path:
+        description: 'Path of the manifest in the calling repo. Relative, no ..'
+        type: string
+        required: false
+        default: 'deploy/pubsub.yaml'
+      checkout_ref:
+        description: 'Git ref or commit the manifest is read from. Empty = the ref that started the run.'
+        type: string
+        required: false
+        default: ''
+      service_urls:
+        description: 'JSON object, service name to URL, for the push subscriptions: {"worker": "https://worker-abc.example.run.app"}.'
+        type: string
+        required: false
+        default: '{}'
+      environment:
+        description: 'GitHub environment of the calling repo the job runs in. Empty = none. It must already exist, with its branch rule.'
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: 'true = check, read, print the plan, write nothing. A deploy passes false.'
+        type: boolean
+        required: false
+        default: true
+    outputs:
+      changed:
+        description: 'true if the run wrote anything, else false (always false on a dry run).'
+        value: ${{ jobs.pubsub.outputs.changed }}
+      pending:
+        description: 'On a dry run, the number of creates, updates and grants a real run would make; 0 on a real run.'
+        value: ${{ jobs.pubsub.outputs.pending }}
+
+permissions:
+  contents: read
+
+concurrency:
+  # Two runs at once would race on the access policies.
+  group: bootstrap-pubsub-${{ inputs.gcp_project }}
+  cancel-in-progress: false
+
+env:
+  # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
+  # the tag. A called workflow cannot discover its own ref at runtime.
+  WORKFLOW_VERSION: v8.1.0
+
+jobs:
+  pubsub:
+    runs-on: ubuntu-latest
+    # Three full waits (publishers, Google's agent, subscribers) are 21 minutes and leave 9 for the calls.
+    timeout-minutes: 30
+    # A job that calls a reusable workflow cannot declare an environment, so this one does.
+    environment: ${{ inputs.environment != '' && inputs.environment || null }}
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      changed: ${{ steps.converge.outputs.changed }}
+      pending: ${{ steps.converge.outputs.pending }}
+    steps:
+      - name: Check the manifest path
+        # Before the checkout: the path is what the checkout fetches.
+        env:
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+        run: |
+          clean="${MANIFEST_PATH//[$'\r\n']/ }"
+          case "$MANIFEST_PATH" in
+            ''|/*|..|../*|*/..|*/../*)
+              echo "::error::manifest_path '$clean' must be a relative path without .." >&2
+              exit 1 ;;
+          esac
+          echo "manifest_path: $clean"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Only the manifest, at the ref the caller names (empty = the ref that started the run).
+          ref: ${{ inputs.checkout_ref }}
+          sparse-checkout: ${{ inputs.manifest_path }}
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Validate the inputs and the manifest
+        # Everything is checked before any login, and every problem is printed, not only the first.
+        # Writes the checked manifest, in the shape the next step reads, to the runner's temp dir.
+        env:
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+          GCP_PROJECT: ${{ inputs.gcp_project }}
+          SERVICE_URLS: ${{ inputs.service_urls }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          import yaml
+
+          MP = os.environ["MANIFEST_PATH"]
+          PROJECT = os.environ["GCP_PROJECT"]
+          URLS_RAW = os.environ["SERVICE_URLS"]
+          DRY = os.environ["DRY_RUN"]
+          RT = os.environ["RUNNER_TEMP"]
+
+          ERRORS = []     # input problems first, then manifest problems
+          MERRORS = []
+          WARNINGS = []
+          NOTICES = []
+          ACCOUNT_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+          ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._~%+-]{2,254}$")
+          PATH_RE = re.compile(r"^/[A-Za-z0-9._~/-]*$")
+          SVC_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+          URL_RE = re.compile(r"^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$")
+          UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+          def clean(v):
+              return str(v).replace("\r", " ").replace("\n", " ")
+
+
+          def bad_input(msg):
+              ERRORS.append(f"::error::{clean(msg)}")
+
+
+          def bad(item, msg):
+              MERRORS.append(f"::error::{clean(MP)}: " + (f"{clean(item)}: " if item else "") + clean(msg))
+
+
+          def is_int(v):
+              return isinstance(v, int) and not isinstance(v, bool)
+
+
+          def fmt(sec):
+              for u, n in (("d", 86400), ("h", 3600), ("m", 60)):
+                  if sec and sec % n == 0:
+                      return f"{sec // n}{u}"
+              return f"{sec}s"
+
+
+          def parse_dur(v):
+              m = re.fullmatch(r"([0-9]+)([smhd])", v) if isinstance(v, str) else None
+              return int(m.group(1)) * UNIT[m.group(2)] if m else None
+
+
+          # ---- the inputs
+          if DRY not in ("true", "false"):
+              bad_input(f"dry_run '{DRY}' must be true or false")
+          if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", PROJECT):
+              bad_input(f"gcp_project '{PROJECT}' is not a project id")
+          path_ok = not (MP == "" or MP.startswith("/") or ".." in MP.split("/"))
+          if not path_ok:
+              bad_input(f"manifest_path '{MP}' must be a relative path without ..")
+
+          URLS = None
+
+
+          def pairs(p):
+              d = {}
+              for k, v in p:
+                  if k in d:
+                      raise ValueError("repeated key")
+                  d[k] = v
+              return d
+
+
+          try:
+              URLS = json.loads(URLS_RAW, object_pairs_hook=pairs)
+              if not isinstance(URLS, dict):
+                  raise ValueError("not an object")
+          except ValueError:
+              URLS = None
+              bad_input("service_urls must be a JSON object of service name to URL")
+          if URLS is not None:
+              for k, v in URLS.items():
+                  if not SVC_RE.fullmatch(k):
+                      bad_input(f"service_urls: '{k}' is not a service name")
+                  elif not (isinstance(v, str) and URL_RE.fullmatch(v)):
+                      bad_input(f"service_urls.{k}: '{v}' must be https:// and a host, nothing after it")
+
+
+          # ---- the manifest
+          class Map(dict):
+              dups = ()
+
+
+          class Loader(yaml.SafeLoader):
+              pass
+
+
+          def construct_map(loader, node):
+              loader.flatten_mapping(node)
+              d, dups = Map(), []
+              for knode, vnode in node.value:
+                  k = loader.construct_object(knode, deep=True)
+                  v = loader.construct_object(vnode, deep=True)
+                  if k in d:
+                      dups.append(k)
+                  d[k] = v
+              d.dups = dups
+              return d
+
+
+          Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_map)
+
+          doc = None
+          if path_ok:
+              try:
+                  with open(MP, encoding="utf-8") as f:
+                      doc = yaml.load(f, Loader=Loader)
+                  if not isinstance(doc, dict):
+                      bad("", "is not a YAML mapping")
+                      doc = None
+              except FileNotFoundError:
+                  bad("", "not found in the checkout")
+              except UnicodeDecodeError:
+                  bad("", "is not UTF-8")
+              except yaml.YAMLError as e:
+                  bad("", "is not valid YAML: " + str(e).splitlines()[0])
+              except OSError:
+                  bad("", "not found in the checkout")
+
+
+          def keys(d, allowed, item):
+              for k in d.dups:
+                  bad(item, f"duplicate key '{k}'")
+              for k in d:
+                  if k not in allowed:
+                      bad(item, f"unknown key '{k}'")
+
+
+          def need(d, key, item):
+              if key not in d:
+                  bad(item, f"{key} is required")
+                  return False
+              return True
+
+
+          def mapping(d, key, item):
+              """d[key] as a mapping, or None (an error is printed when it is there but not a mapping)."""
+              v = d.get(key)
+              if not isinstance(v, dict):
+                  bad(item, f"{key} must be a mapping")
+                  return None
+              return v
+
+
+          def check_id(item, v):
+              if not isinstance(v, str):
+                  bad(item, "name must be a string")
+                  return False
+              if not ID_RE.fullmatch(v) or v.startswith("goog"):
+                  bad(item, f"'{v}' is not a valid id")
+                  return False
+              return True
+
+
+          def accounts(item, d, key):
+              v = d.get(key, [])
+              out = []
+              if not isinstance(v, list):
+                  bad(item, f"{key} must be a list")
+                  return out
+              for a in v:
+                  if not isinstance(a, str) or not ACCOUNT_RE.fullmatch(a):
+                      bad(item, f"'{a}' is not an account name: write the part before the @, with no project")
+                  elif a in out:
+                      bad(item, f"duplicate account '{a}'")
+                  else:
+                      out.append(a)
+              return out
+
+
+          def whole(item, d, key, lo, hi, default):
+              if key not in d:
+                  return default
+              v = d[key]
+              if not is_int(v):
+                  bad(item, f"{key} must be a whole number")
+                  return default
+              if not lo <= v <= hi:
+                  bad(item, f"{key} must be between {lo} and {hi}")
+              return v
+
+
+          def duration(item, d, key, lo, hi, default):
+              if key not in d:
+                  return default
+              s = parse_dur(d[key])
+              if s is None:
+                  bad(item, f"{key} must be a whole number and one unit: s, m, h or d (for example 90s, 1h, 7d)")
+                  return default
+              if not lo <= s <= hi:
+                  # backoffs are spelled in seconds (0s to 600s), retentions in their largest unit (10m to 31d)
+                  a, b = (f"{lo}s", f"{hi}s") if key.endswith("_backoff") else (fmt(lo), fmt(hi))
+                  bad(item, f"{key} must be between {a} and {b}")
+              return s
+
+
+          topics, subs = [], []
+          declared = set()
+          if doc is not None:
+              keys(doc, {"version", "topics", "subscriptions"}, "")
+              if not need(doc, "version", ""):
+                  pass
+              elif not is_int(doc["version"]) or doc["version"] != 1:
+                  bad("", "version must be 1")
+              tl = doc.get("topics")
+              if "topics" in doc:
+                  if not isinstance(tl, list):
+                      bad("", "topics must be a list")
+                      tl = []
+                  elif not tl:
+                      bad("", "topics must hold at least one topic")
+              else:
+                  bad("", "topics is required")
+                  tl = []
+              sl = doc.get("subscriptions")
+              if sl is None:
+                  sl = []
+              elif not isinstance(sl, list):
+                  bad("", "subscriptions must be a list")
+                  sl = []
+              for t in tl:
+                  if isinstance(t, dict) and isinstance(t.get("name"), str):
+                      declared.add(t["name"])
+              seen = set()
+              for i, t in enumerate(tl):
+                  name = t.get("name") if isinstance(t, dict) else None
+                  item = f"topics[{i}]" + (f" ({name})" if isinstance(name, str) else "")
+                  if not isinstance(t, dict):
+                      bad(item, "must be a mapping")
+                      continue
+                  keys(t, {"name", "publishers", "message_retention"}, item)
+                  ok = need(t, "name", item) and check_id(item, name)
+                  if ok:
+                      if name in seen:
+                          bad(item, "duplicate name")
+                      seen.add(name)
+                  pubs = accounts(item, t, "publishers")
+                  ret = duration(item, t, "message_retention", 600, 2678400, None)
+                  if ok:
+                      topics.append({"name": name, "publishers": pubs, "retention": ret})
+              seen = set()
+              readers = set()
+              dead_topics = []
+              used_services = set()
+              for i, s in enumerate(sl):
+                  name = s.get("name") if isinstance(s, dict) else None
+                  item = f"subscriptions[{i}]" + (f" ({name})" if isinstance(name, str) else "")
+                  if not isinstance(s, dict):
+                      bad(item, "must be a mapping")
+                      continue
+                  keys(s, {"name", "topic", "push", "pull", "ordering", "ack_deadline_seconds", "message_retention", "retry",
+                           "dead_letter"}, item)
+                  ok = need(s, "name", item) and check_id(item, name)
+                  if ok:
+                      if name in seen:
+                          bad(item, "duplicate name")
+                      seen.add(name)
+                  topic = s.get("topic")
+                  if need(s, "topic", item):
+                      if not isinstance(topic, str):
+                          bad(item, "topic must be a string")
+                          topic = None
+                      elif topic not in declared:
+                          bad(item, f"topic '{topic}' is not declared in topics")
+                      else:
+                          readers.add(topic)
+                  ordering = False
+                  if "ordering" in s:
+                      if isinstance(s["ordering"], bool):
+                          ordering = s["ordering"]
+                      else:
+                          bad(item, "ordering must be a boolean")
+                  ack = whole(item, s, "ack_deadline_seconds", 10, 600, 10)
+                  ret = duration(item, s, "message_retention", 600, 2678400, 604800)
+                  if ("push" in s) == ("pull" in s):
+                      bad(item, "needs exactly one of push or pull")
+                  push, pull = None, None
+                  if "push" in s:
+                      pitem = item + " push"
+                      p = mapping(s, "push", pitem)
+                      if p is not None:
+                          keys(p, {"service", "path", "signer", "audience"}, pitem)
+                          svc = p.get("service")
+                          if need(p, "service", pitem):
+                              if not isinstance(svc, str):
+                                  bad(pitem, "service must be a string")
+                                  svc = None
+                              elif URLS is not None and svc not in URLS:
+                                  bad(pitem, f"service '{svc}' has no URL in the service_urls input")
+                              else:
+                                  used_services.add(svc)
+                          path = p.get("path")
+                          if need(p, "path", pitem):
+                              if not isinstance(path, str) or not PATH_RE.fullmatch(path):
+                                  bad(pitem + ".path", f"'{path}' is not a path")
+                                  path = None
+                          signer = p.get("signer")
+                          if need(p, "signer", pitem):
+                              if not isinstance(signer, str) or not ACCOUNT_RE.fullmatch(signer):
+                                  bad(pitem, f"'{signer}' is not an account name: write the part before the @, with no project")
+                                  signer = None
+                          aud = p.get("audience", "service_url")
+                          if aud not in ("service_url", "endpoint"):
+                              bad(pitem, "audience must be service_url or endpoint")
+                              aud = "service_url"
+                          push = {"service": svc, "path": path, "signer": signer, "audience": aud}
+                  if "pull" in s:
+                      pitem = item + " pull"
+                      p = mapping(s, "pull", pitem)
+                      if p is not None:
+                          keys(p, {"subscribers"}, pitem)
+                          pull = {"subscribers": accounts(pitem, p, "subscribers")}
+                  retry = None
+                  if "retry" in s:
+                      ritem = item + " retry"
+                      r = mapping(s, "retry", ritem)
+                      if r is not None:
+                          keys(r, {"min_backoff", "max_backoff"}, ritem)
+                          lo = duration(ritem, r, "min_backoff", 0, 600, 10)
+                          hi = duration(ritem, r, "max_backoff", 0, 600, 600)
+                          if lo > hi:
+                              bad(ritem, "min_backoff must not be greater than max_backoff")
+                          retry = {"min": lo, "max": hi}
+                  dead = None
+                  if "dead_letter" in s:
+                      ditem = item + " dead_letter"
+                      dl = mapping(s, "dead_letter", ditem)
+                      if dl is not None:
+                          keys(dl, {"topic", "max_delivery_attempts"}, ditem)
+                          dt = dl.get("topic")
+                          if need(dl, "topic", ditem):
+                              if not isinstance(dt, str):
+                                  bad(ditem, "topic must be a string")
+                                  dt = None
+                              elif dt not in declared:
+                                  bad(ditem, f"topic '{dt}' is not declared in topics")
+                              elif dt == topic:
+                                  bad(ditem, "a subscription cannot dead-letter to its own topic")
+                              else:
+                                  dead_topics.append(dt)
+                          n = whole(ditem, dl, "max_delivery_attempts", 5, 100, 5)
+                          dead = {"topic": dt, "attempts": n}
+                  if ok:
+                      subs.append({"name": name, "topic": topic, "push": push, "pull": pull, "ordering": ordering, "ack": ack,
+                                   "retention": ret, "retry": retry, "dead_letter": dead})
+              for t in dict.fromkeys(dead_topics):
+                  if t not in readers:
+                      WARNINGS.append(f"::warning::topic {clean(t)} receives dead letters but no subscription keeps them")
+              if URLS is not None:
+                  for k in URLS:
+                      if k not in used_services:
+                          NOTICES.append(f"::notice::service_urls: '{clean(k)}' is used by no subscription and is ignored")
+
+          for line in NOTICES + WARNINGS:
+              print(line)
+          if ERRORS or MERRORS:
+              for line in ERRORS + MERRORS:
+                  print(line, file=sys.stderr)
+              print(f"checked {len(topics)} topics and {len(subs)} subscriptions: {len(ERRORS) + len(MERRORS)} problem(s). Nothing was called.",
+                    file=sys.stderr)
+              sys.exit(1)
+
+          with open(os.path.join(RT, "pubsub-manifest.json"), "w", encoding="utf-8") as f:
+              json.dump({"topics": topics, "subscriptions": subs, "service_urls": URLS}, f)
+          print(f"{MP}: valid, {len(topics)} topics, {len(subs)} subscriptions")
+          PY
+
+      - name: Authenticate to GCP via WIF
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ inputs.wif_provider }}
+          service_account: ${{ inputs.service_account }}
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Converge Pub/Sub
+        id: converge
+        # Permissions first, then every read, then the plan, then the writes in order, then a read-back that
+        # must be empty. See docs/bootstrap-pubsub.md "What a run does".
+        env:
+          GCP_PROJECT: ${{ inputs.gcp_project }}
+          SERVICE_ACCOUNT: ${{ inputs.service_account }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          import time
+
+          PROJECT = os.environ["GCP_PROJECT"]
+          SERVICE_ACCOUNT = os.environ["SERVICE_ACCOUNT"]
+          MP = os.environ["MANIFEST_PATH"]
+          DRY = os.environ["DRY_RUN"] == "true"
+          RT = os.environ["RUNNER_TEMP"]
+          # Tests set this to 0; the messages always say 20 s and 7 minutes.
+          SLEEP = int(os.environ.get("PUBSUB_RETRY_SLEEP_SECONDS", "20"))
+
+          PUB, SUB = "roles/pubsub.publisher", "roles/pubsub.subscriber"
+          ROLES = (PUB, SUB)
+          TRIES = 22
+          PROJECT_PERMS = [
+              "pubsub.topics.create", "pubsub.topics.get", "pubsub.topics.update", "pubsub.topics.attachSubscription",
+              "pubsub.topics.getIamPolicy", "pubsub.topics.setIamPolicy", "pubsub.subscriptions.create",
+              "pubsub.subscriptions.get", "pubsub.subscriptions.update", "pubsub.subscriptions.getIamPolicy",
+              "pubsub.subscriptions.setIamPolicy", "resourcemanager.projects.get",
+          ]
+          AGENT_NAME = "Google's Pub/Sub agent"
+          PS = "https://pubsub.googleapis.com/v1/projects/" + PROJECT
+          UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+          LINES = []
+          STATE = {"header": None, "wrote": False}
+
+
+          class Fatal(Exception):
+              pass
+
+
+          def say(line):
+              print(line, flush=True)
+              LINES.append(line)
+
+
+          def fmt(sec):
+              if sec is None:
+                  return "not set"
+              for u, n in (("d", 86400), ("h", 3600), ("m", 60)):
+                  if sec and sec % n == 0:
+                      return f"{sec // n}{u}"
+              return f"{sec}s"
+
+
+          def dsecs(v, default):
+              """A protobuf duration ('3600s', '0.5s') as whole seconds."""
+              try:
+                  return int(float(str(v).rstrip("s")))
+              except ValueError:
+                  return default
+
+
+          def sh(cmd):
+              p = subprocess.run(cmd, capture_output=True, text=True)
+              return p.returncode, p.stdout, p.stderr
+
+
+          def account(name, project=None):
+              return f"{name}@{project or PROJECT}.iam.gserviceaccount.com"
+
+
+          def nice(member, agent):
+              """The short name a person reads: the manifest's name, 'Google's Pub/Sub agent', or the member as it is."""
+              if agent and member == "serviceAccount:" + agent:
+                  return AGENT_NAME
+              suffix = f"@{PROJECT}.iam.gserviceaccount.com"
+              if member.startswith("serviceAccount:") and member.endswith(suffix):
+                  return member[len("serviceAccount:"):-len(suffix)]
+              return member
+
+
+          # ---------------------------------------------------------------------------------- REST
+          class Rest:
+              def __init__(self):
+                  rc, tok, _ = sh(["gcloud", "auth", "print-access-token"])
+                  tok = tok.strip()
+                  if rc != 0 or not tok:
+                      raise Fatal("could not get an access token. Nothing was written.")
+                  fd, self.hdr = tempfile.mkstemp(dir=RT, prefix="pubsub-hdr-")
+                  with os.fdopen(fd, "w") as f:
+                      f.write(f"Authorization: Bearer {tok}\n")
+                  self.dir = tempfile.mkdtemp(dir=RT, prefix="pubsub-http-")
+
+              def call(self, method, url, body=None):
+                  outp = os.path.join(self.dir, "out.json")
+                  cmd = ["curl", "-sS", "-m", "60", "-X", method, "-H", f"@{self.hdr}", "-H", "Content-Type: application/json",
+                         "-o", outp, "-w", "%{http_code}"]
+                  if body is not None:
+                      bp = os.path.join(self.dir, "in.json")
+                      with open(bp, "w") as f:
+                          json.dump(body, f)
+                      cmd += ["--data-binary", f"@{bp}"]
+                  rc, code, _ = sh(cmd + [url])
+                  try:
+                      code = int(code.strip())
+                  except ValueError:
+                      code = 0
+                  raw = ""
+                  if os.path.exists(outp):
+                      with open(outp) as f:
+                          raw = f.read()
+                      os.unlink(outp)
+                  try:
+                      data = json.loads(raw) if raw.strip() else {}
+                  except ValueError:
+                      data = None
+                  return code, data, raw
+
+              def close(self):
+                  for p in (self.hdr,):
+                      if os.path.exists(p):
+                          os.unlink(p)
+
+
+          def err_text(data, raw):
+              if isinstance(data, dict) and isinstance(data.get("error"), dict):
+                  return str(data["error"].get("message", raw))
+              return raw.strip()
+
+
+          # ---------------------------------------------------------------------------------- permissions
+          def check_permissions(rest, man):
+              problems = []
+
+              def one(label, url, perms):
+                  code, data, raw = rest.call("POST", url, {"permissions": perms})
+                  if code != 200 or not isinstance(data, dict):
+                      problems.append(f"could not check {label} (HTTP {code}). Nothing was written.")
+                      return
+                  have = data.get("permissions") or []
+                  missing = [p for p in perms if p not in have]
+                  if missing:
+                      problems.append(f"{SERVICE_ACCOUNT} lacks {', '.join(missing)} on {label}. Nothing was written.")
+              one(f"project {PROJECT}", f"https://cloudresourcemanager.googleapis.com/v1/projects/{PROJECT}:testIamPermissions",
+                  PROJECT_PERMS)
+              signers = []
+              for s in man["subscriptions"]:
+                  n = (s["push"] or {}).get("signer")
+                  if n and n not in signers:
+                      signers.append(n)
+              for n in signers:
+                  em = account(n)
+                  one(f"service account {em}", f"https://iam.googleapis.com/v1/projects/-/serviceAccounts/{em}:testIamPermissions",
+                      ["iam.serviceAccounts.actAs"])
+              if problems:
+                  raise Fatal("\n::error::".join(problems))
+              return len(signers)
+
+
+          # ---------------------------------------------------------------------------------- reads
+          def gcloud_read(kind, name, what):
+              rc, out, err = sh(["gcloud", "pubsub", kind, "describe", name, f"--project={PROJECT}", "--format=json"])
+              if rc == 0:
+                  try:
+                      d = json.loads(out)
+                  except ValueError:
+                      d = None
+                  if not isinstance(d, dict):
+                      raise Fatal(f"could not read {what} {name}. Nothing was written.\nan answer that is not a JSON object")
+                  return d
+              # gcloud exits 1 for every error: only NOT_FOUND on its error output means "not there"
+              if "NOT_FOUND" in err:
+                  return None
+              raise Fatal(f"could not read {what} {name}. Nothing was written.\n{err.strip()}")
+
+
+          def read_policy(rest, kind, name):
+              url = f"{PS}/{kind}s/{name}:getIamPolicy?options.requestedPolicyVersion=3"
+              code, data, raw = rest.call("GET", url)
+              if code != 200 or not isinstance(data, dict):
+                  raise Fatal(f"could not read the access policy of {kind} {name} (HTTP {code}). Nothing was written.\n"
+                              + err_text(data, raw))
+              return data
+
+
+          def live_of(rest, man, number):
+              """Read every declared topic, subscription and access policy. Returns the live world."""
+              live = {"topics": {}, "subs": {}, "policies": {}, "number": number}
+              for t in man["topics"]:
+                  live["topics"][t["name"]] = gcloud_read("topics", t["name"], "topic")
+              for s in man["subscriptions"]:
+                  live["subs"][s["name"]] = gcloud_read("subscriptions", s["name"], "subscription")
+              for kind, store in (("topic", live["topics"]), ("subscription", live["subs"])):
+                  for name, d in store.items():
+                      if d is not None:
+                          live["policies"][(kind, name)] = read_policy(rest, kind, name)
+              return live
+
+
+          def members_of(policy, role):
+              out = []
+              for b in (policy or {}).get("bindings", []) or []:
+                  if b.get("role") == role and not b.get("condition"):
+                      out += b.get("members", [])
+              return out
+
+
+          # ---------------------------------------------------------------------------------- the plan
+          def feature_refusals(live):
+              out = []
+              for name, d in live["topics"].items():
+                  if d is None:
+                      continue
+                  for key, feat in (("schemaSettings", "a schema"), ("kmsKeyName", "its own encryption key"),
+                                    ("ingestionDataSourceSettings", "an ingestion source")):
+                      if d.get(key):
+                          out.append(f"topic {name} uses {feat}, which this workflow does not manage")
+              for name, d in live["subs"].items():
+                  if d is None:
+                      continue
+                  pc = d.get("pushConfig") or {}
+                  for ok, feat in ((d.get("filter"), "a message filter"), (d.get("messageTransforms"), "message transforms"),
+                                   (pc.get("noWrapper"), "unwrapped push"), (d.get("bigqueryConfig"), "export to BigQuery"),
+                                   (d.get("cloudStorageConfig"), "export to Cloud Storage"),
+                                   (d.get("bigtableConfig"), "export to Bigtable"),
+                                   (d.get("enableExactlyOnceDelivery"), "exactly-once delivery"),
+                                   (d.get("detached"), "a detached subscription")):
+                      if ok:
+                          out.append(f"subscription {name} uses {feat}, which this workflow does not manage")
+              for (kind, name), pol in live["policies"].items():
+                  for b in pol.get("bindings", []) or []:
+                      if b.get("condition"):
+                          out.append(f"access policy of {kind} {name} uses a conditional line, which this workflow does not manage")
+                          break
+                  for b in pol.get("bindings", []) or []:
+                      if "_withcond_" in str(b.get("role", "")):
+                          out.append(f"access policy of {kind} {name} uses a role name with _withcond_, which this workflow does not manage")
+                          break
+              return out
+
+
+          def live_sub(d):
+              pc = d.get("pushConfig") or {}
+              oidc = pc.get("oidcToken")
+              rp = d.get("retryPolicy")
+              dl = d.get("deadLetterPolicy")
+              return {
+                  "topic": str(d.get("topic", "")).split("/")[-1],
+                  "push": bool(pc.get("pushEndpoint")),
+                  "endpoint": pc.get("pushEndpoint"),
+                  "signer": (oidc or {}).get("serviceAccountEmail") if oidc else None,
+                  "audience": ((oidc or {}).get("audience") or pc.get("pushEndpoint")) if oidc else None,
+                  "ordering": bool(d.get("enableMessageOrdering")),
+                  "ack": d.get("ackDeadlineSeconds", 10),
+                  "retention": dsecs(d.get("messageRetentionDuration", "604800s"), 604800),
+                  "expires": (d.get("expirationPolicy") or {}).get("ttl"),
+                  "retry": (dsecs(rp.get("minimumBackoff", "10s"), 10), dsecs(rp.get("maximumBackoff", "600s"), 600)) if rp else None,
+                  "dead": (str(dl.get("deadLetterTopic", "")).split("/")[-1], dl.get("maxDeliveryAttempts", 5)) if dl else None,
+              }
+
+
+          def signer_text(email):
+              if email is None:
+                  return "none"
+              suffix = f"@{PROJECT}.iam.gserviceaccount.com"
+              return email[:-len(suffix)] if email.endswith(suffix) else email
+
+
+          def build_plan(man, live):
+              """Every item the manifest asks for, in write order, each marked unchanged, create, update or grant.
+              Also fills live['refuse'], live['warn'] and live['notmine']."""
+              urls = man["service_urls"]
+              agent = None
+              if live["number"]:
+                  agent = f"service-{live['number']}@gcp-sa-pubsub.iam.gserviceaccount.com"
+              dead_topics = {s["dead_letter"]["topic"] for s in man["subscriptions"] if s["dead_letter"]}
+              plan, refuse, warn, notmine = [], [], [], []
+
+              def grants(kind, name, role, wanted):
+                  have = members_of(live["policies"].get((kind, name)), role)
+                  for m in wanted:
+                      plan.append({"kind": "grant", "action": "unchanged" if m in have else "grant", "resource": (kind, name),
+                                   "role": role, "member": m, "who": nice(m, agent)})
+                  for m in have:
+                      if m not in wanted:
+                          notmine.append(m)
+                          warn.append(f"::warning::{kind} {name}: {m} holds {role} but is not in the manifest. It is left as it is: remove it by hand.")
+
+              for t in man["topics"]:
+                  d = live["topics"][t["name"]]
+                  want = t["retention"]
+                  if d is None:
+                      plan.append({"kind": "topic", "action": "create", "name": t["name"], "retention": want,
+                                   "detail": f" (message_retention {fmt(want)})" if want else ""})
+                  else:
+                      have = dsecs(d["messageRetentionDuration"], None) if d.get("messageRetentionDuration") else None
+                      if have != want:
+                          plan.append({"kind": "topic", "action": "update", "name": t["name"], "retention": want,
+                                       "detail": f" (message_retention {fmt(have)} -> {fmt(want)})"})
+                      else:
+                          plan.append({"kind": "topic", "action": "unchanged", "name": t["name"]})
+              for t in man["topics"]:
+                  wanted = ["serviceAccount:" + account(n) for n in t["publishers"]]
+                  if t["name"] in dead_topics:
+                      wanted.append("serviceAccount:" + agent)
+                  grants("topic", t["name"], PUB, wanted)
+              for s in man["subscriptions"]:
+                  d = live["subs"][s["name"]]
+                  push = s["push"]
+                  if push:
+                      endpoint = urls[push["service"]] + push["path"]
+                      audience = urls[push["service"]] if push["audience"] == "service_url" else endpoint
+                      signer = account(push["signer"])
+                  if d is None:
+                      if push:
+                          detail = f" (push {endpoint} as {push['signer']}, audience {audience})"
+                      else:
+                          detail = " (pull)"
+                      plan.append({"kind": "subscription", "action": "create", "name": s["name"], "sub": s, "detail": detail,
+                                   "endpoint": endpoint if push else None, "audience": audience if push else None,
+                                   "signer": signer if push else None})
+                      continue
+                  lv = live_sub(d)
+                  for setting, have, want in (("topic", lv["topic"], s["topic"]),
+                                              ("ordering", str(lv["ordering"]).lower(), str(s["ordering"]).lower()),
+                                              ("delivery", "push" if lv["push"] else "pull", "push" if push else "pull")):
+                      if have != want:
+                          refuse.append(f"subscription {s['name']}: {setting} is {have} and the manifest says {want}. This cannot be "
+                                        "changed in place. Add a subscription under a new name, then delete the old one by hand.")
+                  diffs, groups = [], {}
+                  if lv["ack"] != s["ack"]:
+                      diffs.append(f"ack_deadline_seconds {lv['ack']} -> {s['ack']}")
+                      groups["ack"] = True
+                  if lv["retention"] != s["retention"]:
+                      diffs.append(f"message_retention {fmt(lv['retention'])} -> {fmt(s['retention'])}")
+                      groups["retention"] = True
+                  if lv["expires"] is not None:
+                      diffs.append(f"expiration {fmt(dsecs(lv['expires'], 0))} -> never")
+                      groups["expiration"] = True
+                  if push and lv["push"]:
+                      changed = []
+                      if lv["endpoint"] != endpoint:
+                          diffs.append(f"endpoint {lv['endpoint']} -> {endpoint}")
+                          changed.append("endpoint")
+                      if lv["signer"] != signer:
+                          diffs.append(f"signer {signer_text(lv['signer'])} -> {push['signer']}")
+                          changed.append("signer")
+                      if lv["signer"] is not None and lv["audience"] != audience:
+                          diffs.append(f"audience {lv['audience']} -> {audience}")
+                          changed.append("audience")
+                      if changed:
+                          groups["push"] = True
+                          for c in changed:
+                              warn.append(f"::warning::subscription {s['name']}: the {c} changes. The service '{push['service']}' must "
+                                          f"already accept {push['signer']}, or pushes fail from now on.")
+                  want_retry = (s["retry"]["min"], s["retry"]["max"]) if s["retry"] else None
+                  if lv["retry"] != want_retry:
+                      old = f"{lv['retry'][0]}s-{lv['retry'][1]}s" if lv["retry"] else "none"
+                      new = f"{want_retry[0]}s-{want_retry[1]}s" if want_retry else "none"
+                      diffs.append(f"retry {old} -> {new}")
+                      groups["retry"] = True
+                  dl = s["dead_letter"]
+                  want_dead = (dl["topic"], dl["attempts"]) if dl else None
+                  if lv["dead"] != want_dead:
+                      old = f"{lv['dead'][0]} x{lv['dead'][1]}" if lv["dead"] else "none"
+                      new = f"{want_dead[0]} x{want_dead[1]}" if want_dead else "none"
+                      diffs.append(f"dead_letter {old} -> {new}")
+                      groups["dead"] = True
+                  if diffs:
+                      plan.append({"kind": "subscription", "action": "update", "name": s["name"], "sub": s, "groups": groups,
+                                   "detail": " (" + ", ".join(diffs) + ")", "endpoint": endpoint if push else None,
+                                   "audience": audience if push else None, "signer": signer if push else None})
+                  else:
+                      plan.append({"kind": "subscription", "action": "unchanged", "name": s["name"]})
+              for s in man["subscriptions"]:
+                  wanted = ["serviceAccount:" + account(n) for n in (s["pull"] or {}).get("subscribers", [])]
+                  if s["dead_letter"]:
+                      wanted.append("serviceAccount:" + agent)
+                  grants("subscription", s["name"], SUB, wanted)
+              live["refuse"], live["warn"], live["notmine"] = refuse, warn, notmine
+              return plan
+
+
+          def allowed_members(man, number):
+              names = set()
+              for t in man["topics"]:
+                  names.update(t["publishers"])
+              for s in man["subscriptions"]:
+                  names.update((s["pull"] or {}).get("subscribers", []))
+              out = {"serviceAccount:" + account(n) for n in names}
+              if number:
+                  out.add(f"serviceAccount:service-{number}@gcp-sa-pubsub.iam.gserviceaccount.com")
+              return out
+
+
+          def check_plan(plan, allowed):
+              """The closed list: no grant outside it is ever built, whatever the manifest or a bug says."""
+              for it in plan:
+                  if it["kind"] != "grant":
+                      continue
+                  if it["role"] not in ROLES or it["member"] not in allowed:
+                      raise Fatal(f"refusing to grant {it['role']} to {it['member']}: not in the closed list")
+
+
+          def render(it, dry):
+              a, k = it["action"], it["kind"]
+              if a == "unchanged":
+                  if k == "grant":
+                      return f"unchanged grant {it['role']} on {it['resource'][0]} {it['resource'][1]} to {it['who']}"
+                  return f"unchanged {k} {it['name']}"
+              verb = ("would " + a) if dry else {"create": "created", "update": "updated", "grant": "granted"}[a]
+              if k == "grant":
+                  return f"{verb} {it['role']} on {it['resource'][0]} {it['resource'][1]} to {it['who']}"
+              return f"{verb} {k} {it['name']}{it.get('detail', '')}"
+
+
+          def counts(plan):
+              c = {"create": 0, "update": 0, "grant": 0}
+              for it in plan:
+                  if it["action"] in c:
+                      c[it["action"]] += 1
+              return c
+
+
+          # ---------------------------------------------------------------------------------- writes
+          def gcloud_write(cmd, what):
+              rc, _, err = sh(cmd)
+              if rc != 0:
+                  raise Fatal(f"could not {what}. Earlier writes stay; re-run to pick up where it stopped.\n{err.strip()}")
+
+
+          def retention_flag(sec):
+              return f"--message-retention-duration={sec}s"
+
+
+          def write_topic(it):
+              n = it["name"]
+              if it["action"] == "create":
+                  cmd = ["gcloud", "pubsub", "topics", "create", n, f"--project={PROJECT}"]
+                  if it["retention"]:
+                      cmd.append(retention_flag(it["retention"]))
+                  gcloud_write(cmd, f"create topic {n}")
+              else:
+                  cmd = ["gcloud", "pubsub", "topics", "update", n, f"--project={PROJECT}"]
+                  cmd.append(retention_flag(it["retention"]) if it["retention"] else "--clear-message-retention-duration")
+                  gcloud_write(cmd, f"update topic {n}")
+
+
+          def push_flags(it):
+              return [f"--push-endpoint={it['endpoint']}", f"--push-auth-service-account={it['signer']}",
+                      f"--push-auth-token-audience={it['audience']}"]
+
+
+          def write_sub(it):
+              s, n = it["sub"], it["name"]
+              retry = ([f"--min-retry-delay={s['retry']['min']}s", f"--max-retry-delay={s['retry']['max']}s"] if s["retry"] else [])
+              dead = ([f"--dead-letter-topic=projects/{PROJECT}/topics/{s['dead_letter']['topic']}",
+                       f"--max-delivery-attempts={s['dead_letter']['attempts']}"] if s["dead_letter"] else [])
+              if it["action"] == "create":
+                  cmd = ["gcloud", "pubsub", "subscriptions", "create", n, f"--project={PROJECT}", f"--topic={s['topic']}"]
+                  if s["push"]:
+                      cmd += push_flags(it)
+                  if s["ordering"]:
+                      cmd.append("--enable-message-ordering")
+                  cmd += [f"--ack-deadline={s['ack']}", retention_flag(s["retention"]), "--expiration-period=never"] + retry + dead
+                  gcloud_write(cmd, f"create subscription {n}")
+                  return
+              g = it["groups"]
+              cmd = ["gcloud", "pubsub", "subscriptions", "update", n, f"--project={PROJECT}"]
+              if g.get("ack"):
+                  cmd.append(f"--ack-deadline={s['ack']}")
+              if g.get("retention"):
+                  cmd.append(retention_flag(s["retention"]))
+              if g.get("expiration"):
+                  cmd.append("--expiration-period=never")
+              # a group is always passed whole: gcloud replaces it, and a flag left out would be erased
+              if g.get("push"):
+                  cmd += push_flags(it)
+              if g.get("retry"):
+                  cmd += retry or ["--clear-retry-policy"]
+              if g.get("dead"):
+                  cmd += dead or ["--clear-dead-letter-policy"]
+              gcloud_write(cmd, f"update subscription {n}")
+
+
+          def write_grant(rest, it, agent):
+              kind, name = it["resource"]
+              member, role = it["member"], it["role"]
+              base = f"{PS}/{kind}s/{name}"
+              pol = read_policy(rest, kind, name)
+              for b in pol.get("bindings", []) or []:
+                  if b.get("condition") or "_withcond_" in str(b.get("role", "")):
+                      raise Fatal(f"access policy of {kind} {name} uses a conditional line, which this workflow does not manage")
+              done = False
+              for b in pol.setdefault("bindings", []):
+                  if b.get("role") == role and not b.get("condition"):
+                      if member not in b["members"]:
+                          b["members"].append(member)
+                      done = True
+                      break
+              if not done:
+                  pol["bindings"].append({"role": role, "members": [member]})
+              pol["version"] = 3
+              email = member.split(":", 1)[1] if ":" in member else member
+              for n in range(1, TRIES + 1):
+                  code, data, raw = rest.call("POST", f"{base}:setIamPolicy", {"policy": pol})
+                  if code == 200:
+                      return
+                  text = err_text(data, raw)
+                  if "does not exist" not in raw and "does not exist" not in text:
+                      raise Fatal(f"could not grant {role} on {kind} {name} to {email} (HTTP {code}). Earlier writes stay; re-run to "
+                                  f"pick up where it stopped.\n{text}")
+                  if n == TRIES:
+                      break
+                  if (n - 1) % 3 == 0 and n <= 19:
+                      say(f"waiting for {email}: the member is not known yet (try {n} of {TRIES}, next in 20 s)")
+                  time.sleep(SLEEP)
+              if agent and email == agent:
+                  raise Fatal(f"Google's Pub/Sub agent {email} does not exist in {PROJECT}. Re-running may not create it. An owner runs: "
+                              f"gcloud beta services identity create --service=pubsub.googleapis.com --project={PROJECT}. Then re-run.")
+              raise Fatal(f"{email} is still unknown after {TRIES} tries, 20 s apart (7 minutes). A new account can need longer: re-run.")
+
+
+          # ---------------------------------------------------------------------------------- the run
+          def read_world(rest, man):
+              number = None
+              if any(s["dead_letter"] for s in man["subscriptions"]):
+                  rc, out, err = sh(["gcloud", "projects", "describe", PROJECT, "--format=value(projectNumber)"])
+                  number = out.strip()
+                  if rc != 0 or not number.isdigit():
+                      raise Fatal(f"could not read project {PROJECT}. Nothing was written.\n{err.strip()}")
+              return live_of(rest, man, number)
+
+
+          def converge(rest, man):
+              n_topics, n_subs = len(man["topics"]), len(man["subscriptions"])
+              check_permissions(rest, man)
+              live = read_world(rest, man)
+              refuse = feature_refusals(live)
+              plan = build_plan(man, live)
+              refuse += live["refuse"]
+              if refuse:
+                  raise Fatal("\n::error::".join(refuse + ["Nothing was written."]))
+              check_plan(plan, allowed_members(man, live["number"]))
+              n_grants = sum(1 for it in plan if it["kind"] == "grant")
+              c = counts(plan)
+              say(f"plan for {PROJECT} from {MP}" + (" (dry run)" if DRY else ""))
+              for w in live["warn"]:
+                  print(w, flush=True)
+              for it in plan:
+                  if DRY or it["action"] == "unchanged":
+                      say(render(it, DRY))
+              say(f"examined {n_topics} topics, {n_subs} subscriptions, {n_grants} grants: {c['create']} to create, {c['update']} to "
+                  f"update, {c['grant']} to grant, {len(live['notmine'])} not in the manifest")
+              pending = c["create"] + c["update"] + c["grant"]
+              if DRY:
+                  return False, pending
+              agent = f"service-{live['number']}@gcp-sa-pubsub.iam.gserviceaccount.com" if live["number"] else None
+              wrote = False
+              for it in plan:
+                  if it["action"] == "unchanged":
+                      continue
+                  if it["kind"] == "topic":
+                      write_topic(it)
+                  elif it["kind"] == "subscription":
+                      write_sub(it)
+                  else:
+                      write_grant(rest, it, agent)
+                  wrote = True
+                  say(render(it, False))
+              if wrote:
+                  again = read_world(rest, man)
+                  left_over = feature_refusals(again)
+                  plan2 = build_plan(man, again)
+                  left = [it for it in plan2 if it["action"] != "unchanged"]
+                  if left or left_over or again["refuse"]:
+                      items = [render(it, True) for it in left] + left_over + again["refuse"]
+                      raise Fatal("read-back differs from the manifest: " + "; ".join(items))
+              else:
+                  plan2 = plan
+              say(f"read back: {n_topics} topics, {n_subs} subscriptions, {n_grants} grants match the manifest")
+              return wrote, 0
+
+
+          def main():
+              rest = None
+              ok = False
+              try:
+                  with open(os.path.join(RT, "pubsub-manifest.json"), encoding="utf-8") as f:
+                      man = json.load(f)
+                  rest = Rest()
+                  wrote, pending = converge(rest, man)
+                  ok = True
+              except Fatal as e:
+                  print("::error::" + str(e), flush=True)
+                  wrote, pending = False, 0
+              finally:
+                  if rest:
+                      rest.close()
+                  summ = os.environ.get("GITHUB_STEP_SUMMARY")
+                  if summ and LINES:
+                      with open(summ, "a", encoding="utf-8") as f:
+                          f.write("```text\n" + "\n".join(LINES) + "\n```\n")
+              if not ok:
+                  sys.exit(1)
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                  f.write(f"changed={'true' if wrote else 'false'}\npending={pending}\n")
+
+
+          if __name__ == "__main__":
+              main()
+          PY

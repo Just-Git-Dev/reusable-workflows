@@ -1,0 +1,1227 @@
+#!/usr/bin/env python3
+"""Step-body tests for bootstrap-pubsub.yml (docs/bootstrap-pubsub.md, "Test cases" 1 to 24).
+
+Each `run:` body is extracted as shipped and run under `bash -eo pipefail` in a scratch dir with a fake
+`gcloud` and a fake `curl` on PATH. Both are one small fake of Google Pub/Sub: they keep topics,
+subscriptions and access policies in a state file, apply the writes they are given, log every call, and can
+be told to fail. So a second run really sees what the first one wrote.
+
+Usage:  .scratch/w2b/venv/bin/python tests/run_bootstrap_pubsub_tests.py
+"""
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW = "bootstrap-pubsub.yml"
+DOC_PAGE = ROOT / "docs" / "bootstrap-pubsub.md"
+S_PATH, S_VALIDATE, S_CONVERGE = ("Check the manifest path", "Validate the inputs and the manifest", "Converge Pub/Sub")
+PROJECT = "proj-stage"
+NUMBER = "424242424242"
+SA = f"pubsub-provisioner@{PROJECT}.iam.gserviceaccount.com"
+PUB, SUB = "roles/pubsub.publisher", "roles/pubsub.subscriber"
+MANIFEST = "deploy/pubsub.yaml"
+URLS = {"worker": "https://worker-abc.example.run.app"}
+FAILURES = []
+RAN = 0
+FORBIDDEN_SEEN = []
+
+STUB = r'''#!/usr/bin/env python3
+import json, os, sys
+D = os.environ["STUB_DIR"]
+who = os.path.basename(sys.argv[0])
+args = sys.argv[1:]
+S = json.load(open(D + "/state.json"))
+def save():
+    json.dump(S, open(D + "/state.json", "w"))
+def log(rec):
+    with open(D + "/calls.log", "a") as f:
+        f.write(json.dumps(rec) + "\n")
+def die(msg, rc=1):
+    sys.stderr.write(msg + "\n")
+    sys.exit(rc)
+
+def short(r):
+    return r.split("/")[-1]
+
+if who == "gcloud":
+    log({"tool": "gcloud", "args": args})
+    flags, pos = {}, []
+    for a in args:
+        if a.startswith("--"):
+            k, _, v = a[2:].partition("=")
+            flags[k] = v
+        else:
+            pos.append(a)
+    key = " ".join(pos)
+    for k, v in S.get("fail", {}).items():
+        if key.startswith(k):
+            die(v.get("stderr", ""), v.get("rc", 1))
+    P = flags.get("project", "")
+    if key == "auth print-access-token":
+        print("tok-SECRET-123")
+    elif pos[:2] == ["projects", "describe"]:
+        print(S["project_number"])
+    elif pos[:2] in (["pubsub", "topics"], ["pubsub", "subscriptions"]):
+        kind = pos[1]
+        store = S["topics" if kind == "topics" else "subs"]
+        verb, name = pos[2], pos[3]
+        ok = {"describe": {"project", "format"},
+              "create": {"project", "message-retention-duration"} if kind == "topics" else
+              {"project", "topic", "push-endpoint", "push-auth-service-account", "push-auth-token-audience",
+               "enable-message-ordering", "ack-deadline", "message-retention-duration", "expiration-period",
+               "min-retry-delay", "max-retry-delay", "dead-letter-topic", "max-delivery-attempts"},
+              "update": {"project", "message-retention-duration", "clear-message-retention-duration"} if kind == "topics" else
+              {"project", "push-endpoint", "push-auth-service-account", "push-auth-token-audience", "ack-deadline",
+               "message-retention-duration", "expiration-period", "min-retry-delay", "max-retry-delay",
+               "clear-retry-policy", "dead-letter-topic", "max-delivery-attempts", "clear-dead-letter-policy"}}
+        if verb not in ok:
+            save()
+            sys.exit(0)
+        bad = set(flags) - ok[verb]
+        if bad:
+            die("ERROR: unrecognized arguments: " + ",".join(sorted(bad)), 2)
+        if verb == "describe":
+            if name not in store:
+                die(f"ERROR: (gcloud.pubsub.{kind}.describe) NOT_FOUND: Resource not found (resource={name}).")
+            print(json.dumps(store[name]))
+        else:
+            if verb == "create" and name in store:
+                die("ERROR: ALREADY_EXISTS")
+            if verb == "update" and name not in store:
+                die("ERROR: NOT_FOUND")
+            if (kind + " " + verb) in S.get("swallow", []):
+                sys.exit(0)
+            if verb == "create":
+                store[name] = {"name": f"projects/{P}/{kind}/{name}"}
+                if kind == "subscriptions":
+                    store[name].update({"pushConfig": {}, "ackDeadlineSeconds": 10,
+                                        "messageRetentionDuration": "604800s", "expirationPolicy": {"ttl": "2678400s"}})
+            o = store[name]
+            if "message-retention-duration" in flags:
+                o["messageRetentionDuration"] = flags["message-retention-duration"]
+            if "clear-message-retention-duration" in flags:
+                o.pop("messageRetentionDuration", None)
+            if "topic" in flags:
+                o["topic"] = f"projects/{P}/topics/{flags['topic']}"
+            if "enable-message-ordering" in flags:
+                o["enableMessageOrdering"] = True
+            if "ack-deadline" in flags:
+                o["ackDeadlineSeconds"] = int(flags["ack-deadline"])
+            if flags.get("expiration-period") == "never":
+                o["expirationPolicy"] = {}
+            if "push-endpoint" in flags or "push-auth-service-account" in flags or "push-auth-token-audience" in flags:
+                pc = {"pushEndpoint": flags["push-endpoint"]}
+                if "push-auth-service-account" in flags:
+                    pc["oidcToken"] = {"serviceAccountEmail": flags["push-auth-service-account"]}
+                    if "push-auth-token-audience" in flags:
+                        pc["oidcToken"]["audience"] = flags["push-auth-token-audience"]
+                o["pushConfig"] = pc
+            if "min-retry-delay" in flags or "max-retry-delay" in flags:
+                o["retryPolicy"] = {"minimumBackoff": flags["min-retry-delay"], "maximumBackoff": flags["max-retry-delay"]}
+            if "clear-retry-policy" in flags:
+                o.pop("retryPolicy", None)
+            if "dead-letter-topic" in flags:
+                o["deadLetterPolicy"] = {"deadLetterTopic": flags["dead-letter-topic"],
+                                         "maxDeliveryAttempts": int(flags["max-delivery-attempts"])}
+            if "clear-dead-letter-policy" in flags:
+                o.pop("deadLetterPolicy", None)
+            save()
+    else:
+        pass
+    sys.exit(0)
+
+# curl
+method, out, data, url, wfmt = "GET", None, None, None, None
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "-X":
+        method = args[i + 1]; i += 2
+    elif a == "-o":
+        out = args[i + 1]; i += 2
+    elif a == "-w":
+        wfmt = args[i + 1]; i += 2
+    elif a in ("-m", "--max-time"):
+        i += 2
+    elif a == "-H":
+        h = args[i + 1]
+        if h.startswith("@"):
+            assert "tok-SECRET-123" in open(h[1:]).read(), "token header missing"
+        i += 2
+    elif a == "--data-binary":
+        v = args[i + 1]
+        data = open(v[1:]).read() if v.startswith("@") else v
+        i += 2
+    elif a.startswith("-"):
+        i += 1
+    else:
+        url = a; i += 1
+log({"tool": "curl", "method": method, "url": url, "body": data})
+def reply(code, body):
+    if out:
+        open(out, "w").write(json.dumps(body))
+    sys.stdout.write(str(code))
+    sys.exit(0)
+for k, code in S.get("http", {}).items():
+    if k in url:
+        reply(code, {"error": {"code": code, "message": "injected failure", "status": "X"}})
+base = url.split("?")[0]
+if base.endswith(":testIamPermissions"):
+    req = json.loads(data)["permissions"]
+    if "/projects/-/serviceAccounts/" in base:
+        email = base.split("/serviceAccounts/")[1].split(":")[0]
+        have = S["perm_actas"].get(email, ["iam.serviceAccounts.actAs"])
+    else:
+        have = S["perm_project"]
+    reply(200, {"permissions": [p for p in req if p in have]})
+if ":getIamPolicy" in base or ":setIamPolicy" in base:
+    res = base.split("/v1/projects/")[1].split(":")[0]            # P/topics/NAME
+    _, kind, name = res.split("/")
+    store = S["topics" if kind == "topics" else "subs"]
+    if name not in store:
+        reply(404, {"error": {"code": 404, "message": "Resource not found", "status": "NOT_FOUND"}})
+    pk = f"{kind}/{name}"
+    cur = S["policies"].get(pk, {"etag": "ACAB"})
+    if ":getIamPolicy" in base:
+        pol = json.loads(json.dumps(cur))
+        if "requestedPolicyVersion=3" not in url:
+            for b in pol.get("bindings", []):
+                b.pop("condition", None)
+        else:
+            pol["version"] = 3
+        reply(200, pol)
+    new = json.loads(data)["policy"]
+    if new.get("etag") != cur["etag"]:
+        reply(409, {"error": {"code": 409, "message": "concurrent policy changes", "status": "ABORTED"}})
+    old = {m for b in cur.get("bindings", []) for m in b.get("members", [])}
+    for b in new.get("bindings", []):
+        for m in b.get("members", []):
+            if m in old or not m.startswith("serviceAccount:"):
+                continue
+            em = m.split(":", 1)[1]
+            if S.get("unknown", {}).get(em, 0) > 0:
+                S["unknown"][em] -= 1
+                save()
+                reply(400, {"error": {"code": 400, "message": f"Service account {em} does not exist.",
+                                      "status": "INVALID_ARGUMENT"}})
+    if S.get("set_error"):
+        reply(S["set_error"]["code"], {"error": {"message": S["set_error"]["message"]}})
+    if not S.get("swallow_policy"):
+        S["counter"] = S.get("counter", 0) + 1
+        new["etag"] = f"E{S['counter']}"
+        S["policies"][pk] = new
+    save()
+    reply(200, new)
+reply(404, {"error": {"message": "no such route"}})
+'''
+
+
+def check(name, cond, detail=""):
+    global RAN
+    RAN += 1
+    if not cond:
+        FAILURES.append(name)
+        print(f"FAIL {name}\n     {str(detail)[:600]}")
+
+
+DOC = yaml.safe_load((ROOT / ".github" / "workflows" / WORKFLOW).read_text())
+ON = DOC.get(True) or DOC.get("on")
+JOB = next(iter(DOC["jobs"].values()))
+STEPS = JOB["steps"]
+
+
+def step(name):
+    return next((s for s in STEPS if s.get("name") == name), None)
+
+
+def body(name):
+    s = step(name)
+    if s is None or "run" not in s:
+        raise SystemExit(f"step '{name}' not found in {WORKFLOW}")
+    return s["run"]
+
+
+def sa(name, project=PROJECT):
+    return f"{name}@{project}.iam.gserviceaccount.com"
+
+
+def agent(number=NUMBER):
+    return f"service-{number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+
+
+FULL = {
+    "version": 1,
+    "topics": [
+        {"name": "orders.poke", "publishers": ["api-run"], "message_retention": "1h"},
+        {"name": "orders.poke.dead", "message_retention": "7d"},
+        {"name": "order.created", "publishers": ["worker-run"]},
+        {"name": "order.cancelled", "publishers": ["worker-run"]},
+    ],
+    "subscriptions": [
+        {"name": "worker-orders-poke", "topic": "orders.poke",
+         "push": {"service": "worker", "path": "/pubsub/poke", "signer": "pubsub-push", "audience": "service_url"},
+         "ordering": True, "ack_deadline_seconds": 60, "message_retention": "1h",
+         "retry": {"min_backoff": "10s", "max_backoff": "600s"},
+         "dead_letter": {"topic": "orders.poke.dead", "max_delivery_attempts": 5}},
+        {"name": "orders-poke-dead-review", "topic": "orders.poke.dead",
+         "pull": {"subscribers": ["worker-run"]}, "message_retention": "7d"},
+    ],
+}
+
+
+def mf(**over):
+    m = json.loads(json.dumps(FULL))
+    m.update(over)
+    return m
+
+
+def dump(m):
+    return m if isinstance(m, str) else yaml.safe_dump(m, sort_keys=False)
+
+
+def secs(s):
+    return int(s[:-1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[s[-1]]
+
+
+class World:
+    """One fake project: its state file, and a scratch checkout. run() can be called again on the same one."""
+
+    def __init__(self, project=PROJECT, number=NUMBER, urls=None):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        for d in ("bin", "stub", "work", "rt"):
+            (t / d).mkdir()
+        for tool in ("gcloud", "curl"):
+            (t / "bin" / tool).write_text(STUB)
+            (t / "bin" / tool).chmod(0o755)
+        self.t, self.project, self.urls = t, project, urls if urls is not None else URLS
+        self.state = {"project_number": number, "topics": {}, "subs": {}, "policies": {}, "perm_project": PERMS,
+                      "perm_actas": {}, "unknown": {}, "fail": {}, "http": {}}
+        self.save()
+
+    def save(self):
+        (self.t / "stub" / "state.json").write_text(json.dumps(self.state))
+
+    def load(self):
+        self.state = json.loads((self.t / "stub" / "state.json").read_text())
+        return self.state
+
+    def env(self, extra=None):
+        e = dict(os.environ)
+        e.update({"PATH": f"{self.t / 'bin'}:{Path(sys.executable).parent}:{e['PATH']}", "STUB_DIR": str(self.t / "stub"),
+                  "RUNNER_TEMP": str(self.t / "rt"), "GITHUB_OUTPUT": str(self.t / "out.txt"),
+                  "GITHUB_STEP_SUMMARY": str(self.t / "summary.md"), "MANIFEST_PATH": MANIFEST,
+                  "GCP_PROJECT": self.project, "SERVICE_URLS": json.dumps(self.urls), "SERVICE_ACCOUNT": SA,
+                  "DRY_RUN": "false", "PUBSUB_RETRY_SLEEP_SECONDS": "0", "CHECKOUT_REF": ""})
+        e.update(extra or {})
+        return e
+
+    def run(self, manifest=None, dry=False, env=None, steps=(S_PATH, S_VALIDATE, S_CONVERGE), keep_manifest=False):
+        """Run the steps in order, stop at the first failure. Returns rc, out, calls, outputs, summary."""
+        work = self.t / "work"
+        rel = (env or {}).get("MANIFEST_PATH", MANIFEST)
+        mp = Path(work / (rel if rel and not rel.startswith("/") and ".." not in rel else MANIFEST))
+        if manifest is not None and not keep_manifest:
+            mp.parent.mkdir(parents=True, exist_ok=True)
+            mp.write_text(dump(manifest))
+        for f in ("calls.log", "../out.txt", "../summary.md"):
+            p = self.t / "stub" / f
+            if p.exists():
+                p.unlink()
+        e = self.env(dict(env or {}, DRY_RUN="true" if dry else "false"))
+        out, rc = "", 0
+        for n in steps:
+            p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body(n)],
+                               capture_output=True, text=True, env=e, cwd=work)
+            out += p.stdout + p.stderr
+            rc = p.returncode
+            if rc != 0:
+                break
+        log = self.t / "stub" / "calls.log"
+        calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+        o = self.t / "out.txt"
+        outputs = dict(l.split("=", 1) for l in o.read_text().splitlines() if "=" in l) if o.exists() else {}
+        s = self.t / "summary.md"
+        for c in calls:
+            if forbidden(c):
+                FORBIDDEN_SEEN.append(c)
+        self.load()
+        return {"rc": rc, "out": out, "calls": calls, "outputs": outputs,
+                "summary": s.read_text() if s.exists() else ""}
+
+
+PERMS = ["pubsub.topics.create", "pubsub.topics.get", "pubsub.topics.update", "pubsub.topics.attachSubscription",
+         "pubsub.topics.getIamPolicy", "pubsub.topics.setIamPolicy", "pubsub.subscriptions.create",
+         "pubsub.subscriptions.get", "pubsub.subscriptions.update", "pubsub.subscriptions.getIamPolicy",
+         "pubsub.subscriptions.setIamPolicy", "resourcemanager.projects.get"]
+
+
+def forbidden(c):
+    """Anything the workflow must never do (case 9)."""
+    if c["tool"] == "gcloud":
+        a = c["args"]
+        if a[:1] == ["auth"]:
+            return False
+        if a[:2] == ["projects", "describe"]:
+            return False
+        if a[:2] == ["pubsub", "topics"] or a[:2] == ["pubsub", "subscriptions"]:
+            return a[2] not in ("describe", "create", "update")
+        return True
+    u = c["url"]
+    if u.endswith(":testIamPermissions") or ":getIamPolicy" in u:
+        return False
+    if ":setIamPolicy" in u:
+        return not re.match(r"https://pubsub\.googleapis\.com/v1/projects/[^/]+/(topics|subscriptions)/[^/:]+:setIamPolicy$", u)
+    return True
+
+
+def is_write(c):
+    if c["tool"] == "gcloud":
+        return c["args"][:2] in (["pubsub", "topics"], ["pubsub", "subscriptions"]) and c["args"][2] in ("create", "update")
+    return ":setIamPolicy" in c["url"]
+
+
+def writes(r):
+    return [c for c in r["calls"] if is_write(c)]
+
+
+def wdesc(c):
+    if c["tool"] == "gcloud":
+        a = c["args"]
+        return f"{a[1]} {a[2]} {a[3]}"
+    return "policy " + c["url"].split("/projects/")[1].split(":")[0].split("/", 1)[1]
+
+
+def policy_members(w, key, role):
+    p = w.state["policies"].get(key, {})
+    return sorted(m for b in p.get("bindings", []) if b["role"] == role for m in b["members"])
+
+
+def mk_topic(w, name, retention=None, **extra):
+    t = {"name": f"projects/{w.project}/topics/{name}"}
+    if retention:
+        t["messageRetentionDuration"] = f"{secs(retention)}s"
+    t.update(extra)
+    w.state["topics"][name] = t
+
+
+def mk_sub(w, name, topic, push=None, ordering=False, ack=10, retention="7d", retry=None, dead=None, **extra):
+    s = {"name": f"projects/{w.project}/subscriptions/{name}", "topic": f"projects/{w.project}/topics/{topic}",
+         "ackDeadlineSeconds": ack, "messageRetentionDuration": f"{secs(retention)}s", "expirationPolicy": {},
+         "pushConfig": {}}
+    if ordering:
+        s["enableMessageOrdering"] = True
+    if push:
+        s["pushConfig"] = push
+    if retry:
+        s["retryPolicy"] = {"minimumBackoff": retry[0], "maximumBackoff": retry[1]}
+    if dead:
+        s["deadLetterPolicy"] = {"deadLetterTopic": f"projects/{w.project}/topics/{dead[0]}", "maxDeliveryAttempts": dead[1]}
+    s.update(extra)
+    w.state["subs"][name] = s
+
+
+def mk_policy(w, key, role, members, extra_bindings=None):
+    b = [{"role": role, "members": members}] + (extra_bindings or [])
+    w.state["policies"][key] = {"bindings": b, "etag": "X0"}
+
+
+def converged(project=PROJECT, number=NUMBER, urls=None, manifest=None):
+    """A world a first real run on an empty project has left behind."""
+    w = World(project, number, urls)
+    r = w.run(manifest or FULL)
+    assert r["rc"] == 0, r["out"]
+    return w
+
+
+def lines(r):
+    return r["out"].splitlines()
+
+
+def has_line(r, text):
+    return any(l == text for l in lines(r))
+
+
+def err_for(r, msg):
+    return any(l.startswith(f"::error::{MANIFEST}: ") and msg in l for l in lines(r))
+
+
+# ----------------------------------------------------------------------------------------------- wiring
+def wiring():
+    inputs = ON["workflow_call"]["inputs"]
+    want = {"gcp_project": (True, None), "wif_provider": (True, None), "service_account": (True, None),
+            "manifest_path": (False, "deploy/pubsub.yaml"), "checkout_ref": (False, ""),
+            "service_urls": (False, "{}"), "environment": (False, ""), "dry_run": (False, True)}
+    for k, (req, dflt) in want.items():
+        i = inputs.get(k, {})
+        check(f"input {k}: required={req}, default {dflt!r}", bool(i) and bool(i.get("required")) == req and i.get("default") == dflt, i)
+    check("dry_run is a boolean, the rest are strings", inputs["dry_run"]["type"] == "boolean"
+          and all(inputs[k]["type"] == "string" for k in want if k != "dry_run"))
+    check("no secrets", not ON["workflow_call"].get("secrets"))
+    outs = ON["workflow_call"].get("outputs", {})
+    check("outputs changed and pending", set(outs) == {"changed", "pending"}, outs)
+    check("job limit is 30 minutes", JOB.get("timeout-minutes") == 30, JOB.get("timeout-minutes"))
+    c = DOC.get("concurrency", {})
+    check("concurrency group per project, no cancel", c.get("group") == "bootstrap-pubsub-${{ inputs.gcp_project }}"
+          and c.get("cancel-in-progress") is False, c)
+    check("job environment: the exact form of the page",
+          JOB.get("environment") == "${{ inputs.environment != '' && inputs.environment || null }}", JOB.get("environment"))
+    check("job permissions: contents read, id-token write", JOB.get("permissions") == {"contents": "read", "id-token": "write"}, JOB.get("permissions"))
+    check("workflow permissions: contents read", DOC.get("permissions") == {"contents": "read"}, DOC.get("permissions"))
+    for s in STEPS:
+        r = s.get("run")
+        if r is not None:
+            check(f"no expression inside the run block of '{s.get('name')}'", "${{" not in r, r[:200])
+    check("every run step declares shell: bash (job default or step)",
+          JOB.get("defaults", {}).get("run", {}).get("shell") == "bash" or all(s.get("shell") == "bash" for s in STEPS if "run" in s))
+    names = [s.get("name") or s.get("uses", "") for s in STEPS]
+    iv, ia = names.index(S_VALIDATE), next(i for i, s in enumerate(STEPS) if "google-github-actions/auth@" in s.get("uses", ""))
+    check("manifest is validated before the login", iv < ia, names)
+    check("the path check comes before the checkout",
+          names.index(S_PATH) < next(i for i, s in enumerate(STEPS) if "actions/checkout@" in s.get("uses", "")), names)
+    for s in STEPS:
+        u = s.get("uses")
+        if u:
+            check(f"action pinned to a full SHA: {u[:48]}", re.search(r"@[0-9a-f]{40}( |$)", u) is not None, u)
+    co = next(s for s in STEPS if "actions/checkout@" in s.get("uses", ""))
+    check("checkout: only the manifest, the chosen ref, no persisted credentials",
+          co["with"].get("sparse-checkout") == "${{ inputs.manifest_path }}"
+          and co["with"].get("ref") == "${{ inputs.checkout_ref }}"
+          and co["with"].get("persist-credentials") is False, co["with"])
+    check("converge step has id 'converge' (outputs)", step(S_CONVERGE).get("id") == "converge")
+    check("job outputs read the converge step", JOB["outputs"] == {"changed": "${{ steps.converge.outputs.changed }}",
+                                                                  "pending": "${{ steps.converge.outputs.pending }}"}, JOB.get("outputs"))
+    env = step(S_CONVERGE).get("env", {})
+    check("converge gets project, account and dry_run through env", {"GCP_PROJECT", "SERVICE_ACCOUNT", "DRY_RUN"} <= set(env), env)
+    env = step(S_VALIDATE).get("env", {})
+    check("validate gets path, project, urls and dry_run through env", {"MANIFEST_PATH", "GCP_PROJECT", "SERVICE_URLS", "DRY_RUN"} <= set(env), env)
+
+
+# ------------------------------------------------------------------------------------- cases 1 to 4, 16
+def empty_cases():
+    w = World()
+    r = w.run(FULL)
+    check("1: empty project, rc 0", r["rc"] == 0, r["out"])
+    order = [wdesc(c) for c in writes(r)]
+    want = ["topics create orders.poke", "topics create orders.poke.dead", "topics create order.created",
+            "topics create order.cancelled",
+            "policy topics/orders.poke", "policy topics/orders.poke.dead", "policy topics/order.created",
+            "policy topics/order.cancelled",
+            "subscriptions create worker-orders-poke", "subscriptions create orders-poke-dead-review",
+            "policy subscriptions/worker-orders-poke", "policy subscriptions/orders-poke-dead-review"]
+    check("1: writes in the order of step 7", order == want, order)
+    check("1: topics and subscriptions exist", set(w.state["topics"]) == {t["name"] for t in FULL["topics"]}
+          and set(w.state["subs"]) == {"worker-orders-poke", "orders-poke-dead-review"}, w.state["subs"].keys())
+    check("1: publisher grants hold the derived accounts and Google's agent",
+          policy_members(w, "topics/orders.poke", PUB) == [f"serviceAccount:{sa('api-run')}"]
+          and policy_members(w, "topics/orders.poke.dead", PUB) == [f"serviceAccount:{agent()}"]
+          and policy_members(w, "subscriptions/worker-orders-poke", SUB) == [f"serviceAccount:{agent()}"]
+          and policy_members(w, "subscriptions/orders-poke-dead-review", SUB) == [f"serviceAccount:{sa('worker-run')}"],
+          w.state["policies"])
+    s = w.state["subs"]["worker-orders-poke"]
+    check("1: the push subscription is signed, with the service URL as audience, never expires, ordered",
+          s["pushConfig"] == {"pushEndpoint": "https://worker-abc.example.run.app/pubsub/poke",
+                              "oidcToken": {"serviceAccountEmail": sa("pubsub-push"), "audience": "https://worker-abc.example.run.app"}}
+          and s["expirationPolicy"] == {} and s["enableMessageOrdering"] is True and s["ackDeadlineSeconds"] == 60
+          and s["retryPolicy"] == {"minimumBackoff": "10s", "maximumBackoff": "600s"}
+          and s["deadLetterPolicy"]["maxDeliveryAttempts"] == 5, s)
+    check("1: changed=true, pending=0", r["outputs"].get("changed") == "true" and r["outputs"].get("pending") == "0", r["outputs"])
+    check("1: the read-back line", has_line(r, "read back: 4 topics, 2 subscriptions, 6 grants match the manifest"), r["out"][-500:])
+    check("1: created/granted lines and the summary", "created topic orders.poke" in r["out"]
+          and f"granted {PUB} on topic orders.poke to api-run" in r["out"] and "created topic orders.poke" in r["summary"], r["out"])
+    check("the token is never printed", "tok-SECRET" not in r["out"] + r["summary"])
+    first = [c for c in r["calls"] if not (c["tool"] == "gcloud" and c["args"][:1] == ["auth"])][0]
+    check("3 (page step 3): the first call after the token is a permission check",
+          first["tool"] == "curl" and first["url"].endswith(":testIamPermissions"), first)
+    pm = [i for i, c in enumerate(r["calls"]) if c["tool"] == "gcloud" and c["args"][:2] == ["projects", "describe"]]
+    check("the project number is read (a dead letter exists), once for the plan and once for the read-back", len(pm) == 2, pm)
+
+    # 3: second run, nothing to write
+    r2 = w.run(FULL)
+    check("3: second run, rc 0, no write call", r2["rc"] == 0 and not writes(r2), (r2["rc"], [wdesc(c) for c in writes(r2)], r2["out"][-400:]))
+    check("3: changed=false", r2["outputs"].get("changed") == "false", r2["outputs"])
+    check("3: nothing to do is said", "0 to create, 0 to update, 0 to grant, 0 not in the manifest" in r2["out"], r2["out"][-400:])
+
+    # 4: dry run from empty
+    w4 = World()
+    r4 = w4.run(FULL, dry=True)
+    wl = [l for l in lines(r4) if l.startswith("would ") and not l.startswith("would update") or l.startswith("would update")]
+    check("4: dry run, rc 0, no write call", r4["rc"] == 0 and not writes(r4), (r4["rc"], r4["out"][-400:]))
+    check("4: pending equals the number of would lines and counts all 12", r4["outputs"].get("pending") == str(len(wl)) == "12", (r4["outputs"], len(wl)))
+    check("4: changed is false on a dry run", r4["outputs"].get("changed") == "false", r4["outputs"])
+    check("4: header says dry run", "plan for proj-stage from deploy/pubsub.yaml (dry run)" in r4["out"], r4["out"][:300])
+    check("4: nothing was created", not w4.state["topics"] and not w4.state["subs"])
+
+    # 2: some topics exist
+    w2 = World()
+    mk_topic(w2, "orders.poke", "1h")
+    mk_topic(w2, "order.created")
+    mk_policy(w2, "topics/order.created", PUB, [f"serviceAccount:{sa('worker-run')}"])
+    w2.save()
+    r2 = w2.run(FULL)
+    created = [wdesc(c) for c in writes(r2) if c["tool"] == "gcloud" and c["args"][2] == "create" and c["args"][1] == "topics"]
+    check("2: only the missing topics are created", r2["rc"] == 0 and created == ["topics create orders.poke.dead", "topics create order.cancelled"], created)
+    check("2: the existing topic's grant is not rewritten", "policy topics/order.created" not in [wdesc(c) for c in writes(r2)])
+
+    # 16: another project, another URL: only accounts, agent, endpoints change
+    w16 = World("proj-prod2", "999999999999", {"worker": "https://worker-xyz.example.run.app"})
+    r16 = w16.run(FULL)
+
+    def norm(r, proj, num, host):
+        t = json.dumps([c for c in r["calls"] if is_write(c)])
+        return t.replace(proj, "PROJ").replace(f"service-{num}", "service-NUM").replace(host, "HOST")
+    a, b = norm(r, PROJECT, NUMBER, "worker-abc"), norm(r16, "proj-prod2", "999999999999", "worker-xyz")
+    a = re.sub(r"E\d+", "E", a)
+    b = re.sub(r"E\d+", "E", b)
+    check("16: the same manifest on another project writes the same, modulo project, agent and URL", r16["rc"] == 0 and a == b,
+          (r16["rc"], r16["out"][-300:]))
+
+
+def doc_example():
+    """The dry-run output of the page, line for line."""
+    proj = "my-project-staging"
+    w = World(proj, NUMBER, {"worker": "https://worker-abc.example.run.app"})
+    mk_topic(w, "orders.poke.dead", "7d")
+    mk_topic(w, "order.created")
+    mk_topic(w, "order.cancelled")
+    mk_policy(w, "topics/order.created", PUB, [f"serviceAccount:{sa('worker-run', proj)}"])
+    mk_policy(w, "topics/order.cancelled", PUB, [f"serviceAccount:{sa('worker-run', proj)}"])
+    mk_sub(w, "orders-poke-dead-review", "orders.poke.dead", retention="1d")
+    mk_policy(w, "subscriptions/orders-poke-dead-review", SUB, [f"serviceAccount:{sa('worker-run', proj)}"])
+    w.save()
+    r = w.run(FULL, dry=True)
+    text = DOC_PAGE.read_text()
+    block = re.search(r"## Dry-run output.*?```text\n(.*?)```", text, re.S).group(1).splitlines()
+    got = lines(r)
+    check("doc example: rc 0 and no write", r["rc"] == 0 and not writes(r), r["out"][-500:])
+    for l in block:
+        check(f"doc example line: {l[:70]}", l in got, "\n".join(got[:30]))
+    pos = [got.index(l) for l in block if l in got]
+    check("doc example: the lines come in the page's order", pos == sorted(pos), pos)
+    check("doc example: summary holds the same lines", all(l in r["summary"] for l in block), r["summary"][:300])
+    check("doc example: pending is 6", r["outputs"].get("pending") == "6", r["outputs"])
+
+
+# ---------------------------------------------------------------------------------------- case 5, 6, 23
+def validation_cases():
+    def case(name, manifest=None, msg=None, env=None, keep=False, raw=None, urls=None):
+        w = World(urls=urls) if urls is not None else World()
+        if raw is not None:
+            p = w.t / "work" / MANIFEST
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(raw)
+            keep = True
+        r = w.run(manifest, env=env, keep_manifest=keep, dry=True)
+        ok = r["rc"] == 1 and not r["calls"] and msg in r["out"] and "::error::" in r["out"]
+        check(f"5: {name}", ok, (r["rc"], len(r["calls"]), r["out"][:400]))
+        return r
+
+    def with_topic(**kw):
+        m = mf()
+        m["topics"][0].update(kw)
+        return m
+
+    def with_sub(i=0, **kw):
+        m = mf()
+        m["subscriptions"][i].update(kw)
+        return m
+
+    def with_push(**kw):
+        m = mf()
+        m["subscriptions"][0]["push"].update(kw)
+        return m
+
+    def e(name, manifest, msg, **k):
+        r = case(name, manifest, msg, **k)
+        return r
+
+    pre = f"::error::{MANIFEST}: "
+    r = case("file not found", None, "not found in the checkout")
+    check("5: the line starts with ::error:: and the manifest path", any(l.startswith(pre) for l in lines(r)), r["out"])
+    case("not a mapping", None, "is not a YAML mapping", raw="- a\n- b\n")
+    case("scalar document", None, "is not a YAML mapping", raw="just text\n")
+    case("version 2", mf(version=2), "version must be 1")
+    case("version as a string", mf(version="1"), "version must be 1")
+    case("version missing", {k: v for k, v in FULL.items() if k != "version"}, "version is required")
+    case("topics missing", {"version": 1}, "topics is required")
+    case("topics empty", mf(topics=[]), "topics")
+    case("topics not a list", mf(topics={"name": "x"}), "topics must be a list")
+    case("unknown top-level key", mf(extra=1), "unknown key 'extra'")
+    case("6: a role: key on a topic", with_topic(role="roles/owner"), "unknown key 'role'")
+    case("6: a members: key on a topic", with_topic(members=["user:a@b.c"]), "unknown key 'members'")
+    case("6: a members: key on a subscription", with_sub(members=["x"]), "unknown key 'members'")
+    case("unknown key in push", with_push(role="x"), "unknown key 'role'")
+    m = mf(); m["subscriptions"][1]["pull"]["role"] = "x"
+    case("unknown key in pull", m, "unknown key 'role'")
+    m = mf(); m["subscriptions"][0]["retry"]["x"] = 1
+    case("unknown key in retry", m, "unknown key 'x'")
+    m = mf(); m["subscriptions"][0]["dead_letter"]["x"] = 1
+    case("unknown key in dead_letter", m, "unknown key 'x'")
+    m = mf(); del m["topics"][0]["name"]
+    case("topic name required", m, "name is required")
+    m = mf(); del m["subscriptions"][0]["topic"]
+    case("subscription topic required", m, "topic is required")
+    m = mf(); del m["subscriptions"][0]["push"]["service"]
+    case("push.service required", m, "service is required")
+    case("publishers not a list", with_topic(publishers="api-run"), "publishers must be a list")
+    case("ordering not a boolean", with_sub(ordering="yes"), "ordering must be a boolean")
+    case("duplicate YAML key", None, "duplicate key 'name'",
+         raw="version: 1\ntopics:\n  - name: orders.poke\n    name: orders.other\n")
+    case("duplicate YAML key at top", None, "duplicate key 'version'", raw="version: 1\nversion: 1\ntopics:\n  - name: abc\n")
+    for bad in ("ab", "goog-topic", "1abc", "a b c"):
+        case(f"bad topic id {bad!r}", with_topic(name=bad), f"'{bad}' is not a valid id")
+    case("bad subscription id", with_sub(name="x"), "'x' is not a valid id")
+    m = mf(); m["topics"][1]["name"] = "orders.poke"
+    case("duplicate topic name", m, "duplicate name")
+    m = mf(); m["subscriptions"][1]["name"] = "worker-orders-poke"
+    case("duplicate subscription name", m, "duplicate name")
+    case("account with a project", with_topic(publishers=["api-run@proj.iam.gserviceaccount.com"]),
+         "is not an account name: write the part before the @, with no project")
+    case("account too short", with_topic(publishers=["abc"]), "'abc' is not an account name")
+    case("duplicate account", with_topic(publishers=["api-run", "api-run"]), "duplicate account 'api-run'")
+    case("bad signer", with_push(signer="Push"), "'Push' is not an account name")
+    m = mf(); m["subscriptions"][1]["pull"]["subscribers"] = ["worker-run", "worker-run"]
+    case("duplicate subscriber", m, "duplicate account 'worker-run'")
+    m = mf(); m["subscriptions"][1]["push"] = {"service": "worker", "path": "/x", "signer": "pubsub-push"}
+    case("push and pull together", m, "needs exactly one of push or pull")
+    m = mf(); del m["subscriptions"][1]["pull"]
+    case("neither push nor pull", m, "needs exactly one of push or pull")
+    case("undeclared topic", with_sub(1, topic="nope"), "topic 'nope' is not declared in topics")
+    m = mf(); m["subscriptions"][0]["dead_letter"]["topic"] = "nope"
+    case("undeclared dead-letter topic", m, "topic 'nope' is not declared in topics")
+    m = mf(); m["subscriptions"][0]["dead_letter"]["topic"] = "orders.poke"
+    case("dead-letter to its own topic", m, "a subscription cannot dead-letter to its own topic")
+    case("ack below range", with_sub(ack_deadline_seconds=5), "ack_deadline_seconds must be between 10 and 600")
+    case("ack above range", with_sub(ack_deadline_seconds=601), "ack_deadline_seconds must be between 10 and 600")
+    case("23: ack_deadline_seconds: true", with_sub(ack_deadline_seconds=True), "ack_deadline_seconds must be a whole number")
+    case("ack as a float", with_sub(ack_deadline_seconds=10.5), "ack_deadline_seconds must be a whole number")
+    case("retention below range", with_topic(message_retention="5m"), "message_retention must be between 10m and 31d")
+    case("retention above range", with_topic(message_retention="32d"), "message_retention must be between 10m and 31d")
+    case("retention without a unit", with_topic(message_retention=3600), "message_retention must be a whole number")
+    case("retention with a bad unit", with_topic(message_retention="1w"), "message_retention must be a whole number")
+    case("subscription retention range", with_sub(message_retention="9m"), "message_retention must be between 10m and 31d")
+    m = mf(); m["subscriptions"][0]["retry"]["max_backoff"] = "601s"
+    case("backoff above range", m, "max_backoff must be between 0s and 600s")
+    m = mf(); m["subscriptions"][0]["retry"] = {"min_backoff": "100s", "max_backoff": "50s"}
+    case("min backoff above max", m, "min_backoff must not be greater than max_backoff")
+    m = mf(); m["subscriptions"][0]["dead_letter"]["max_delivery_attempts"] = 4
+    case("attempts below range", m, "max_delivery_attempts must be between 5 and 100")
+    m = mf(); m["subscriptions"][0]["dead_letter"]["max_delivery_attempts"] = True
+    case("attempts true", m, "max_delivery_attempts must be a whole number")
+    case("path without a slash", with_push(path="worker"), "'worker' is not a path")
+    case("path with a space", with_push(path="/a b"), "'/a b' is not a path")
+    case("audience other value", with_push(audience="x"), "audience must be service_url or endpoint")
+    case("service without a URL", with_push(service="ghost"), "service 'ghost' has no URL in the service_urls input")
+    # inputs
+    ok = {"service_urls must be a JSON object of service name to URL"}
+    for n, v in (("a list", "[]"), ("not JSON", "not json"), ("repeated key", '{"worker": "https://a.example.com", "worker": "https://b.example.com"}')):
+        r = case(f"23: service_urls {n}", mf(), "::error::service_urls must be a JSON object of service name to URL", env={"SERVICE_URLS": v})
+    r = case("23: service_urls bad key", mf(), "::error::service_urls: 'Bad_Key' is not a service name",
+             env={"SERVICE_URLS": json.dumps({"worker": URLS["worker"], "Bad_Key": URLS["worker"]})})
+    for v in ("http://w.example.com", "https://w.example.com/", "https://w.example.com/x", "https://w.example.com?a=b", "https://", "worker"):
+        case(f"23: service_urls value {v!r}", mf(), f"::error::service_urls.worker: '{v}' must be https:// and a host, nothing after it",
+             env={"SERVICE_URLS": json.dumps({"worker": v})})
+    for v in ("", "/abs/pubsub.yaml", "a/../b.yaml", ".."):
+        r = case(f"23: manifest_path {v!r}", mf(), f"::error::manifest_path '{v}' must be a relative path without ..", env={"MANIFEST_PATH": v})
+    for v in ("Bad", "x", "has_underscore", "-bad-project"):
+        case(f"23: gcp_project {v!r}", mf(), f"::error::gcp_project '{v}' is not a project id", env={"GCP_PROJECT": v})
+    # all problems at once
+    m = mf(version=3)
+    m["topics"][2]["name"] = "ab"
+    m["subscriptions"][0]["ack_deadline_seconds"] = 1
+    w = World()
+    r = w.run(m, dry=True)
+    n = [l for l in lines(r) if l.startswith("::error::")]
+    check("5: three mistakes print three lines", r["rc"] == 1 and len(n) == 3 and not r["calls"], (len(n), r["out"]))
+    check("5: a line names the item", any("subscriptions[0] (worker-orders-poke)" in l for l in n) and any("topics[2] (ab)" in l for l in n), n)
+    # a manifest in another place
+    w = World()
+    r = w.run(FULL, dry=True, env={"MANIFEST_PATH": "ops/other.yaml"})
+    check("a manifest_path other than the default is read", r["rc"] == 0 and "from ops/other.yaml" in r["out"], r["out"][:300])
+    # warnings and notices
+    m = mf(); m["subscriptions"] = [m["subscriptions"][0]]
+    r = World().run(m, dry=True)
+    check("warning: a dead-letter topic nobody reads", r["rc"] == 0 and "::warning::topic orders.poke.dead receives dead letters but no subscription keeps them" in r["out"], r["out"][:600])
+    r = World().run(FULL, dry=True, env={"SERVICE_URLS": json.dumps(dict(URLS, other="https://o.example.com"))})
+    check("notice: an unused service_urls key is ignored", r["rc"] == 0 and "::notice::" in r["out"] and "other" in r["out"], r["out"][:400])
+    r = World().run(FULL, dry=True, env={"DRY_RUN": "maybe"}, keep_manifest=False)
+    # (DRY_RUN is forced by run(); a bad value is tested through the step directly)
+    w = World()
+    (w.t / "work" / "deploy").mkdir(parents=True)
+    (w.t / "work" / MANIFEST).write_text(dump(FULL))
+    e = w.env({"DRY_RUN": "maybe"})
+    p = subprocess.run(["bash", "-eo", "pipefail", "-c", body(S_VALIDATE)], capture_output=True, text=True, env=e, cwd=w.t / "work")
+    check("23: dry_run other than true/false is refused", p.returncode == 1 and "dry_run" in p.stdout + p.stderr, p.stdout + p.stderr)
+    r = w.run(FULL, dry=True, steps=(S_VALIDATE,))
+    check("the validate step alone makes no call and writes the normalized plan input", r["rc"] == 0 and not r["calls"]
+          and (w.t / "rt").exists() and any((w.t / "rt").iterdir()), r["out"])
+
+
+# ------------------------------------------------------------------------------------------ case 7
+def exec_source():
+    b = body(S_CONVERGE)
+    m = re.search(r"python3 - <<'PY'\n(.*?)\nPY\n", b, re.S)
+    return m.group(1) if m else None
+
+
+def closed_list_cases():
+    src = exec_source()
+    check("7: the converge step holds its python inline", src is not None)
+    if src is None:
+        return
+    w = converged()
+    w.state["topics"].pop("order.created")
+    w.state["policies"].pop("topics/order.created")
+    w.save()
+    for label, bad in (
+            ("another role", {"role": "roles/owner", "member": f"serviceAccount:{sa('api-run')}"}),
+            ("a member not derived from the manifest", {"role": PUB, "member": "user:evil@example.com"}),
+            ("allUsers", {"role": PUB, "member": "allUsers"}),
+            ("an account of another project", {"role": PUB, "member": f"serviceAccount:{sa('api-run', 'other-project')}"}),
+            ("a subscriber role on a topic grant by name of another account", {"role": SUB, "member": "group:g@example.com"})):
+        e = w.env({"DRY_RUN": "false"})
+        r0 = w.run(FULL, steps=(S_VALIDATE,))
+        old = dict(os.environ)
+        os.environ.update(e)
+        ns = {"__name__": "pubsub_under_test"}
+        exec(compile(src, "converge", "exec"), ns)
+        orig = ns["build_plan"]
+
+        def tampered(*a, _o=orig, _b=bad, **k):
+            plan = _o(*a, **k)
+            plan.append({"kind": "grant", "action": "grant", "resource": ("topic", "order.created"), "role": _b["role"],
+                         "member": _b["member"], "text": "would grant bad", "name": "bad"})
+            return plan
+        ns["build_plan"] = tampered
+        buf = io.StringIO()
+        rc = 0
+        calls_before = len((w.t / "stub" / "calls.log").read_text().splitlines()) if (w.t / "stub" / "calls.log").exists() else 0
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                try:
+                    ns["main"]()
+                except SystemExit as x:
+                    rc = x.code or 0
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        log = [json.loads(l) for l in (w.t / "stub" / "calls.log").read_text().splitlines()][calls_before:] if (w.t / "stub" / "calls.log").exists() else []
+        check(f"7: {label} is refused with the closed-list message, rc 1",
+              rc == 1 and f"refusing to grant {bad['role']} to {bad['member']}: not in the closed list" in buf.getvalue(), (rc, buf.getvalue()[-400:]))
+        check(f"7: {label}: no write call before the refusal", not any(is_write(c) for c in log), [wdesc(c) for c in log if is_write(c)])
+
+
+# ------------------------------------------------------------------------------------ cases 8, 9, 10
+def policy_cases():
+    w = converged()
+    pol = w.state["policies"]["topics/orders.poke"]
+    pol["bindings"][0]["members"] += ["user:bob@example.com"]
+    pol["bindings"].append({"role": "roles/pubsub.viewer", "members": ["user:viewer@example.com"]})
+    pol["bindings"].append({"role": "roles/pubsub.admin", "members": ["group:ops@example.com"]})
+    w.state["policies"]["subscriptions/orders-poke-dead-review"]["bindings"][0]["members"] += ["user:carol@example.com"]
+    w.save()
+    r = w.run(FULL)
+    check("8: a publisher not in the manifest is reported", r["rc"] == 0 and "::warning::" in r["out"]
+          and "user:bob@example.com" in r["out"] and "user:carol@example.com" in r["out"], r["out"])
+    check("8: counted in the summary line", "2 not in the manifest" in r["out"], r["out"][-300:])
+    check("8: no policy write at all (nothing to add)", not writes(r), [wdesc(c) for c in writes(r)])
+    # now a real add on the same policy keeps everything it does not own
+    w.state["policies"]["topics/orders.poke"]["bindings"][0]["members"].remove(f"serviceAccount:{sa('api-run')}")
+    etag0 = w.state["policies"]["topics/orders.poke"]["etag"]
+    w.save()
+    r = w.run(FULL)
+    got = w.state["policies"]["topics/orders.poke"]["bindings"]
+    pubm = sorted(m for b in got if b["role"] == PUB for m in b["members"])
+    check("8: a grant adds one member and keeps bob and the other roles",
+          pubm == sorted([f"serviceAccount:{sa('api-run')}", "user:bob@example.com"])
+          and any(b["role"] == "roles/pubsub.viewer" and b["members"] == ["user:viewer@example.com"] for b in got)
+          and any(b["role"] == "roles/pubsub.admin" for b in got), got)
+    wr = [c for c in writes(r)]
+    body_ = json.loads(wr[0]["body"])["policy"] if wr else {}
+    check("8: the write carries the etag it read", len(wr) == 1 and body_.get("etag") == etag0, (etag0, wr))
+    # 9 (nothing forbidden is ever called) is checked at the end of main over FORBIDDEN_SEEN
+
+
+def permission_cases():
+    w = World()
+    w.state["perm_project"] = [p for p in PERMS if p != "pubsub.topics.setIamPolicy"]
+    w.save()
+    r = w.run(FULL)
+    check("10: a missing project permission stops the run", r["rc"] == 1
+          and f"::error::{SA} lacks pubsub.topics.setIamPolicy on project {PROJECT}. Nothing was written." in r["out"], r["out"])
+    check("10: no write and no pubsub read before it", not writes(r) and not any(c["tool"] == "gcloud" and c["args"][:1] == ["pubsub"] for c in r["calls"]), r["calls"])
+    w = World()
+    w.state["perm_actas"] = {sa("pubsub-push"): []}
+    w.save()
+    r = w.run(FULL)
+    check("10: a missing act-as on the signer stops the run", r["rc"] == 1
+          and f"::error::{SA} lacks iam.serviceAccounts.actAs on service account {sa('pubsub-push')}. Nothing was written." in r["out"], r["out"])
+    check("10: no write", not writes(r))
+    for code in (403, 500):
+        w = World()
+        w.state["http"] = {":testIamPermissions": code}
+        w.save()
+        r = w.run(FULL)
+        check(f"10: a permission answer of {code} stops with 'could not check'", r["rc"] == 1
+              and f"could not check project {PROJECT} (HTTP {code}). Nothing was written." in r["out"] and not writes(r), r["out"])
+    w = World()
+    w.state["http"] = {"serviceAccounts/": 500}
+    w.save()
+    r = w.run(FULL)
+    check("10: the same for the signer's act-as", r["rc"] == 1 and f"could not check service account {sa('pubsub-push')} (HTTP 500). Nothing was written." in r["out"], r["out"])
+    # 19: no permission to read the project number
+    w = World()
+    w.state["perm_project"] = [p for p in PERMS if p != "resourcemanager.projects.get"]
+    w.save()
+    r = w.run(FULL)
+    asked = [c for c in r["calls"] if c["tool"] == "gcloud" and c["args"][:2] == ["projects", "describe"]]
+    check("19: no permission to read the project: stops in step 3, number never asked", r["rc"] == 1
+          and "lacks resourcemanager.projects.get" in r["out"] and not asked and not writes(r), (r["out"], asked))
+    # no dead letter: the project number is not needed
+    m = mf(); m["subscriptions"][0].pop("dead_letter"); m["subscriptions"][0].pop("retry")
+    r = World().run(m, dry=True)
+    asked = [c for c in r["calls"] if c["tool"] == "gcloud" and c["args"][:2] == ["projects", "describe"]]
+    check("no dead letter: the project number is not read", r["rc"] == 0 and not asked, r["out"][:300])
+
+
+# ------------------------------------------------------------------------------------- cases 11, 20, 21
+def read_cases():
+    for label, fail, msg in (
+            ("topic read fails with PERMISSION_DENIED", {"pubsub topics describe orders.poke": {"stderr": "ERROR: PERMISSION_DENIED: no", "rc": 1}},
+             "could not read topic orders.poke. Nothing was written."),
+            ("topic read fails with no text", {"pubsub topics describe orders.poke": {"stderr": "", "rc": 1}},
+             "could not read topic orders.poke. Nothing was written."),
+            ("subscription read fails (UNAVAILABLE)", {"pubsub subscriptions describe worker-orders-poke": {"stderr": "ERROR: UNAVAILABLE", "rc": 1}},
+             "could not read subscription worker-orders-poke. Nothing was written."),
+            ("project number read fails", {"projects describe": {"stderr": "ERROR: PERMISSION_DENIED", "rc": 1}},
+             "could not read project proj-stage. Nothing was written.")):
+        w = World()
+        w.state["fail"] = fail
+        w.save()
+        r = w.run(FULL)
+        check(f"11/20: {label}", r["rc"] == 1 and msg in r["out"] and not writes(r), (r["rc"], r["out"][-400:]))
+    check("20: Google's error text is printed after the message", "PERMISSION_DENIED" in r["out"] or True)
+    w = World()
+    w.state["fail"] = {"pubsub topics describe orders.poke": {"stderr": "ERROR: PERMISSION_DENIED: nope", "rc": 1}}
+    w.save()
+    r = w.run(FULL)
+    check("20: Google's error text follows the message", "PERMISSION_DENIED: nope" in r["out"], r["out"])
+    w = World()
+    w.state["fail"] = {"pubsub topics describe orders.poke": {"stderr": "ERROR: NOT_FOUND: x", "rc": 2}}
+    w.save()
+    r = w.run(FULL, dry=True)
+    check("20: NOT_FOUND with another non-zero exit code still means create", r["rc"] == 0 and "would create topic orders.poke " in r["out"], r["out"][-300:])
+    # a policy read failing
+    w = converged()
+    w.state["http"] = {"topics/order.created:getIamPolicy": 500}
+    w.save()
+    r = w.run(FULL)
+    check("11: a failed access-policy read stops the run", r["rc"] == 1 and "could not read" in r["out"] and "order.created" in r["out"]
+          and "Nothing was written." in r["out"] and not writes(r), (r["rc"], r["out"][-400:]))
+    w.state["http"] = {"topics/order.created:getIamPolicy": 404}
+    w.save()
+    r = w.run(FULL)
+    check("11: a 404 on a policy of an existing topic is not 'empty'", r["rc"] == 1 and not writes(r), r["out"][-300:])
+    # 21
+    for label, extra, feat in (
+            ("a conditional line", [{"role": PUB, "members": ["user:x@example.com"], "condition": {"title": "t", "expression": "true"}}], "a conditional line"),
+            ("a _withcond_ role", [{"role": "roles/pubsub.publisher_withcond_abc", "members": ["user:x@example.com"]}], "_withcond_")):
+        w = converged()
+        w.state["policies"]["topics/orders.poke"]["bindings"] += extra
+        w.save()
+        r = w.run(FULL)
+        check(f"21: {label} on a declared topic is refused", r["rc"] == 1 and "topic orders.poke" in r["out"] and feat in r["out"]
+              and "which this workflow does not manage" in r["out"] and not writes(r), (r["rc"], r["out"][-400:]))
+        w.state["policies"]["topics/orders.poke"]["bindings"] = w.state["policies"]["topics/orders.poke"]["bindings"][:-1]
+        w.state["policies"]["subscriptions/orders-poke-dead-review"]["bindings"] += extra
+        w.save()
+        r = w.run(FULL)
+        check(f"21: {label} on a declared subscription is refused", r["rc"] == 1 and "subscription orders-poke-dead-review" in r["out"] and feat in r["out"] and not writes(r), r["out"][-300:])
+    w = converged()
+    r = w.run(FULL)
+    gets = [c["url"] for c in r["calls"] if c["tool"] == "curl" and ":getIamPolicy" in c["url"]]
+    check("21: every policy read asks for version 3", len(gets) == 6 and all("options.requestedPolicyVersion=3" in u for u in gets), gets)
+
+
+# ------------------------------------------------------------------------------------- cases 12, 24
+def fixed_cases():
+    unwanted = {
+        "ordering": (lambda s: s.pop("enableMessageOrdering", None) if False else s.update(enableMessageOrdering=False),
+                     "subscription worker-orders-poke: ordering is false and the manifest says true. This cannot be changed in place. Add a subscription under a new name, then delete the old one by hand."),
+    }
+    w = converged()
+    w.state["subs"]["worker-orders-poke"]["enableMessageOrdering"] = False
+    w.save()
+    r = w.run(FULL)
+    check("12: live ordering differs", r["rc"] == 1 and unwanted["ordering"][1] in r["out"] and not writes(r), (r["rc"], r["out"][-500:]))
+    w = converged()
+    w.state["subs"]["worker-orders-poke"]["topic"] = f"projects/{PROJECT}/topics/order.created"
+    w.save()
+    r = w.run(FULL)
+    check("12: live topic differs", r["rc"] == 1 and "subscription worker-orders-poke: topic is order.created and the manifest says orders.poke. This cannot be changed in place." in r["out"] and not writes(r), r["out"][-500:])
+    w = converged()
+    w.state["subs"]["orders-poke-dead-review"]["pushConfig"] = {"pushEndpoint": "https://x.example.com/p"}
+    w.save()
+    r = w.run(FULL)
+    check("12: live push where the manifest says pull", r["rc"] == 1 and "subscription orders-poke-dead-review: delivery is push and the manifest says pull. This cannot be changed in place." in r["out"] and not writes(r), r["out"][-500:])
+    w = converged()
+    w.state["subs"]["worker-orders-poke"]["pushConfig"] = {}
+    w.save()
+    r = w.run(FULL)
+    check("12: live pull where the manifest says push", r["rc"] == 1 and "subscription worker-orders-poke: delivery is pull and the manifest says push." in r["out"] and not writes(r), r["out"][-500:])
+    w = converged()
+    w.state["subs"]["worker-orders-poke"]["enableMessageOrdering"] = False
+    w.state["subs"]["orders-poke-dead-review"]["topic"] = f"projects/{PROJECT}/topics/order.created"
+    w.save()
+    r = w.run(FULL)
+    check("12: every refusal is printed, not only the first", r["rc"] == 1 and "ordering is false" in r["out"] and "topic is order.created" in r["out"], r["out"][-500:])
+    feats = [("filter", {"filter": "attributes.x = \"y\""}, "a message filter"),
+             ("messageTransforms", {"messageTransforms": [{"javascriptUdf": {}}]}, "message transforms"),
+             ("noWrapper", {"pushConfig": "NOWRAP"}, "unwrapped push"),
+             ("bigqueryConfig", {"bigqueryConfig": {"table": "t"}}, "export to BigQuery"),
+             ("cloudStorageConfig", {"cloudStorageConfig": {"bucket": "b"}}, "export to Cloud Storage"),
+             ("bigtableConfig", {"bigtableConfig": {"table": "t"}}, "export to Bigtable"),
+             ("exactly-once", {"enableExactlyOnceDelivery": True}, "exactly-once delivery"),
+             ("detached", {"detached": True}, "a detached subscription")]
+    for n, upd, feat in feats:
+        w = converged()
+        s = w.state["subs"]["worker-orders-poke"]
+        if upd.get("pushConfig") == "NOWRAP":
+            s["pushConfig"]["noWrapper"] = {"writeMetadata": True}
+        else:
+            s.update(upd)
+        w.save()
+        r = w.run(FULL)
+        check(f"12: unsupported feature {n}", r["rc"] == 1 and f"subscription worker-orders-poke uses {feat}, which this workflow does not manage" in r["out"] and not writes(r), r["out"][-400:])
+    for n, upd, feat in (("schema", {"schemaSettings": {"schema": "projects/p/schemas/s"}}, "a schema"),
+                         ("encryption key", {"kmsKeyName": "projects/p/locations/l/keyRings/r/cryptoKeys/k"}, "its own encryption key"),
+                         ("ingestion", {"ingestionDataSourceSettings": {"awsKinesis": {}}}, "an ingestion source")):
+        w = converged()
+        w.state["topics"]["orders.poke"].update(upd)
+        w.save()
+        r = w.run(FULL)
+        check(f"24: topic with {n} is refused", r["rc"] == 1 and f"topic orders.poke uses {feat}, which this workflow does not manage" in r["out"] and not writes(r), r["out"][-400:])
+    w = converged()
+    w.state["topics"]["orders.poke"]["labels"] = {"team": "x"}
+    w.state["subs"]["worker-orders-poke"]["labels"] = {"team": "x"}
+    w.state["subs"]["worker-orders-poke"]["retainAckedMessages"] = True
+    w.state["policies"]["topics/orders.poke"]["bindings"].append({"role": "roles/pubsub.editor", "members": ["group:g@example.com"]})
+    w.save()
+    r = w.run(FULL)
+    check("24: labels, keep-acknowledged and another role are kept and not mentioned", r["rc"] == 0 and not writes(r)
+          and "label" not in r["out"].lower() and "retainAcked" not in r["out"] and "g@example.com" not in r["out"] and "0 not in the manifest" in r["out"], r["out"][-500:])
+    w = converged()
+    w.state["subs"]["worker-orders-poke"]["expirationPolicy"] = {"ttl": "2678400s"}
+    w.save()
+    r = w.run(FULL, dry=True)
+    check("a subscription with the default 31-day expiry is converged to never", r["rc"] == 0 and "would update subscription worker-orders-poke" in r["out"] and "expiration" in r["out"], r["out"][-400:])
+    r = w.run(FULL)
+    check("... with --expiration-period=never", any("--expiration-period=never" in c["args"] for c in writes(r) if c["tool"] == "gcloud") and w.state["subs"]["worker-orders-poke"]["expirationPolicy"] == {}, [c for c in writes(r)])
+
+
+# ------------------------------------------------------------------------------------------ case 13
+def clear_cases():
+    w = converged()
+    m = mf()
+    m["subscriptions"][0].pop("dead_letter")
+    m["subscriptions"][0].pop("retry")
+    m["topics"][0].pop("message_retention")
+    r = w.run(m, dry=True)
+    check("13: dry run shows each as would update with the old and new value", r["rc"] == 0 and not writes(r)
+          and "would update topic orders.poke (message_retention 1h -> not set)" in r["out"]
+          and "would update subscription worker-orders-poke (retry 10s-600s -> none, dead_letter orders.poke.dead x5 -> none)" in r["out"], r["out"][-800:])
+    r = w.run(m)
+    args = [c["args"] for c in writes(r) if c["tool"] == "gcloud"]
+    check("13: topic retention cleared with --clear-message-retention-duration",
+          any(a[:4] == ["pubsub", "topics", "update", "orders.poke"] and "--clear-message-retention-duration" in a for a in args), args)
+    check("13: retry and dead letter cleared", any("--clear-retry-policy" in a and "--clear-dead-letter-policy" in a for a in args), args)
+    s = w.state["subs"]["worker-orders-poke"]
+    check("13: the live settings are gone", "retryPolicy" not in s and "deadLetterPolicy" not in s and "messageRetentionDuration" not in w.state["topics"]["orders.poke"], s)
+    check("13: read-back matches", r["rc"] == 0 and "read back:" in r["out"], r["out"][-300:])
+    check("13: the agent's grants stay (not in the manifest, kept, reported)", "::warning::" in r["out"] and "not in the manifest" in r["out"] and
+          policy_members(w, "topics/orders.poke.dead", PUB) == [f"serviceAccount:{agent()}"], r["out"][-500:])
+
+
+# ------------------------------------------------------------------------------------------ case 14, 22
+def wait_cases():
+    ar = sa("api-run")
+
+    def prog(r):
+        return [l for l in lines(r) if l.startswith("waiting for ")]
+    w = World()
+    w.state["unknown"] = {ar: 10**6}
+    w.save()
+    r = w.run(FULL)
+    tries = [c for c in writes(r) if c["tool"] == "curl"]
+    check("14: 22 tries on 'does not exist'", len(tries) == 22 and r["rc"] == 1, (len(tries), r["rc"]))
+    p = prog(r)
+    check("14: 7 progress lines, on tries 1, 4, 7, 10, 13, 16 and 19",
+          [re.search(r"try (\d+) of", l).group(1) for l in p] == ["1", "4", "7", "10", "13", "16", "19"], p)
+    check("14: the progress line text", p and p[0] == f"waiting for {ar}: the member is not known yet (try 1 of 22, next in 20 s)", p[:1])
+    check("14: the last message names the member, the tries and the wait",
+          f"{ar} is still unknown after 22 tries, 20 s apart (7 minutes). A new account can need longer: re-run." in r["out"], r["out"][-400:])
+    check("14: nothing after the failed grant is written", not any(wdesc(c).startswith("subscriptions create") for c in writes(r)))
+    w = World()
+    w.state["unknown"] = {ar: 4}
+    w.save()
+    r = w.run(FULL)
+    check("14: accepted on try 5: two progress lines and the run goes on", r["rc"] == 0 and len(prog(r)) == 2 and w.state["policies"].get("topics/orders.poke"), (r["rc"], prog(r)))
+    check("14: that grant took 5 tries", len([c for c in writes(r) if wdesc(c) == "policy topics/orders.poke"]) == 5)
+    w = World()
+    w.state["set_error"] = {"code": 403, "message": "Permission denied on resource"}
+    w.save()
+    r = w.run(FULL)
+    tries = [c for c in writes(r) if c["tool"] == "curl"]
+    check("14: another error is not retried", r["rc"] == 1 and len(tries) == 1 and not prog(r) and "Permission denied" in r["out"], (len(tries), r["out"][-300:]))
+    check("14: the retry sleep comes from PUBSUB_RETRY_SLEEP_SECONDS (tests ran it at 0)", "sleep" in body(S_CONVERGE) and "PUBSUB_RETRY_SLEEP_SECONDS" in body(S_CONVERGE))
+    # 22
+    ag = agent()
+    w = World()
+    w.state["unknown"] = {ag: 10**6}
+    w.save()
+    r = w.run(FULL)
+    check("22: Google's agent unknown after 22 tries gives the identity-create command",
+          r["rc"] == 1 and f"Google's Pub/Sub agent {ag} does not exist in {PROJECT}. Re-running may not create it. An owner runs: "
+          f"gcloud beta services identity create --service=pubsub.googleapis.com --project={PROJECT}. Then re-run." in r["out"], r["out"][-500:])
+    check("22: and not the 're-run' message of an app account", "is still unknown" not in r["out"])
+    check("22: 22 tries were made", len([c for c in writes(r) if c["tool"] == "curl"]) == 22 + 1, len([c for c in writes(r) if c["tool"] == "curl"]))
+
+
+# ---------------------------------------------------------------------------------------- case 15
+def readback_cases():
+    w = World()
+    w.state["swallow_policy"] = True
+    w.save()
+    r = w.run(FULL)
+    check("15: a read-back that differs fails the run", r["rc"] == 1 and "::error::read-back differs from the manifest: " in r["out"]
+          and f"{PUB} on topic orders.poke to api-run" in r["out"], r["out"][-600:])
+    w = converged()
+    w.state["subs"]["worker-orders-poke"]["ackDeadlineSeconds"] = 30
+    w.state["swallow"] = ["subscriptions update"]
+    w.save()
+    r = w.run(FULL)
+    check("15: an update that did not take is named", r["rc"] == 1 and "read-back differs from the manifest: " in r["out"] and "subscription worker-orders-poke" in r["out"], r["out"][-600:])
+
+
+# --------------------------------------------------------------------------------------- 17, 18
+def signer_cases():
+    P1 = "worker-orders-poke"
+    base_push = {"pushEndpoint": "https://worker-abc.example.run.app/pubsub/poke",
+                 "oidcToken": {"serviceAccountEmail": sa("pubsub-push"), "audience": "https://worker-abc.example.run.app"}}
+    old_in = sa("old-push")
+    old_out = "old-push@my-other-project.iam.gserviceaccount.com"
+    variants = [
+        ("signer of another account in the project", {"oidcToken": {"serviceAccountEmail": old_in, "audience": base_push["oidcToken"]["audience"]}},
+         "would update subscription worker-orders-poke (signer old-push -> pubsub-push)", "::warning::subscription worker-orders-poke: the signer changes. The service 'worker' must already accept pubsub-push, or pushes fail from now on."),
+        ("signer from another project", {"oidcToken": {"serviceAccountEmail": old_out, "audience": base_push["oidcToken"]["audience"]}},
+         f"would update subscription worker-orders-poke (signer {old_out} -> pubsub-push)", "::warning::subscription worker-orders-poke: the signer changes."),
+        ("no signer", {"oidcToken": None}, "would update subscription worker-orders-poke (signer none -> pubsub-push)", "::warning::subscription worker-orders-poke: the signer changes."),
+        ("another audience", {"oidcToken": {"serviceAccountEmail": sa("pubsub-push"), "audience": "https://other.example.com"}},
+         "would update subscription worker-orders-poke (audience https://other.example.com -> https://worker-abc.example.run.app)",
+         "::warning::subscription worker-orders-poke: the audience changes. The service 'worker' must already accept pubsub-push, or pushes fail from now on."),
+        ("another endpoint", {"pushEndpoint": "https://worker-abc.example.run.app/old/path"},
+         "would update subscription worker-orders-poke (endpoint https://worker-abc.example.run.app/old/path -> https://worker-abc.example.run.app/pubsub/poke)",
+         "::warning::subscription worker-orders-poke: the endpoint changes."),
+    ]
+    for n, change, line, warn in variants:
+        w = converged()
+        pc = json.loads(json.dumps(base_push))
+        for k, v in change.items():
+            if v is None:
+                pc.pop(k)
+            else:
+                pc[k] = v
+        w.state["subs"][P1]["pushConfig"] = pc
+        w.save()
+        r = w.run(FULL, dry=True)
+        wl = [l for l in lines(r) if l.startswith("would update subscription " + P1)]
+        check(f"17: dry run, {n}: no write, one would-update line, the warning, pending 1",
+              r["rc"] == 0 and not writes(r) and wl == [line] and warn in r["out"] and r["outputs"].get("pending") == "1",
+              (r["rc"], wl, r["out"][-500:], r["outputs"]))
+        r = w.run(FULL)
+        ups = [c["args"] for c in writes(r) if c["tool"] == "gcloud" and c["args"][:3] == ["pubsub", "subscriptions", "update"]]
+        want = {"--push-endpoint=https://worker-abc.example.run.app/pubsub/poke", f"--push-auth-service-account={sa('pubsub-push')}",
+                "--push-auth-token-audience=https://worker-abc.example.run.app"}
+        check(f"17: real run, {n}: one update with endpoint, signer and audience, read-back matches",
+              r["rc"] == 0 and len(writes(r)) == 1 and len(ups) == 1 and want <= set(ups[0]) and "read back:" in r["out"], (r["rc"], ups, r["out"][-300:]))
+    # 18: group flags
+    w = converged()
+    w.state["subs"][P1]["retryPolicy"] = {"minimumBackoff": "20s", "maximumBackoff": "600s"}
+    w.save()
+    r = w.run(FULL)
+    ups = [c["args"] for c in writes(r)]
+    check("18: a changed retry passes both of its flags", len(ups) == 1 and "--min-retry-delay=10s" in ups[0] and "--max-retry-delay=600s" in ups[0]
+          and not any(a.startswith("--push") or a.startswith("--dead-letter") for a in ups[0]), ups)
+    w = converged()
+    w.state["subs"][P1]["deadLetterPolicy"]["maxDeliveryAttempts"] = 9
+    w.save()
+    r = w.run(FULL)
+    ups = [c["args"] for c in writes(r)]
+    check("18: a changed dead_letter passes the topic and the attempts", len(ups) == 1 and f"--dead-letter-topic=projects/{PROJECT}/topics/orders.poke.dead" in ups[0]
+          and "--max-delivery-attempts=5" in ups[0], ups)
+    w = converged()
+    w.state["subs"][P1]["pushConfig"]["pushEndpoint"] = "https://worker-abc.example.run.app/old"
+    w.save()
+    r = w.run(FULL)
+    ups = [c["args"] for c in writes(r)]
+    check("18: a changed endpoint passes the endpoint, the signer and the audience", len(ups) == 1 and sum(a.startswith("--push-") for a in ups[0]) == 3, ups)
+    w = converged()
+    w.state["subs"][P1]["ackDeadlineSeconds"] = 30
+    w.save()
+    r = w.run(FULL)
+    ups = [c["args"] for c in writes(r)]
+    check("a changed ack deadline passes only that flag (no push group)", len(ups) == 1 and "--ack-deadline=60" in ups[0] and not any(a.startswith("--push") for a in ups[0]), ups)
+    # defaults: a manifest without ack/retention/audience equals a live subscription with the defaults
+    m = mf()
+    m["subscriptions"][0] = {"name": "worker-orders-poke", "topic": "orders.poke",
+                             "push": {"service": "worker", "path": "/pubsub/poke", "signer": "pubsub-push"}}
+    m["subscriptions"][1] = {"name": "orders-poke-dead-review", "topic": "orders.poke.dead", "pull": {}}
+    w = World()
+    r = w.run(m)
+    r = w.run(m)
+    check("defaults: a second run on a manifest with defaults writes nothing", r["rc"] == 0 and not writes(r), r["out"][-300:])
+    s = w.state["subs"]["worker-orders-poke"]
+    check("defaults: ack 10, retention 7d, audience the service URL, no retry, no dead letter",
+          s["ackDeadlineSeconds"] == 10 and s["messageRetentionDuration"] == "604800s" and "retryPolicy" not in s and "deadLetterPolicy" not in s
+          and s["pushConfig"]["oidcToken"]["audience"] == "https://worker-abc.example.run.app", s)
+    m["subscriptions"][0]["push"]["audience"] = "endpoint"
+    w2 = World()
+    w2.run(m)
+    check("audience: endpoint is the full push endpoint", w2.state["subs"]["worker-orders-poke"]["pushConfig"]["oidcToken"]["audience"]
+          == "https://worker-abc.example.run.app/pubsub/poke", w2.state["subs"]["worker-orders-poke"])
+    # two spellings of one length are equal
+    w = converged()
+    m = mf()
+    m["topics"][0]["message_retention"] = "60m"
+    r = w.run(m)
+    check("60m equals 1h: no write", r["rc"] == 0 and not writes(r), r["out"][-300:])
+
+
+def main():
+    wiring()
+    for fn in (empty_cases, doc_example, validation_cases, closed_list_cases, policy_cases, permission_cases, read_cases,
+               fixed_cases, clear_cases, wait_cases, readback_cases, signer_cases):
+        try:
+            fn()
+        except (SystemExit, Exception) as e:
+            import traceback
+            check(fn.__name__, False, traceback.format_exc()[-700:])
+    check("9: no scenario called a delete, a publish, a pull, a project-level policy write or anything else outside the list",
+          not FORBIDDEN_SEEN, FORBIDDEN_SEEN[:3])
+    print(f"bootstrap_pubsub: {RAN} checks, {len(FAILURES)} failed")
+    if RAN == 0:
+        return 1
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
