@@ -187,6 +187,133 @@ def schema_error_who(reg, error):
     return "register"
 
 
+# ------------------------------------------------------------------ accounts: project-owned (§12)
+
+PROJECT_OWNED = "project-owned"
+ACCOUNT_RE = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")    # the saName pattern; fullmatch, `$` takes a newline
+ACCOUNT_KEYS = ("also_deployed_by", "invokers")
+PUBLIC_WORDS = ("allUsers", "allAuthenticatedUsers")
+DESCRIPTION_LIMIT_BYTES = 240                               # Google allows 256; the 16-byte marker takes the rest
+MARKER = "[project-owned]"                                  # F6 adds the trailing space (repos_protected)
+
+
+def accounts_mode(reg):
+    """True when `defaults.accounts` is exactly the string `project-owned`. Never raises: the fetch steps
+    call it before anything is validated, on whatever shape the register has."""
+    defaults = reg.get("defaults") if isinstance(reg, dict) else None
+    value = defaults.get("accounts") if isinstance(defaults, dict) else None
+    return isinstance(value, str) and value == PROJECT_OWNED
+
+
+def _json(value):
+    return json.dumps(value, default=str)
+
+
+def _deploy_entries(reg):
+    """(repo name, index, entry) of every well-formed deploys entry, in register order; the rest is skipped."""
+    repos = reg.get("repos") if isinstance(reg, dict) else None
+    for r in repos if isinstance(repos, list) else []:
+        if not isinstance(r, dict) or not isinstance(r.get("name"), str) or not isinstance(r.get("deploys"), list):
+            continue
+        for i, dep in enumerate(r["deploys"]):
+            if isinstance(dep, dict):
+                yield r["name"], i, dep
+
+
+def _bad_account_list(value):
+    """None when `value` is a non-empty list of unique account names, else the thing to print (a JSON value)."""
+    if not isinstance(value, list) or not value:
+        return value
+    seen = set()
+    for item in value:
+        if not isinstance(item, str) or not ACCOUNT_RE.fullmatch(item) or item in seen:
+            return item
+        seen.add(item)
+    return None
+
+
+def validate_accounts_mode(reg):
+    """Rules 1-11 of docs/repos-register.md section 12.2. Raises PlanError listing every broken rule, in the
+    table's order and, within a rule, in register order. A part with the wrong shape is skipped here."""
+    if not isinstance(reg, dict):
+        return
+    defaults = reg.get("defaults")
+    errs = []
+    rule1 = isinstance(defaults, dict) and "accounts" in defaults and not accounts_mode(reg)
+    if rule1:
+        errs.append(err("register", "defaults.accounts must be project-owned (omit the key for the default layout)"))
+    on = accounts_mode(reg)
+    entries = list(_deploy_entries(reg))
+    if not on and not rule1:                                                    # rule 2
+        for who, i, dep in entries:
+            for key in dep:
+                if key in ACCOUNT_KEYS:
+                    errs.append(err(who, f"deploys[{i}].{key} needs defaults.accounts: project-owned"))
+    if not on:
+        if errs:
+            raise PlanError(errs)
+        return
+    sas = reg.get("service_accounts")
+    sas = [s for s in sas if isinstance(s, dict) and isinstance(s.get("name"), str)] if isinstance(sas, list) else []
+    sa_names = {s["name"] for s in sas}
+    keyed = [(who, i, dep, [k for k in dep if k in ACCOUNT_KEYS]) for who, i, dep in entries]
+    for who, i, dep, keys in keyed:                                             # rule 3
+        if not isinstance(dep.get("cloud_run"), str):
+            errs.extend(err(who, f"deploys[{i}].{k} belongs to a cloud_run entry") for k in keys)
+    passed = set()                                                              # rule 4
+    for who, i, dep, keys in keyed:
+        for k in keys:
+            bad = _bad_account_list(dep[k])
+            if bad is None:
+                passed.add((who, i, k))
+                continue
+            text = f"deploys[{i}].{k} holds {_json(bad)}: want a non-empty list of unique short service account names"
+            if isinstance(bad, str) and bad in PUBLIC_WORDS:
+                text += " (public: true is the only way to let anyone call a service)"
+            errs.append(err(who, text))
+    for who, i, dep, keys in keyed:                                             # rule 5
+        if (who, i, "also_deployed_by") in passed:
+            for name in dep["also_deployed_by"]:
+                if name == "repo-admin" or name.endswith(("-run", "-deployer")):
+                    errs.append(err(who, f"deploys[{i}].also_deployed_by holds {name}: name only a shared "
+                                         "deploy account the access-provisioning side declares"))
+    for who, i, dep, keys in keyed:                                             # rule 6
+        if dep.get("public") is True and "invokers" in dep:
+            errs.append(err(who, f"deploys[{i}] has both public: true and invokers: anyone may already "
+                                 "call a public service, drop one"))
+    deployables = []
+    for _who, _i, dep in entries:
+        d = dep.get("cloud_run")
+        if isinstance(d, str) and d not in deployables:
+            deployables.append(d)
+    for d in deployables:                                                       # rule 7
+        for suffix in ("run", "deployer"):
+            if f"{d}-{suffix}" not in sa_names:
+                errs.append(err(f"{d}-{suffix}", "missing from service_accounts: in accounts: project-owned the "
+                                                 "register declares <d>-run and <d>-deployer for every cloud_run"))
+    owned = {f"{d}-{suffix}" for d in deployables for suffix in ("run", "deployer")}
+    for s in sas:                                                               # rule 8
+        if s["name"] not in owned:
+            errs.append(err(s["name"], "not the runtime or deploy account of a cloud_run in the register"))
+    for s in sas:                                                               # rule 9
+        desc = s.get("description")
+        if isinstance(desc, str) and len(desc.encode("utf-8")) > DESCRIPTION_LIMIT_BYTES:
+            errs.append(err(s["name"], f"description is {len(desc.encode('utf-8'))} bytes, the limit is "
+                                       f"{DESCRIPTION_LIMIT_BYTES} in accounts: project-owned (Google allows 256 "
+                                       "and the marker takes 16)"))
+    for s in sas:                                                               # rule 10
+        desc = s.get("description")
+        if isinstance(desc, str) and desc.startswith(MARKER):
+            errs.append(err(s["name"], "description must not start with [project-owned]: F6 adds the marker"))
+    for who, i, dep, keys in keyed:                                             # rule 11
+        if (who, i, "invokers") in passed:
+            for name in dep["invokers"]:
+                if name.endswith(("-run", "-deployer")) and name not in sa_names:
+                    errs.append(err(who, f"deploys[{i}].invokers holds {name}, which is not in service_accounts"))
+    if errs:
+        raise PlanError(errs)
+
+
 def validate_register_feature(reg):
     """F1: the whole file against the JSON schema, plus cross-entry rules."""
     import jsonschema
@@ -207,6 +334,7 @@ def validate_register_feature(reg):
                                     f"deploys[{i}].{key} must be true ({why})"))
     if errs:
         raise PlanError(errs)
+    validate_accounts_mode(reg)         # before the schema, so an error names the key (§12.2)
     for e in sorted(jsonschema.Draft202012Validator(schema).iter_errors(reg),
                     key=lambda e: [str(p) for p in e.absolute_path]):
         where = ".".join(str(p) for p in e.absolute_path) or "(top level)"

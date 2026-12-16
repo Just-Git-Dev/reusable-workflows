@@ -29,7 +29,9 @@ def act(action, details):
     return {"feature": FEATURE, "repo": None, "action": action, "details": details}
 
 
-def validate(reg, errors):
+def validate(reg, errors, deployables=None):
+    """`deployables` is given only in the mode `accounts: project-owned`: the name rule is then
+    `repos_protected.is_project_owned_name`; without it, today's `is_project_sa`."""
     if not isinstance(reg, dict):
         errors.append(("register", "register is not a mapping"))
         return []
@@ -55,7 +57,10 @@ def validate(reg, errors):
         if not isinstance(name, str) or not SA_RE.fullmatch(name):
             errors.append((who, "name must be 6-30 chars, ^[a-z][a-z0-9-]*$, no trailing hyphen"))
             ok = False
-        if ok and not repos_protected.is_project_sa(name):
+        if ok and deployables is not None and not repos_protected.is_project_owned_name(name, deployables):
+            errors.append((who, "%s is not the runtime or deploy account of a cloud_run in the register" % name))
+            ok = False
+        if ok and deployables is None and not repos_protected.is_project_sa(name):
             errors.append((who, "%s is not a project SA: ask JGD. F6 creates and updates only "
                                 "`<deployable>-deployer` accounts, never adopts another "
                                 "(docs/repos-register.md section 5, item 9)" % name))
@@ -85,6 +90,8 @@ def main(argv=None):
     ap.add_argument("--feature", required=True)
     ap.add_argument("--register", required=True)
     ap.add_argument("--state", required=True)
+    ap.add_argument("--report-only", action="store_true",
+                    help="plan every entry as `report`, whatever the register says (never a write verb)")
     args = ap.parse_args(argv)
     if args.feature != FEATURE:
         print("error: register: unknown feature %r" % args.feature, file=sys.stderr)
@@ -101,11 +108,18 @@ def main(argv=None):
     except repos_plan.PlanError as e:
         print("\n".join(e.errors), file=sys.stderr)
         return 1
-    errors = []
-    entries = validate(reg, errors)
+    # the shared rules of `accounts: project-owned` (docs/repos-register.md section 12.2)
+    try:
+        repos_plan.validate_accounts_mode(reg)
+    except repos_plan.PlanError as e:
+        print("\n".join(e.errors), file=sys.stderr)
+        return 1
+    on = repos_plan.accounts_mode(reg)
     deployables = {dep["cloud_run"] for r in reg["repos"] if isinstance(r.get("deploys"), list)
                    for dep in r["deploys"] if isinstance(dep, dict) and isinstance(dep.get("cloud_run"), str)}
-    for name, *_ in entries:
+    errors = []
+    entries = validate(reg, errors, deployables if on else None)
+    for name, *_ in ([] if on else entries):
         if name[:-len("-deployer")] not in deployables:
             errors.append((name, "%s is not the deployer of a deployable in the register: F6 creates "
                                  "only `<d>-deployer` for a `cloud_run: <d>` in a repo's deploys "
@@ -116,8 +130,23 @@ def main(argv=None):
         return 1
 
     live = {s.get("name"): s for s in state.get("service_accounts") or []}
+    if on:
+        # F6 never adopts an account: a registered name held by an unmarked one refuses the whole run
+        for name, *_ in entries:
+            if name in live and not repos_protected.is_marked(live[name].get("description")):
+                errors.append((name, "an account of this name already exists and is not marked [project-owned]: "
+                                     "F6 never adopts an account. Rename the service in the register, have the "
+                                     "account's owner delete it first, or put the marker back if F6 made it"))
+        if errors:
+            for who, why in dict.fromkeys(errors):
+                print("error: %s: %s" % (who, why), file=sys.stderr)
+            return 1
+    marker = repos_protected.PROJECT_OWNED_MARKER if on else ""
     out = []
     for name, desc, dn, mode in entries:
+        desc = marker + desc
+        if args.report_only:
+            mode = "report"
         if name not in live:
             d = {"name": name, "display_name": dn if dn is not None else name, "description": desc}
             out.append(act("create-service-account", d) if mode == "enforce"
@@ -132,6 +161,12 @@ def main(argv=None):
             mine.append(act("update-service-account", d) if mode == "enforce"
                         else act("drift", dict(would="update-service-account", **d)))
         out.extend(mine or [act("in-sync", {})])
+    if on:
+        # a marked account the register does not list: reported in both modes, never changed
+        registered = {e["name"] for e in reg.get("service_accounts") or [] if isinstance(e, dict)}
+        for name in sorted(n for n, s in live.items() if isinstance(n, str) and n not in registered
+                           and repos_protected.is_marked(s.get("description"))):
+            out.append(act("unregistered-account", {"service_account": name, "description": live[name]["description"]}))
     print(json.dumps(out))
     return 0
 

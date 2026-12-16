@@ -147,6 +147,122 @@ def expect_error(name, reg, st, needle, extra=()):
     check(name + " (names culprit)", needle in err, "stderr=%r" % err[:200])
 
 
+MODE_FIX = Path(__file__).resolve().parent / "fixtures-mode-sa"
+MK = "[project-owned] "
+RUN_D = "Cloud Run runtime identity of payments-api (owner: payments team, 2026-12-16)"
+DEP_D = "CI deployer for payments-api only (owner: payments team, 2026-12-16)"
+PR, PD, LR, LD = "payments-api-run", "payments-api-deployer", "ledger-worker-run", "ledger-worker-deployer"
+
+
+def mode_register(mode="enforce", **extra):
+    """The account side of the §12.2 example: both services, both accounts each, the mode on."""
+    sas = [{"name": PR, "description": RUN_D}, {"name": PD, "description": DEP_D},
+           {"name": LR, "description": "runtime of ledger-worker"}, {"name": LD, "description": "deployer of ledger-worker"}]
+    repos = [{"name": d, "deploys": [{"cloud_run": d, "region": "europe-west1"}]}
+             for d in ("payments-api", "ledger-worker")]
+    reg = {"version": 1, "org": "Example-Org", "defaults": {"mode": mode, "accounts": "project-owned"},
+           "service_accounts": sas, "repos": repos}
+    reg.update(extra)
+    return reg
+
+
+def mlive(name, desc, display_name=None):
+    return live(name, MK + desc if desc is not None else desc, display_name if display_name is not None else name)
+
+
+def mode_creates():
+    return [act("create-service-account", name=n, display_name=n, description=MK + d)
+            for n, d in ((PR, RUN_D), (PD, DEP_D), (LR, "runtime of ledger-worker"), (LD, "deployer of ledger-worker"))]
+
+
+def full_state():
+    return state(mlive(PR, RUN_D), mlive(PD, DEP_D), mlive(LR, "runtime of ledger-worker"),
+                 mlive(LD, "deployer of ledger-worker"))
+
+
+def mode_checks():
+    # off is today: the saved v8.1.0 result on a register with no key (a marked stray account is not reported)
+    with tempfile.TemporaryDirectory() as t:
+        rc, out, err = run(MODE_FIX / "register-off.yaml", MODE_FIX / "state-off.json", t, True)
+    want = json.loads((MODE_FIX / "off-expected.json").read_text())
+    check("off: today's plan, byte for byte as parsed", rc == 0 and json.loads(out or "null") == want, "rc=%d %r" % (rc, err[:200]))
+    expect_error("off: a <d>-run entry is refused with today's text",
+                 register([entry("payments-api-run")], repos=mode_register()["repos"]), state(),
+                 "payments-api-run is not a project SA")
+
+    # 7: created with the marker in the mode, refused off
+    expect("mode: all four created, marker first, register order", mode_register(), state(), mode_creates())
+    expect("mode: report mode drifts instead", mode_register("report"), state(),
+           [drift("create-service-account", name=a["details"]["name"], display_name=a["details"]["display_name"],
+                  description=a["details"]["description"]) for a in mode_creates()])
+    expect("mode: a stated display_name is compared, an unstated one is not",
+           mode_register(service_accounts=[{"name": PR, "description": RUN_D, "display_name": "Pay runtime"},
+                                           {"name": PD, "description": DEP_D}, {"name": LR, "description": "r"},
+                                           {"name": LD, "description": "d"}]), full_state(),
+           [update(PR, "display_name", PR, "Pay runtime"), insync(), update(LR, "description", MK + "runtime of ledger-worker", MK + "r"),
+            update(LD, "description", MK + "deployer of ledger-worker", MK + "d")])
+    expect("mode: marked and matching is in-sync", mode_register(), full_state(), [insync()] * 4)
+    expect("mode: update carries the full descriptions, marker included",
+           mode_register(), state(mlive(PR, "old text"), mlive(PD, DEP_D), mlive(LR, "runtime of ledger-worker"),
+                                  mlive(LD, "deployer of ledger-worker")),
+           [update(PR, "description", MK + "old text", MK + RUN_D), insync(), insync(), insync()])
+
+    # 8: an unmarked account of a registered name refuses the whole run
+    msg = ("%s: an account of this name already exists and is not marked [project-owned]: F6 never adopts an "
+           "account. Rename the service in the register, have the account's owner delete it first, or put the "
+           "marker back if F6 made it")
+    for mode in ("enforce", "report"):
+        for desc in ("plain", "[project-owned]no-space", "[Project-Owned] x", ""):
+            expect_error("mode: unmarked %r refuses the run (%s)" % (desc, mode), mode_register(mode),
+                         state(live(PR, desc, PR)), msg % PR)
+    with tempfile.TemporaryDirectory() as t:
+        rc, out, err = run(mode_register(), state(live(LD, "plain", LD)), t)
+    check("mode: refusal is exactly one line, no plan", rc == 1 and out == "" and err.strip() == "error: " + msg % LD,
+          "rc=%d out=%r err=%r" % (rc, out, err))
+
+    # 9: a marked account the register does not list
+    extra = [mlive("zeta-aaaa-run", "zeta"), live("plain-aaaa-run", "not ours", "x"), mlive("alpha-aaaa-run", "alpha")]
+    unreg = [act("unregistered-account", service_account="alpha-aaaa-run", description=MK + "alpha"),
+             act("unregistered-account", service_account="zeta-aaaa-run", description=MK + "zeta")]
+    for mode in ("enforce", "report"):
+        expect("mode: unregistered marked accounts, sorted, after the entries (%s)" % mode, mode_register(mode),
+               state(*(full_state()["service_accounts"] + extra)), [insync()] * 4 + unreg)
+    expect("mode: an empty register still reports them",
+           mode_register(service_accounts=[], repos=[]), state(*extra), unreg)
+
+    # 19: a second run on the finished state plans no write
+    first = plan("mode: first run", mode_register(), state())
+    done = state(*[live(a["details"]["name"], a["details"]["description"], a["details"]["display_name"]) for a in first or []])
+    expect("mode: second run on the finished state is all in-sync", mode_register(), done, [insync()] * 4)
+
+    # 20-22: --report-only
+    ro = ("--report-only",)
+    expect("report-only: enforce register plans drift only", mode_register(), state(), [
+        drift("create-service-account", name=a["details"]["name"], display_name=a["details"]["display_name"],
+              description=a["details"]["description"]) for a in mode_creates()], extra=ro)
+    expect("report-only: in sync is in-sync", mode_register(), full_state(), [insync()] * 4, extra=ro)
+    expect("report-only: an update is a drift",
+           mode_register(), state(mlive(PR, "old"), mlive(PD, DEP_D), mlive(LR, "runtime of ledger-worker"),
+                                  mlive(LD, "deployer of ledger-worker")),
+           [drift("update-service-account", name=PR, field="description", **{"from": MK + "old", "to": MK + RUN_D}),
+            insync(), insync(), insync()], extra=ro)
+    import yaml
+    expect("report-only: off, today's drift", yaml.safe_load((MODE_FIX / "register-off.yaml").read_text()),
+           json.loads((MODE_FIX / "state-off.json").read_text()),
+           [drift("update-service-account", name=PD, field="description", **{"from": "old text", "to": DEP_D}),
+            drift("create-service-account", name=LD, display_name=LD,
+                  description="CI deployer for ledger-worker only (owner: payments team, 2026-12-16)")], extra=ro)
+    expect_error("report-only: an unmarked account still refuses", mode_register(), state(live(PR, "plain", PR)),
+                 msg % PR, extra=ro)
+
+    # the shared rules apply from F6, and the old name rule is not used in the mode
+    expect_error("mode: rule 8 from F6", mode_register(service_accounts=mode_register()["service_accounts"] +
+                                                       [{"name": "repo-admin", "description": "x"}]), state(),
+                 "repo-admin: not the runtime or deploy account of a cloud_run in the register")
+    expect_error("mode: rule 7 from F6", mode_register(service_accounts=mode_register()["service_accounts"][:3]), state(),
+                 "ledger-worker-deployer: missing from service_accounts")
+
+
 def main():
     N = "payments-api-deployer"
 
@@ -311,6 +427,8 @@ def main():
         rc, out, err = run(register([entry("one-aa-deployer")]), state(), t,
                            extra=["--protected-service-accounts", ""])
     check("removed flag is rejected", rc == 2 and out.strip() == "", "rc=%d out=%r" % (rc, out[:80]))
+
+    mode_checks()
 
     print("repos_sa_plan: %d checks, %d failed" % (COUNT[0], len(FAILURES)))
     for f in FAILURES:

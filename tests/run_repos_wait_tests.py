@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Tests for scripts/repos_wait.py, the one helper for the propagation waits of the mode
+`accounts: project-owned` (docs/repos-register.md section 12.5, cases 5 and 6 of 12.9).
+
+A stub program stands in for `gcloud` and for the wrapped command: it answers from a scenario list
+(one {rc, out, err} per call, the last one repeating) and counts its calls. REPOS_RETRY_SLEEP_SECONDS=0
+keeps the runs instant. Streams matter here, so every case looks at stdout and stderr apart.
+
+Usage:  python3 tests/run_repos_wait_tests.py
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WAIT = ROOT / "scripts" / "repos_wait.py"
+FAILURES = []
+RAN = 0
+
+STUB = """#!/usr/bin/env python3
+import json, os, sys
+d = os.environ["STUB_DIR"]
+n = int(open(d + "/count").read()) if os.path.exists(d + "/count") else 0
+open(d + "/count", "w").write(str(n + 1))
+with open(d + "/argv.log", "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+scn = json.load(open(d + "/scenario.json"))
+s = scn[min(n, len(scn) - 1)]
+sys.stdout.write(s.get("out", ""))
+sys.stderr.write(s.get("err", ""))
+sys.exit(s.get("rc", 0))
+"""
+
+PROJECT = "example-proj"
+ADMIN = f"repo-admin@{PROJECT}.iam.gserviceaccount.com"
+RUN_EMAIL = f"payments-api-run@{PROJECT}.iam.gserviceaccount.com"
+SHARED_EMAIL = f"shared-releaser@{PROJECT}.iam.gserviceaccount.com"
+NOT_FOUND = {"rc": 1, "err": "ERROR: (gcloud.iam) NOT_FOUND: Unknown service account\n"}
+OK = {"rc": 0, "out": '{"etag": "BwXx"}\n', "err": "Updated IAM policy\n"}
+FINAL_TAIL = ("A new account or grant can take minutes to be honoured by Google (propagation). "
+              "Run this again: it continues where it stopped.")
+
+
+class Missing(dict):
+    """What jl() gives for output that is not JSON: every lookup works and nothing equals real data."""
+    def __missing__(self, key):
+        return Missing()
+
+
+def jl(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return Missing()
+
+
+def check(name, cond, detail=""):
+    global RAN
+    RAN += 1
+    if not cond:
+        FAILURES.append(name)
+        print(f"FAIL {name}\n     {detail}")
+
+
+class Env:
+    """A scratch dir with the stub installed as `gcloud` and as `cmd`."""
+
+    def __init__(self, scenario):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        (t / "bin").mkdir()
+        (t / "stub").mkdir()
+        for n in ("gcloud", "cmd"):
+            (t / "bin" / n).write_text(STUB)
+            (t / "bin" / n).chmod(0o755)
+        (t / "stub" / "scenario.json").write_text(json.dumps(scenario))
+        self.env = dict(os.environ, PATH=f"{t / 'bin'}:{os.environ['PATH']}", STUB_DIR=str(t / "stub"),
+                        REPOS_RETRY_SLEEP_SECONDS="0")
+        self.t = t
+
+    def calls(self):
+        f = self.t / "stub" / "argv.log"
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def close(self):
+        self.tmp.cleanup()
+
+
+def run_cli(scenario, *args, env_extra=None):
+    e = Env(scenario)
+    try:
+        for k, v in (env_extra or {}).items():
+            e.env.pop(k, None) if v is None else e.env.__setitem__(k, v)
+        p = subprocess.run([sys.executable, str(WAIT), *args], capture_output=True, text=True, env=e.env, timeout=60)
+        return p.returncode, p.stdout, p.stderr, e.calls()
+    finally:
+        e.close()
+
+
+DRIVER = """
+import json, os, sys
+sys.path.insert(0, os.environ["SCRIPTS"])
+import repos_wait
+fn = os.environ["FN"]
+if fn == "list":
+    r = repos_wait.list_accounts("example-proj", os.environ["MUST_HOLD"])
+else:
+    r = repos_wait.wait_for_accounts("example-proj", os.environ["MUST_HOLD"], json.loads(os.environ["NAMES"]),
+                                     wait=os.environ.get("WAIT", "1") == "1")
+print(json.dumps(r, sort_keys=True))
+"""
+
+
+def run_fn(scenario, fn, must_hold=ADMIN, names=None, wait=True):
+    e = Env(scenario)
+    try:
+        e.env.update(SCRIPTS=str(ROOT / "scripts"), FN=fn, MUST_HOLD=must_hold, NAMES=json.dumps(names or []),
+                     WAIT="1" if wait else "0")
+        p = subprocess.run([sys.executable, "-c", DRIVER], capture_output=True, text=True, env=e.env, timeout=60)
+        return p.returncode, p.stdout, p.stderr, e.calls()
+    finally:
+        e.close()
+
+
+def progress(email, reason, tries):
+    return [f"waiting for {email}: {reason} (try {n} of 22, next in 20 s)" for n in tries]
+
+
+def final(email, reason):
+    return (f"::error::{email}: still refused after 22 tries, 20 s apart (7 minutes): {reason}. {FINAL_TAIL}")
+
+
+R_RUN = "the account is not found (has F6 created it?)"
+R_OTHER = "the account is not found (the access-provisioning side declares it)"
+R_BOTH = "the account is not found (has F6 created it?), or repo-admin lacks the permission for this call"
+
+
+def cases():
+    cmd = ["--", "cmd", "iam", "service-accounts", "get-iam-policy", RUN_EMAIL]
+    w1 = ["run", "--for", "W1", "--email", RUN_EMAIL]
+
+    # accepted on try 1: no progress line, its output as it was
+    rc, out, err, calls = run_cli([OK], *w1, *cmd)
+    check("W1 accepted on try 1: rc 0", rc == 0, (rc, err))
+    check("W1 accepted on try 1: stdout is the command's", out == OK["out"], out)
+    check("W1 accepted on try 1: one call, no progress line", len(calls) == 1 and "waiting for" not in err, (calls, err))
+    check("W1 accepted on try 1: stderr is the command's", err == OK["err"], err)
+
+    # accepted on try 5: progress after tries 1 and 4, stdout parses as JSON, progress only on stderr
+    rc, out, err, calls = run_cli([NOT_FOUND] * 4 + [OK], *w1, *cmd)
+    check("accepted on try 5: rc 0, 5 calls", rc == 0 and len(calls) == 5, (rc, len(calls), err))
+    check("accepted on try 5: exactly two progress lines, the exact text",
+          [l for l in err.splitlines() if l.startswith("waiting")] == progress(RUN_EMAIL, R_RUN, (1, 4)), err)
+    check("accepted on try 5: stdout parses as JSON and holds nothing else", jl(out) == {"etag": "BwXx"}, out)
+    check("accepted on try 5: the accepted attempt's stderr follows the progress lines",
+          (err.splitlines() or [""])[-1] == "Updated IAM policy", err)
+    check("accepted on try 5: a refused attempt's text is not shown", "Unknown service account" not in err, err)
+
+    # never accepted: 22 calls, 7 progress lines, the final message, Google's last text, rc 1
+    rc, out, err, calls = run_cli([NOT_FOUND], *w1, *cmd)
+    lines = err.splitlines()
+    check("never accepted: rc 1, nothing on stdout, 22 calls", rc == 1 and out == "" and len(calls) == 22, (rc, out, len(calls)))
+    check("never accepted: 7 progress lines after tries 1,4,7,10,13,16,19",
+          [l for l in lines if l.startswith("waiting")] == progress(RUN_EMAIL, R_RUN, (1, 4, 7, 10, 13, 16, 19)), err)
+    check("never accepted: the final message, then Google's last text on the next line",
+          lines[-2:] == [final(RUN_EMAIL, R_RUN), NOT_FOUND["err"].rstrip("\n")], lines[-3:])
+    check("never accepted: the sleep variable does not change the message", "20 s apart (7 minutes)" in err, err)
+
+    # another error: one call, its text and its own exit code, nothing on stdout
+    rc, out, err, calls = run_cli([{"rc": 3, "out": "partial", "err": "ERROR: boom\n"}], *w1, *cmd)
+    check("other error: 1 call, its exit code, its text", rc == 3 and len(calls) == 1 and "ERROR: boom" in err, (rc, calls, err))
+    check("other error: nothing on stdout, no progress line", out == "" and "waiting for" not in err, (out, err))
+
+    # a W3 text under --for W1 is not retried; W3 under --for W3 is
+    w3text = {"rc": 1, "err": "ERROR: Permission 'iam.serviceaccounts.actAs' denied on service account\n"}
+    rc, out, err, calls = run_cli([w3text], *w1, *cmd)
+    check("W3 text under --for W1: not retried, own exit code", rc == 1 and len(calls) == 1, (rc, len(calls), err))
+    rc, out, err, calls = run_cli([w3text, w3text, OK], "run", "--for", "W3", "--email", RUN_EMAIL, "--", "cmd", "run", "deploy")
+    check("W3: refused twice then accepted: rc 0, 3 calls", rc == 0 and len(calls) == 3, (rc, len(calls), err))
+    check("W3: progress line names the account and the reason",
+          progress(RUN_EMAIL, "repo-admin may not act as it yet", (1,))[0] in err, err)
+
+    # W2: the member's email and "does not exist"; needs --member
+    w2text = {"rc": 1, "err": f"ERROR: Service account {SHARED_EMAIL} does not exist.\n"}
+    rc, out, err, calls = run_cli([w2text, w2text, OK], "run", "--for", "W2", "--email", RUN_EMAIL, "--member", SHARED_EMAIL,
+                                  "--", "cmd", "add-iam-policy-binding")
+    check("W2: refused twice then accepted", rc == 0 and len(calls) == 3, (rc, len(calls), err))
+    check("W2: progress names the member", progress(SHARED_EMAIL, "the member is not known yet", (1,))[0] in err, err)
+    rc, out, err, calls = run_cli([w2text], "run", "--for", "W2", "--email", RUN_EMAIL, "--", "cmd", "x")
+    check("W2 without --member: exit 2, nothing run", rc == 2 and calls == [], (rc, calls))
+    rc, out, err, calls = run_cli([w2text], "run", "--for", "W1", "--email", RUN_EMAIL, "--member", SHARED_EMAIL, "--", "cmd", "x")
+    check("W2 text under --for W1 only: not retried", rc == 1 and len(calls) == 1, (rc, len(calls)))
+    rc, out, err, calls = run_cli([w2text], "run", "--for", "W2", "--email", RUN_EMAIL, "--member", SHARED_EMAIL, "--", "cmd", "x")
+    check("W2 never accepted: 22 calls, final message names the member",
+          rc == 1 and len(calls) == 22 and final(SHARED_EMAIL, "the member is not known yet") in err, (rc, len(calls), err[-300:]))
+
+    # a bad command line exits 2 and runs nothing
+    rc, out, err, calls = run_cli([OK], "run", "--email", RUN_EMAIL, "--", "cmd")
+    check("no --for: exit 2, nothing run", rc == 2 and calls == [], (rc, calls))
+    rc, out, err, calls = run_cli([OK], "run", "--for", "W9", "--email", RUN_EMAIL, "--", "cmd")
+    check("unknown --for: exit 2", rc == 2 and calls == [], (rc, calls))
+    rc, out, err, calls = run_cli([OK], "run", "--for", "W1", "--", "cmd")
+    check("no --email: exit 2", rc == 2 and calls == [], (rc, calls))
+
+    # a text that fits two rows is named by the first of W3, W2, W1
+    both = {"rc": 1, "err": f"NOT_FOUND: iam.serviceaccounts.actas and {SHARED_EMAIL} does not exist\n"}
+    rc, out, err, calls = run_cli([both, OK], "run", "--for", "W1", "--for", "W2", "--for", "W3", "--email", RUN_EMAIL,
+                                  "--member", SHARED_EMAIL, "--", "cmd", "x")
+    check("two rows fit: W3 is named", progress(RUN_EMAIL, "repo-admin may not act as it yet", (1,))[0] in err, err)
+
+    # the reason of W1 follows the account's name and the last text
+    other = f"github-releaser@{PROJECT}.iam.gserviceaccount.com"
+    rc, out, err, calls = run_cli([NOT_FOUND], "run", "--for", "W1", "--email", other, "--", "cmd", "x")
+    check("W1, an account of the access side", final(other, R_OTHER) in err, err[-300:])
+    deployer = f"payments-api-deployer@{PROJECT}.iam.gserviceaccount.com"
+    rc, out, err, calls = run_cli([NOT_FOUND], "run", "--for", "W1", "--email", deployer, "--", "cmd", "x")
+    check("W1, a -deployer account", final(deployer, R_RUN) in err, err[-300:])
+    denied = {"rc": 1, "err": "ERROR: PERMISSION_DENIED: Permission denied on resource (or it may not exist).\n"}
+    rc, out, err, calls = run_cli([denied], *w1, *cmd)
+    check("may not exist: 22 tries, the message names both causes, Google's text follows",
+          rc == 1 and len(calls) == 22 and final(RUN_EMAIL, R_BOTH) in err and "(or it may not exist)" in (err.splitlines() or [""])[-1],
+          (rc, len(calls), err[-400:]))
+    rc, out, err, calls = run_cli([denied], "run", "--for", "W1", "--email", other, "--", "cmd", "x")
+    check("may not exist beats the name rule", final(other, R_BOTH) in err, err[-300:])
+
+    # numbers
+    rc, out, err, _ = run_cli([OK], "numbers", env_extra={"REPOS_RETRY_SLEEP_SECONDS": None})
+    check("numbers: 22 20", rc == 0 and out == "22 20\n", (rc, out))
+    rc, out, err, _ = run_cli([OK], "numbers", env_extra={"REPOS_RETRY_SLEEP_SECONDS": "0"})
+    check("numbers: the second number follows the variable", out == "22 0\n", out)
+
+    # list_accounts
+    acct = lambda n, d=None, dn=None, dom=PROJECT: dict({"email": f"{n}@{dom}.iam.gserviceaccount.com"},
+                                                        **({"description": d} if d is not None else {}),
+                                                        **({"displayName": dn} if dn is not None else {}))
+    good = [acct("repo-admin"), acct("payments-api-run", "[project-owned] x", "Pay"), acct("bare"),
+            acct("other-proj-acct", "d", "D", dom="another-proj")]
+    rc, out, err, calls = run_fn([{"rc": 0, "out": json.dumps(good)}], "list")
+    check("list_accounts: description and display name, '' for a missing field, other project left out",
+          rc == 0 and jl(out) == {"repo-admin": {"description": "", "display_name": ""},
+                                          "payments-api-run": {"description": "[project-owned] x", "display_name": "Pay"},
+                                          "bare": {"description": "", "display_name": ""}}, (rc, out, err))
+    check("list_accounts: one gcloud list call for this project", len(calls) == 1 and calls[0][:3] == ["iam", "service-accounts", "list"]
+          and f"--project={PROJECT}" in calls[0] and "--format=json" in calls[0], calls)
+    trust = f"error: register: the live account list of {PROJECT} does not hold {ADMIN}: the read cannot be trusted"
+    for label, body in (("must_hold missing", json.dumps([acct("bare")])), ("empty answer", "[]"),
+                        ("only another project", json.dumps([acct("repo-admin", dom="another-proj")]))):
+        rc, out, err, calls = run_fn([{"rc": 0, "out": body}], "list")
+        check(f"list_accounts, {label}: exit 1 with the text", rc == 1 and trust in err and out == "" and len(calls) == 1, (rc, err))
+    rc, out, err, calls = run_fn([{"rc": 1, "err": "ERROR: (gcloud.iam) PERMISSION_DENIED: nope\n"}], "list")
+    check("list_accounts, gcloud refused: its own text, exit 1, never waits",
+          rc == 1 and "error: register: gcloud iam service-accounts list failed: " in err and "PERMISSION_DENIED: nope" in err
+          and len(calls) == 1, (rc, err, len(calls)))
+
+    # wait_for_accounts
+    have = json.dumps([acct("repo-admin"), acct("payments-api-run", "d", "n")])
+    miss = json.dumps([acct("repo-admin")])
+    rc, out, err, calls = run_fn([{"rc": 0, "out": have}], "wait", names=["payments-api-run"])
+    check("wait_for_accounts: present at once, no line, one read", rc == 0 and len(calls) == 1 and "waiting" not in err, (rc, err))
+    rc, out, err, calls = run_fn([{"rc": 0, "out": miss}] * 4 + [{"rc": 0, "out": have}], "wait", names=["payments-api-run"])
+    check("wait_for_accounts: found on round 5: 5 reads, one progress line a minute",
+          rc == 0 and len(calls) == 5 and err.count("waiting for") == 2 and jl(out)["payments-api-run"]["description"] == "d",
+          (rc, len(calls), err))
+    rc, out, err, calls = run_fn([{"rc": 0, "out": miss}], "wait", names=["payments-api-run", "ledger-worker-run"])
+    a, b = RUN_EMAIL, f"ledger-worker-run@{PROJECT}.iam.gserviceaccount.com"
+    check("wait_for_accounts: two missing: 22 reads, 14 progress lines, two final lines in the order asked",
+          rc == 1 and len(calls) == 22 and err.count("waiting for") == 14 and out == "", (rc, len(calls), err.count("waiting for")))
+    check("wait_for_accounts: the final lines", final(a, R_RUN) in err and final(b, R_RUN) in err
+          and err.index(final(a, R_RUN)) < err.index(final(b, R_RUN)), err[-400:])
+    rc, out, err, calls = run_fn([{"rc": 0, "out": miss}], "wait", names=["payments-api-run"], wait=False)
+    check("wait_for_accounts(wait=False): one read, returns what it found, exit 0",
+          rc == 0 and len(calls) == 1 and "payments-api-run" not in jl(out) and "repo-admin" in jl(out), (rc, out, err))
+    rc, out, err, calls = run_fn([{"rc": 0, "out": "[]"}], "wait", names=["payments-api-run"])
+    check("wait_for_accounts: an untrusted list fails at once", rc == 1 and len(calls) == 1 and "cannot be trusted" in err, (rc, err))
+
+
+def main():
+    if not WAIT.is_file():
+        check("scripts/repos_wait.py exists", False, f"{WAIT} is missing")
+    else:
+        cases()
+    print(f"repos_wait: {RAN} checks, {len(FAILURES)} failed")
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -920,6 +920,283 @@ def planner_script_exists_and_is_python():
     assert PLANNER.is_file(), f"{PLANNER} does not exist yet"
 
 
+# ---------------------------------------------------------------- accounts: project-owned (§12)
+# Cases 1-4 of docs/repos-register.md §12.9: the shared validator, the marker helpers, the schema.
+
+sys.path.insert(0, str(ROOT / "scripts"))
+MODE_FIX = FIX.parent / "fixtures-mode-sa"
+
+
+def mode_reg(**over):
+    """The §12.2 example register (two services), valid in the mode; `over` replaces top-level keys."""
+    import copy
+    r = {"version": 1, "org": "Example-Org", "defaults": {"mode": "enforce", "accounts": "project-owned"},
+         "service_accounts": [
+             {"name": "payments-api-run", "description": "Cloud Run runtime identity of payments-api"},
+             {"name": "payments-api-deployer", "description": "CI deployer for payments-api only"},
+             {"name": "ledger-worker-run", "description": "Cloud Run runtime identity of ledger-worker"},
+             {"name": "ledger-worker-deployer", "description": "CI deployer for ledger-worker only"}],
+         "repos": [
+             {"name": "payments-api", "gcp": {"service_accounts": ["payments-api-deployer"]},
+              "deploys": [{"cloud_run": "payments-api", "region": "europe-west1", "public": True,
+                           "also_deployed_by": ["shared-releaser"]}]},
+             {"name": "ledger-worker", "gcp": {"service_accounts": ["ledger-worker-deployer"]},
+              "deploys": [{"cloud_run": "ledger-worker", "region": "europe-west1",
+                           "invokers": ["payments-api-run"], "also_deployed_by": ["shared-releaser"]}]}]}
+    r = copy.deepcopy(r)
+    r.update(over)
+    return r
+
+
+def mode_errors(register):
+    import repos_plan
+    try:
+        repos_plan.validate_accounts_mode(register)
+    except repos_plan.PlanError as e:
+        return e.errors
+    return []
+
+
+def expect_lines(register, *want):
+    got = mode_errors(register)
+    assert got == list(want), f"want {list(want)!r}, got {got!r}"
+
+
+def with_deploy(**keys):
+    """The example, with `keys` set on payments-api's deploy entry (None removes a key)."""
+    r = mode_reg()
+    dep = r["repos"][0]["deploys"][0]
+    for k, v in keys.items():
+        if v is None:
+            dep.pop(k, None)
+        else:
+            dep[k] = v
+    return r
+
+
+@case
+def mode_accounts_mode_is_true_only_for_the_exact_string():
+    import repos_plan
+    f = repos_plan.accounts_mode
+    assert f(mode_reg()) is True
+    for bad in (mode_reg(defaults={"mode": "enforce"}), mode_reg(defaults={"accounts": "Project-Owned"}),
+                mode_reg(defaults={"accounts": True}), mode_reg(defaults="x"), mode_reg(defaults=None),
+                [], "text", None, 7, {"defaults": {"accounts": ["project-owned"]}}):
+        assert f(bad) is False, f"accounts_mode({bad!r}) must be False and must not raise"
+
+
+@case
+def mode_example_register_passes_f1_and_the_validator():
+    assert mode_errors(mode_reg()) == []
+    plan("register", mode_reg())
+    import yaml
+    assert mode_errors(yaml.safe_load((MODE_FIX / "register-mode.yaml").read_text())) == []
+
+
+@case
+def mode_off_register_without_the_keys_is_not_judged():
+    r = mode_reg(defaults={"mode": "enforce"}, service_accounts=[{"name": "whatever-run", "description": "x" * 900}])
+    r["repos"][0]["deploys"][0].pop("also_deployed_by")
+    r["repos"][1]["deploys"][0].pop("invokers")
+    r["repos"][1]["deploys"][0].pop("also_deployed_by")
+    assert mode_errors(r) == []
+
+
+@case
+def mode_rule1_wrong_accounts_value_one_line_and_rule2_not_judged():
+    line = "error: register: defaults.accounts must be project-owned (omit the key for the default layout)"
+    for val in ("other", "", 1, True, ["project-owned"], "project-owned\n"):
+        r = mode_reg(defaults={"mode": "enforce", "accounts": val})
+        assert mode_errors(r) == [line], (val, mode_errors(r))
+    refused("register", mode_reg(defaults={"accounts": "other"}), who="register")
+
+
+@case
+def mode_rule2_keys_without_the_mode():
+    r = mode_reg(defaults={"mode": "enforce"})
+    expect_lines(r,
+                 "error: payments-api: deploys[0].also_deployed_by needs defaults.accounts: project-owned",
+                 "error: ledger-worker: deploys[0].invokers needs defaults.accounts: project-owned",
+                 "error: ledger-worker: deploys[0].also_deployed_by needs defaults.accounts: project-owned")
+    err = refused("register", r, who="payments-api")
+    assert "also_deployed_by needs defaults.accounts: project-owned" in err
+
+
+@case
+def mode_rule3_key_on_an_entry_without_cloud_run():
+    r = mode_reg()
+    r["repos"][0]["deploys"].append({"gke": {"cluster": "a/b", "namespace": "ns", "workload": "w"},
+                                     "invokers": ["shared-releaser"]})
+    expect_lines(r, "error: payments-api: deploys[1].invokers belongs to a cloud_run entry")
+
+
+@case
+def mode_rule4_value_shapes_print_as_json():
+    tail = "want a non-empty list of unique short service account names"
+    pub = " (public: true is the only way to let anyone call a service)"
+    for key, val, shown, extra in (
+            ("invokers", [], "[]", ""), ("invokers", "shared-releaser", '"shared-releaser"', ""),
+            ("invokers", ["shared-releaser", "shared-releaser"], '"shared-releaser"', ""),
+            ("invokers", ["ok-name-aa", "allUsers"], '"allUsers"', pub),
+            ("invokers", ["allAuthenticatedUsers"], '"allAuthenticatedUsers"', pub),
+            ("invokers", ["a@b.iam.gserviceaccount.com"], '"a@b.iam.gserviceaccount.com"', ""),
+            ("invokers", ["serviceAccount:shared-releaser"], '"serviceAccount:shared-releaser"', ""),
+            ("invokers", ["shared-releaser\n"], '"shared-releaser\\n"', ""),
+            ("also_deployed_by", [], "[]", ""), ("also_deployed_by", {"a": 1}, '{"a": 1}', "")):
+        r = with_deploy(**{key: val})
+        r["repos"][0]["deploys"][0].pop("public")
+        want = f"error: payments-api: deploys[0].{key} holds {shown}: {tail}{extra}"
+        got = [l for l in mode_errors(r) if f".{key} holds" in l]
+        assert got == [want], (key, val, got)
+    # one line per key, and rules 5 and 11 skip a key that failed rule 4
+    r = with_deploy(invokers=["x"], also_deployed_by="repo-admin")
+    r["repos"][0]["deploys"][0].pop("public")
+    got = mode_errors(r)
+    assert not any("holds repo-admin" in l or "not in service_accounts" in l for l in got), got
+
+
+@case
+def mode_rule5_also_deployed_by_names_only_shared_accounts():
+    for name in ("repo-admin", "other-svc-run", "other-svc-deployer", "payments-api-deployer"):
+        r = with_deploy(also_deployed_by=[name])
+        expect_lines(r, f"error: payments-api: deploys[0].also_deployed_by holds {name}: name only a "
+                        "shared deploy account the access-provisioning side declares")
+
+
+@case
+def mode_rule6_public_and_invokers_together():
+    r = with_deploy(invokers=["shared-releaser"])
+    expect_lines(r, "error: payments-api: deploys[0] has both public: true and invokers: anyone may "
+                    "already call a public service, drop one")
+
+
+@case
+def mode_rule7_missing_run_or_deployer_account():
+    r = mode_reg()
+    r["service_accounts"] = [s for s in r["service_accounts"] if s["name"] not in ("ledger-worker-run",
+                                                                                   "payments-api-deployer")]
+    tail = ("missing from service_accounts: in accounts: project-owned the register declares "
+            "<d>-run and <d>-deployer for every cloud_run")
+    expect_lines(r, f"error: payments-api-deployer: {tail}", f"error: ledger-worker-run: {tail}")
+
+
+@case
+def mode_rule8_a_name_that_is_nobodys_runtime_or_deploy_account():
+    for extra in ("repo-admin", "stray-aaaa-run", "payments-api-env", "ledger-worker-deployer-x"):
+        r = mode_reg()
+        r["service_accounts"].append({"name": extra, "description": "x"})
+        expect_lines(r, f"error: {extra}: not the runtime or deploy account of a cloud_run in the register")
+
+
+@case
+def mode_rule9_description_counts_bytes():
+    def with_desc(d):
+        r = mode_reg()
+        r["service_accounts"][0]["description"] = d
+        return r
+    assert mode_errors(with_desc("a" * 240)) == []
+    want = ("error: payments-api-run: description is 241 bytes, the limit is 240 in accounts: "
+            "project-owned (Google allows 256 and the marker takes 16)")
+    expect_lines(with_desc("a" * 241), want)
+    wide = "é" * 41 + "a" * 159
+    assert len(wide) == 200 and len(wide.encode()) == 241
+    expect_lines(with_desc(wide), want)
+
+
+@case
+def mode_rule10_description_must_not_carry_the_marker():
+    r = mode_reg()
+    r["service_accounts"][1]["description"] = "[project-owned] CI deployer"
+    expect_lines(r, "error: payments-api-deployer: description must not start with [project-owned]: "
+                    "F6 adds the marker")
+
+
+@case
+def mode_rule11_invoker_run_account_must_be_registered():
+    r = mode_reg()
+    r["service_accounts"] = [s for s in r["service_accounts"] if s["name"] != "payments-api-run"]
+    r["repos"][1]["deploys"][0]["invokers"] = ["payments-api-run", "payments-api-deployer", "shared-releaser"]
+    expect_lines(r,
+                 "error: payments-api-run: missing from service_accounts: in accounts: project-owned the "
+                 "register declares <d>-run and <d>-deployer for every cloud_run",
+                 "error: ledger-worker: deploys[0].invokers holds payments-api-run, which is not in service_accounts")
+
+
+@case
+def mode_every_broken_rule_is_listed_in_table_order_then_register_order():
+    r = with_deploy(invokers=["shared-releaser"])                    # rule 6
+    r["service_accounts"][0]["description"] = "a" * 241              # rule 9
+    r["service_accounts"][2]["description"] = "a" * 250              # rule 9, later in register order
+    r["service_accounts"].append({"name": "stray-aaaa-run", "description": "x"})        # rule 8
+    got = mode_errors(r)
+    assert [l.split(":")[1].strip() for l in got] == ["payments-api", "stray-aaaa-run", "payments-api-run",
+                                                      "ledger-worker-run"], got
+
+
+@case
+def mode_validate_never_raises_on_odd_shapes_and_skips_them():
+    for odd in (mode_reg(repos="x"), mode_reg(repos=[None, {"name": "a", "deploys": "x"}], service_accounts=[]),
+                mode_reg(service_accounts=[{"description": "x"}, 5, None], repos=[]),
+                mode_reg(service_accounts="x")):
+        mode_errors(odd)
+
+
+@case
+def mode_f6_and_f1_cli_refuse_with_the_shared_text():
+    r = with_deploy(also_deployed_by=["repo-admin"])
+    for feature, state in (("register", None), ("service-accounts", {"service_accounts": []})):
+        rc, out, err = run_any(feature, r, state)
+        assert rc == 1 and out == "", (feature, rc, out, err)
+        assert "deploys[0].also_deployed_by holds repo-admin" in err, (feature, err)
+
+
+def run_any(feature, register, state):
+    sa = ROOT / "scripts" / "repos_sa_plan.py"
+    if feature == "service-accounts":
+        cmd = [sys.executable, str(sa), "--feature", feature, "--register", str(_write(register, ".yaml")),
+               "--state", str(_write(state, ".json"))]
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+    return run(feature, register, state)
+
+
+@case
+def mode_marker_helpers():
+    import repos_protected as rp
+    assert rp.PROJECT_OWNED_MARKER == "[project-owned] " and len(rp.PROJECT_OWNED_MARKER) == 16
+    assert rp.is_marked("[project-owned] CI deployer") is True
+    assert rp.is_marked("[project-owned] ") is True
+    for bad in ("[project-owned]x", "[Project-Owned] x", " [project-owned] x", "x [project-owned] ", "",
+                None, 7, b"[project-owned] x", ["[project-owned] "]):
+        assert rp.is_marked(bad) is False, bad
+    assert rp.is_project_owned_name("payments-api-run", {"payments-api"}) is True
+    assert rp.is_project_owned_name("payments-api-deployer", {"payments-api"}) is True
+    for name in ("repo-admin", "other-run", "payments-api-env", "payments-api-run\n", None, 3):
+        assert rp.is_project_owned_name(name, {"payments-api"}) is False, name
+    # F5 relies on this staying "ends in -deployer": a runtime account stays refused, in the mode too
+    assert rp.is_project_sa("payments-api-run") is False
+    assert rp.is_project_sa("payments-api-deployer") is True
+
+
+@case
+def mode_schema_states_the_three_keys():
+    s = json.loads(SCHEMA.read_text())
+    assert s["$defs"]["defaults"]["properties"]["accounts"] == {"const": "project-owned"}, \
+        s["$defs"]["defaults"]["properties"].get("accounts")
+    cr = s["$defs"]["deploy"]["oneOf"][0]["properties"]
+    for key in ("also_deployed_by", "invokers"):
+        node = cr[key]
+        if "$ref" in node:
+            node = s["$defs"][node["$ref"].rsplit("/", 1)[1]]
+        assert node["type"] == "array" and node["minItems"] == 1 and node["uniqueItems"] is True, cr.get(key)
+        assert "saName" in json.dumps(node), node
+
+
+@case
+def mode_wait_helper_exists():
+    assert (ROOT / "scripts" / "repos_wait.py").is_file()
+
+
 # ---------------------------------------------------------------- runner
 
 def main():

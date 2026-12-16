@@ -1,0 +1,29 @@
+version: 1
+org: Example-Org
+defaults:
+  mode: enforce
+  accounts: project-owned
+service_accounts:
+  - name: payments-api-run
+    description: "Cloud Run runtime identity of payments-api (owner: payments team, 2026-12-16)"
+  - name: payments-api-deployer
+    description: "CI deployer for payments-api only (owner: payments team, 2026-12-16)"
+  - name: ledger-worker-run
+    description: "Cloud Run runtime identity of ledger-worker (owner: payments team, 2026-12-16)"
+  - name: ledger-worker-deployer
+    description: "CI deployer for ledger-worker only (owner: payments team, 2026-12-16)"
+repos:
+  - name: payments-api
+    gcp: {service_accounts: [payments-api-deployer]}
+    deploys:
+      - cloud_run: payments-api
+        region: europe-west1
+        public: true
+        also_deployed_by: [shared-releaser]
+  - name: ledger-worker
+    gcp: {service_accounts: [ledger-worker-deployer]}
+    deploys:
+      - cloud_run: ledger-worker
+        region: europe-west1
+        invokers: [payments-api-run]
+        also_deployed_by: [shared-releaser]
