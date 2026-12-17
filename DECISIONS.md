@@ -287,7 +287,9 @@
   list before its reads work. Not caught before: the test stubs only ever answered NOT_FOUND.
 - **CI: `step-bodies` split in two (run 50008015054).** The job was cancelled at its 10-minute limit; no test had failed. The
   new test files add about 7 minutes, and the laptop runs had never timed the whole target. The slow ones now run as
-  `step-bodies-ops`, with a limit of 20 minutes.
+  `step-bodies-ops`, with a limit of 20 minutes. Its first full run (50022167281) then failed because
+  `run_deploy_split_tests.py` runs `actionlint` and the job had none: the laptop has it, and the cancelled run never
+  reached that file. The job now installs the pinned one.
 - **Not in this release.** Two v8.1.0 bugs are in `TODO.md`, not fixed here.
 
 ## 2026-12-16 — image-key: the content key follows Docker's own file walk, judged against real builds in CI
