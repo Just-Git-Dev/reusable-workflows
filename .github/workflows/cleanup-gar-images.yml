@@ -455,7 +455,7 @@ jobs:
             if [ "$kind" = services ]; then
               api="serving.knative.dev/v1"; what="the list of services"; want=ServiceList
             else
-              api="run.googleapis.com/v1"; what="the list of jobs"; want=JobsList
+              api="run.googleapis.com/v1"; what="the list of jobs"; want=JobList
             fi
             echo '[]' > "$out"
             while :; do

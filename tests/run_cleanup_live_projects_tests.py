@@ -155,7 +155,12 @@ def svc_noimg(name):
 
 
 def lst(items, cont=None, kind="ServiceList", **more):
-    b = {"kind": kind, "items": items, "metadata": {}}
+    # The shape real answers have (read live 2026-12-17 for an empty list): apiVersion, a selfLink, and no
+    # `items` key when the list is empty.
+    api = "serving.knative.dev/v1" if kind == "ServiceList" else "run.googleapis.com/v1"
+    b = {"kind": kind, "apiVersion": api, "metadata": {"selfLink": "/apis/" + api + "/namespaces/x/list"}}
+    if items:
+        b["items"] = items
     if cont:
         b["metadata"]["continue"] = cont
     b.update(more)
@@ -163,7 +168,7 @@ def lst(items, cont=None, kind="ServiceList", **more):
 
 
 def jlst(items, cont=None, **more):
-    return lst(items, cont, kind="JobsList", **more)
+    return lst(items, cont, kind="JobList", **more)
 
 
 def err(code=403, msg="Permission denied"):
@@ -610,13 +615,14 @@ def case18():
 
 
 def bad_answers():
-    wrong = {"services": "JobsList", "jobs": "ServiceList"}
+    wrong = {"services": "JobList", "jobs": "ServiceList"}
     for kind, what in (("services", "the list of services"), ("jobs", "the list of jobs")):
-        right = "ServiceList" if kind == "services" else "JobsList"
+        right = "ServiceList" if kind == "services" else "JobList"
         table = [
             ("a Status body", {"code": 200, "body": {"kind": "Status", "status": "Failure", "code": 403}}),
             ("the right kind with an error", {"code": 200, "body": {"kind": right, "error": {"message": "denied"}}}),
             ("the other list's kind", {"code": 200, "body": {"kind": wrong[kind], "items": [], "metadata": {}}}),
+            ("the name JobsList, which no real answer uses", {"code": 200, "body": {"kind": "JobsList", "items": [], "metadata": {}}}),
             ("items that is an object", {"code": 200, "body": {"kind": right, "items": {}, "metadata": {}}}),
             ("items that is text", {"code": 200, "body": {"kind": right, "items": "x"}}),
             ("items that is null", {"code": 200, "body": {"kind": right, "items": None}}),
@@ -643,7 +649,7 @@ def bad_answers():
     check("19 a 403 shows the HTTP code", "HTTP 403" in r["out"], r["out"][-300:])
     # a list that is empty and has no items key at all is still a good list
     pages = main_pages()
-    pages[f"{PROJECT}/{REGION}/jobs/"] = {"code": 200, "body": {"kind": "JobsList", "metadata": {}}}
+    pages[f"{PROJECT}/{REGION}/jobs/"] = {"code": 200, "body": {"kind": "JobList", "metadata": {}}}
     check("19 a good list with no items key passes", run_sh(COLLECT, scenario(pages))["rc"] == 0)
 
 

@@ -77,7 +77,7 @@ What a healthy caller gets:
 Cloud Run v1 API itself, with the account's own access token, and repeats the call with `continue=<token>`
 until an answer has no `metadata.continue`. These all count as "could not read": a non-200 answer (even
 one whose body looks like a list), a curl that exits non-zero, an empty body, an answer that is not a JSON
-object, an answer whose `kind` is not the one asked for (`ServiceList` for services, `JobsList` for jobs),
+object, an answer whose `kind` is not the one asked for (`ServiceList` for services, `JobList` for jobs),
 an answer that has an `error` field, `items` that is not a list of objects, a `metadata` that is not an
 object or a `metadata.continue` that is not text, a token seen twice, or a non-empty `unreachable` list.
 The image is taken from the list entry itself, at the same field as before, so there is no second call per
@@ -87,8 +87,10 @@ the run fails, so one odd entry cannot make the entries after it vanish.
 Google's own error text is printed between `::stop-commands::` and its matching resume line, with a random
 token, so a text that starts with `::` cannot act as a workflow command.
 
-Not confirmed live: that a real answer carries the `kind` values named above. If it does not, every caller
-goes red and nothing is deleted. Check with one dry run before relying on it.
+Confirmed live on 2026-12-17: for an **empty** list, the services answer has `kind` `ServiceList` and the jobs
+answer has `kind` `JobList` (not `JobsList`), each with HTTP 200, an `apiVersion`, a `metadata.selfLink` and no
+`items` key. Not read live: an answer with entries, so the fields of an entry and `metadata.continue` on a long
+list rest on Google's API reference only. If one of them differs, the run fails and nothing is deleted.
 
 ### The fail-safe: no releases means nothing is deleted
 
