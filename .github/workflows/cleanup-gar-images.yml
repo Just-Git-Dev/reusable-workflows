@@ -340,6 +340,9 @@ jobs:
         with:
           workload_identity_provider: ${{ inputs.wif_provider }}
           service_account:            ${{ inputs.service_account }}
+          # Without it the action sets GCP_PROJECT to the project of the account's e-mail, which
+          # replaces the job's value for every later step.
+          project_id:                 ${{ inputs.gcp_project }}
 
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
@@ -380,6 +383,8 @@ jobs:
       # because `gcloud run ... list` makes one request and drops the "there is more" token.
       - name: Collect live image digests (all Services + Jobs)
         env:
+          # Set here as well: a value exported by the login action cannot override a step's own env.
+          GCP_PROJECT: ${{ inputs.gcp_project }}
           SERVICE_ACCOUNT: ${{ inputs.service_account }}
           SLOT_1_PROJECT: ${{ steps.lip.outputs.project_1 }}
           SLOT_1_REGION: ${{ steps.lip.outputs.region_1 }}
@@ -407,14 +412,17 @@ jobs:
           PROBLEMS=0
           SLOTS_IN_USE=0
 
-          # One problem: our line, then Google's own error (indented so it cannot be read as a
-          # workflow command).
+          # One problem: our line, then Google's own error between stop-commands and its resume line,
+          # so a text that starts with `::` cannot act as a workflow command.
           problem() {
-            local where="$1" what="$2" who="$3" detail="${4:-}"
+            local where="$1" what="$2" who="$3" detail="${4:-}" stop
             echo "::error::could not read running images in ${where}: ${what} (as ${who}). Nothing was deleted."
             if [ -n "$detail" ]; then
-              printf '%s\n' "$detail" | head -c 2000 | sed 's/^/    /'
+              stop=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+              echo "::stop-commands::${stop}"
+              printf '%s\n' "$detail" | head -c 2000
               echo
+              echo "::${stop}::"
             fi
             PROBLEMS=$((PROBLEMS + 1))
           }
@@ -429,7 +437,7 @@ jobs:
             fi
             local dig
             if ! dig=$(gcloud artifacts docker images describe "$ref" \
-                         --format='value(image_summary.digest)' 2>"$WORK/err"); then
+                         --format='value(image_summary.digest)' 2>"$WORK/err" </dev/null); then
               cat "$WORK/err" > "$WORK/resolve-err"
               return 1
             fi
@@ -443,11 +451,11 @@ jobs:
           # One list, every page. Items are collected into $out. Returns 1 after printing the problem.
           read_list() {
             local proj="$1" region="$2" kind="$3" tok="$4" sa="$5" out="$6"
-            local api what cont="" seen=" " code url detail
+            local api what want cont="" seen=" " code url detail
             if [ "$kind" = services ]; then
-              api="serving.knative.dev/v1"; what="the list of services"
+              api="serving.knative.dev/v1"; what="the list of services"; want=ServiceList
             else
-              api="run.googleapis.com/v1"; what="the list of jobs"
+              api="run.googleapis.com/v1"; what="the list of jobs"; want=JobsList
             fi
             echo '[]' > "$out"
             while :; do
@@ -464,18 +472,26 @@ jobs:
                 problem "${proj}/${region}" "$what" "$sa" "$detail"
                 return 1
               fi
-              if ! jq -e 'type == "object" and (.kind | type == "string")
-                          and ((.items // []) | type == "array" and all(type == "object"))' "$WORK/page.json" >/dev/null 2>&1; then
-                problem "${proj}/${region}" "$what" "$sa" "the answer is not a Cloud Run list: $(head -c 300 "$WORK/page.json")"
+              # Exactly the list that was asked for, with no error in it, and every field the loop reads
+              # of the right type.
+              if ! jq -e --arg want "$want" 'type == "object" and .kind == $want and (has("error") | not)
+                          and ((if has("items") then .items else [] end) | type == "array" and all(type == "object"))
+                          and ((if has("metadata") then .metadata else {} end) | type == "object"
+                               and ((if has("continue") then .continue else "" end) | type == "string"))' \
+                     "$WORK/page.json" >/dev/null 2>&1; then
+                problem "${proj}/${region}" "$what" "$sa" "the answer is not the ${want} that was asked for: $(head -c 300 "$WORK/page.json")"
                 return 1
               fi
               if jq -e '(.unreachable // []) | length > 0' "$WORK/page.json" >/dev/null 2>&1; then
                 problem "${proj}/${region}" "$what" "$sa" "unreachable: $(jq -c '.unreachable' "$WORK/page.json")"
                 return 1
               fi
-              jq -s '.[0] + (.[1].items // [])' "$out" "$WORK/page.json" > "$WORK/merged.json"
+              if ! jq -s '.[0] + (.[1].items // [])' "$out" "$WORK/page.json" > "$WORK/merged.json" \
+                 || ! cont=$(jq -r '.metadata.continue // ""' "$WORK/page.json"); then
+                problem "${proj}/${region}" "$what" "$sa" "the answer could not be merged: $(head -c 300 "$WORK/page.json")"
+                return 1
+              fi
               mv "$WORK/merged.json" "$out"
-              cont=$(jq -r '.metadata.continue // ""' "$WORK/page.json")
               [ -n "$cont" ] || return 0
               case "$seen" in
                 *" ${cont} "*)
@@ -524,18 +540,27 @@ jobs:
             fi
             for kind in services jobs; do
               if read_list "$proj" "$region" "$kind" "$tok" "$sa" "$WORK/items-$kind.json"; then
-                local one=${kind%s}
-                while IFS=$'\t' read -r name img; do
+                local one=${kind%s} rows="$WORK/rows-$kind.tsv" want_rows got_rows
+                # Rows go to a file first, so jq's own status is seen and a gcloud call cannot read them.
+                rm -f "$rows.failed"
+                # Fields are joined with the unit separator, a character `read` does not treat as blank,
+                # so an empty name cannot slide the image into its place.
+                jq -r --arg kind "$kind" '
+                  def s: if type == "string" then gsub("[\u0000-\u001f\u007f]"; "?") else "" end;
+                  .[] | [((try .metadata.name catch "") // "" | s),
+                         ((try (if $kind == "services" then .spec.template.spec.containers[0].image
+                                else .spec.template.spec.template.spec.containers[0].image end) catch "") // "" | s)]
+                  | join("\u001f")' "$WORK/items-$kind.json" > "$rows" || : > "$rows.failed"
+                want_rows=$(jq 'length' "$WORK/items-$kind.json") || want_rows=-1
+                got_rows=$(wc -l < "$rows" | tr -d ' ')
+                if [ -e "$rows.failed" ] || [ "$want_rows" != "$got_rows" ]; then
+                  problem "$where" "the list of ${kind}" "$sa" "${got_rows} of ${want_rows} entries could be read"
+                  continue
+                fi
+                while IFS=$'\037' read -r name img; do
                   record "$one" "$name" "$img" "$where" "$sa"
                   if [ "$kind" = services ]; then n_svc=$((n_svc + 1)); else n_job=$((n_job + 1)); fi
-                done < <(
-                  if [ "$kind" = services ]; then
-                    jq -r '.[] | [(.metadata.name // ""),
-                                  ((.spec.template.spec.containers[0].image? // "") | if type == "string" then . else "" end)] | @tsv' "$WORK/items-$kind.json"
-                  else
-                    jq -r '.[] | [(.metadata.name // ""),
-                                  ((.spec.template.spec.template.spec.containers[0].image? // "") | if type == "string" then . else "" end)] | @tsv' "$WORK/items-$kind.json"
-                  fi)
+                done < "$rows"
               fi
             done
             echo "- \`${proj}\` (${region}): ${n_svc} service(s), ${n_job} job(s), ${IMAGES} image(s) from this repository" >> "$WORK/summary.txt"

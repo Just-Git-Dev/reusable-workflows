@@ -75,9 +75,20 @@ What a healthy caller gets:
 **How the lists are read.** `gcloud run services list` and `gcloud run jobs list` make one request and drop the
 "there is more" token, so a long list could be cut short unseen. The sweep therefore calls the same regional
 Cloud Run v1 API itself, with the account's own access token, and repeats the call with `continue=<token>`
-until an answer has no `metadata.continue`. A non-200 answer, an answer that is not a JSON object with a
-`kind`, a token seen twice, or a non-empty `unreachable` list counts as "could not read". The image is taken
-from the list entry itself, at the same field as before, so there is no second call per service.
+until an answer has no `metadata.continue`. These all count as "could not read": a non-200 answer (even
+one whose body looks like a list), a curl that exits non-zero, an empty body, an answer that is not a JSON
+object, an answer whose `kind` is not the one asked for (`ServiceList` for services, `JobsList` for jobs),
+an answer that has an `error` field, `items` that is not a list of objects, a `metadata` that is not an
+object or a `metadata.continue` that is not text, a token seen twice, or a non-empty `unreachable` list.
+The image is taken from the list entry itself, at the same field as before, so there is no second call per
+service. Every entry received must come out as one row: if the count of rows is not the count of entries,
+the run fails, so one odd entry cannot make the entries after it vanish.
+
+Google's own error text is printed between `::stop-commands::` and its matching resume line, with a random
+token, so a text that starts with `::` cannot act as a workflow command.
+
+Not confirmed live: that a real answer carries the `kind` values named above. If it does not, every caller
+goes red and nothing is deleted. Check with one dry run before relying on it.
 
 ### The fail-safe: no releases means nothing is deleted
 
@@ -284,6 +295,11 @@ the workflow file. Three ways were weighed:
 | numbered inputs (`extra_project_1`, `extra_sa_1`, ...) | four inputs per project, and each further slot changes the contract |
 | one job per project (a matrix), or our own token exchange in a script | digests would have to travel between jobs, where a lost hand-over looks like "nothing runs there"; or login code of our own |
 
+The main login passes `project_id: gcp_project`, and the collecting step sets `GCP_PROJECT` in its own
+`env:`. Without that, the login action sets `GCP_PROJECT` to the project of the service account's e-mail, which
+overwrites the job's value after the login. A caller whose account lives in another project would then have the
+sweep read that other project as "production" and delete images that production runs.
+
 How: a first step validates the list and sets plain outputs per slot. Slot *n*'s login runs only if its
 output is set, after the main login, with `export_environment_variables: false`, so the main login stays the
 default for every other step. For that project the collecting step gets its access token from `gcloud auth
@@ -298,7 +314,13 @@ the same repository and `environment`.**
 
 Only the first container of a service's or job's *current template* is seen. An older revision that still
 gets traffic, or a second container's image, is not. Cloud Run worker pools are not read at all, and neither
-is anything that runs outside Cloud Run.
+is anything that runs outside Cloud Run. Only the regions you name are read: other regions of `gcp_project` are
+not, unless you list them.
+
+**A moved tag is not followed to the digest that runs.** The image is read as written in the template. A
+service deployed as `api:stage` is turned into the digest that `stage` points at *now*, which can differ from
+the digest the running revision was started with. Deploy by digest, or do not move a tag that a running
+service uses.
 
 ## Keeping the production image when versions are staged first
 
@@ -337,7 +359,9 @@ Four things to get right:
    `immutable_tags_policy: enforce` locks the repository on the first real sweep, and the next marker move
    then fails. Use `preserve`, on a repository that is not locked.
 3. **Order, after production's deploy succeeded:** first `prod-previous` to the image it ran before, then
-   `prod-current` to the new one. The first time, read the image from the running service.
+   `prod-current` to the new one. The first time, read the image from the running service. **Move the markers
+   only when the image digest changes.** A deploy that changes only the configuration runs the same image: moving
+   `prod-previous` to it would take the marker off the real rollback image, and it could be swept.
 4. **Every image name needs its own markers.** Tags belong to one image name.
 
 The sweep does not warn when a marker is missing; check the first one by hand. And it does not protect a
@@ -666,6 +690,21 @@ With `live_image_projects` set:
 16. Each project is read with its own slot's credentials file, and tags are resolved with the main login. A
     slot in use with no credentials file: exit 1, and no call with the main login.
 17. Structure: an unused slot's login is skipped, and the clean-up step is `always()`.
+
+Added after review:
+
+18. The main login passes `project_id` from `gcp_project`, and the collecting step sets `GCP_PROJECT` itself.
+19. A 200 answer that is the wrong list (a services list for jobs, the other way round, a `Status` body, a body
+    with `error`), `items` that is not a list, a `metadata` that is not an object: exit 1 for each. A non-200
+    answer with a list-shaped body: exit 1. A curl that exits non-zero after writing a 200, or a 200 with an
+    empty body: exit 1.
+20. An entry with an odd `name` or `spec` does not hide the entries after it: its image is still kept, or the
+    run fails.
+21. Three listed projects: every slot is read with its own file, account, region and `allow_empty`; the
+    validation step's outputs for all three are compared in full.
+22. The continue token is sent URL-encoded; jobs are asked at the jobs API path and services at the services
+    path; a registry answer with no digest fails the run; page 1's images are kept as well as page 2's.
+23. Google's error text is printed between stop-commands and resume lines.
 
 ## Concurrency
 

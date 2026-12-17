@@ -11,6 +11,7 @@ Usage:  python3 tests/run_cleanup_live_projects_tests.py
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,10 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 FIX = Path(__file__).resolve().parent / "fixtures-cleanup-live"
-WORKFLOW = ROOT / ".github" / "workflows" / "cleanup-gar-images.yml"
+WORKFLOW = Path(os.environ.get("CLEANUP_WORKFLOW") or ROOT / ".github" / "workflows" / "cleanup-gar-images.yml")
+# The plan counts age_days from "now". The saved v8.1.0 plan was made with a clock between 2026-12-16 10:00 and
+# 2026-12-17 10:00 UTC, so the test fixes the clock at this moment.
+FROZEN_NOW = "2026-12-16T12:00:00+00:00"
 VALIDATE = "Validate live_image_projects"
 COLLECT = "Collect live image digests (all Services + Jobs)"
 PLAN = "Compute delete-set (all images in repo)"
@@ -49,6 +53,8 @@ elif a[:4] == ["artifacts", "docker", "images", "describe"]:
     d = S["tags"].get(a[4])
     if d is None:
         sys.stderr.write("NOT_FOUND: Image " + a[4] + " not found\\n"); sys.exit(1)
+    if S.get("gcloud_eats_stdin"):
+        sys.stdin.read()
     print(d)
 sys.exit(0)
 """
@@ -65,12 +71,16 @@ with open(os.environ["STUB_DIR"] + "/calls.log", "a") as fh:
 rest = url.split("://", 1)[1]
 host, path = rest.split("/", 1)
 region = host.split("-run.googleapis.com")[0]
+import urllib.parse
 path, _, q = path.partition("?")
 parts = path.split("/")
 proj, kind = parts[-2], parts[-1]
-tok = q.split("continue=", 1)[1] if "continue=" in q else ""
+tok = urllib.parse.parse_qs(q).get("continue", [""])[0]
 key = "/".join([proj, region, kind, tok])
+group = {"services": "serving.knative.dev", "jobs": "run.googleapis.com"}.get(kind)
 ent = S["pages"].get(key)
+if parts[:4] != ["apis", group, "v1", "namespaces"]:
+    ent = {"code": 404, "body": {"error": {"message": "wrong API path " + path}}}
 if ent is None:
     ent = {"code": 404, "body": {"error": {"message": "no page for " + key}}}
 if ent.get("curl_fail"):
@@ -79,6 +89,19 @@ body = ent["body"] if isinstance(ent["body"], str) else json.dumps(ent["body"])
 if out:
     open(out, "w").write(body)
 sys.stdout.write(str(ent["code"]))
+if ent.get("exit_after"):
+    sys.exit(ent["exit_after"])
+"""
+
+
+REAL_JQ = shutil.which("jq")
+# The real jq, except that with STUB_JQ_DROP=1 the program that builds the rows loses its last row.
+JQ = """#!/bin/bash
+if [ "${STUB_JQ_DROP:-}" = 1 ] && [[ " $* " == *" --arg kind "* ]]; then
+  __JQ__ "$@" | sed '$d'
+  exit "${PIPESTATUS[0]}"
+fi
+exec __JQ__ "$@"
 """
 
 
@@ -110,7 +133,10 @@ def plan_source():
     sh = body(PLAN)
     marker = "<<'PY' | tee /tmp/delete-plan.json\n"
     start = sh.index(marker) + len(marker)
-    return sh[start:sh.index("\nPY\n", start)] + "\n"
+    src = sh[start:sh.index("\nPY\n", start)] + "\n"
+    clock = "now = datetime.now(timezone.utc)"
+    assert src.count(clock) == 1, "the plan's clock line moved: update the test"
+    return src.replace(clock, f'now = datetime.fromisoformat("{FROZEN_NOW}")')
 
 
 # ---- scenario builders ----
@@ -128,12 +154,16 @@ def svc_noimg(name):
     return {"metadata": {"name": name}, "spec": {"template": {"spec": {"containers": [{}]}}}}
 
 
-def lst(items, cont=None, **more):
-    b = {"kind": "ServiceList", "items": items, "metadata": {}}
+def lst(items, cont=None, kind="ServiceList", **more):
+    b = {"kind": kind, "items": items, "metadata": {}}
     if cont:
         b["metadata"]["continue"] = cont
     b.update(more)
     return {"code": 200, "body": b}
+
+
+def jlst(items, cont=None, **more):
+    return lst(items, cont, kind="JobsList", **more)
 
 
 def err(code=403, msg="Permission denied"):
@@ -144,7 +174,7 @@ def main_pages(svcs=None, jobs=None, project=PROJECT, region=REGION):
     svcs = WORLD["main"]["services"] if svcs is None else svcs
     jobs = WORLD["main"]["jobs"] if jobs is None else jobs
     return {f"{project}/{region}/services/": lst([svc(s["name"], s["image"]) for s in svcs]),
-            f"{project}/{region}/jobs/": lst([job(j["name"], j["image"]) for j in jobs])}
+            f"{project}/{region}/jobs/": jlst([job(j["name"], j["image"]) for j in jobs])}
 
 
 def scenario(pages=None, tags=None, token_fail=None):
@@ -159,7 +189,7 @@ def slot_env(i, project, region, sa, allow_empty="false"):
 
 def stage_pages(svcs, jobs, project="proj-stage", region=REGION):
     return {f"{project}/{region}/services/": lst([svc(n, i) for n, i in svcs]),
-            f"{project}/{region}/jobs/": lst([job(n, i) for n, i in jobs])}
+            f"{project}/{region}/jobs/": jlst([job(n, i) for n, i in jobs])}
 
 
 def run_sh(name, scn, env=None, creds=(), stub_cred=True):
@@ -171,8 +201,8 @@ def run_sh(name, scn, env=None, creds=(), stub_cred=True):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / "bin").mkdir()
-        for tool, src in (("gcloud", GCLOUD), ("curl", CURL)):
-            (tmp / "bin" / tool).write_text(src.replace("__PY__", sys.executable))
+        for tool, src in (("gcloud", GCLOUD), ("curl", CURL), ("jq", JQ)):
+            (tmp / "bin" / tool).write_text(src.replace("__PY__", sys.executable).replace("__JQ__", REAL_JQ))
             (tmp / "bin" / tool).chmod(0o755)
         (tmp / "scenario.json").write_text(json.dumps(scn))
         e = dict(os.environ)
@@ -316,12 +346,12 @@ def case4_5():
     check("5 same token twice: named", err_line(PROJECT, REGION, "the list of services") in r["out"])
     # unreachable not empty
     pages4 = main_pages()
-    pages4[f"{PROJECT}/{REGION}/jobs/"] = lst([], unreachable=["europe-west1"])
+    pages4[f"{PROJECT}/{REGION}/jobs/"] = jlst([], unreachable=["europe-west1"])
     r = run_sh(COLLECT, scenario(pages4))
     failed_clean("5 unreachable is not empty", r)
     check("5 unreachable: named, with the place", err_line(PROJECT, REGION, "the list of jobs") in r["out"] and "europe-west1" in r["out"])
     pages5 = main_pages()
-    pages5[f"{PROJECT}/{REGION}/jobs/"] = lst([], unreachable=[])
+    pages5[f"{PROJECT}/{REGION}/jobs/"] = jlst([], unreachable=[])
     check("5 an empty unreachable list is fine", run_sh(COLLECT, scenario(pages5))["rc"] == 0)
 
 
@@ -333,7 +363,7 @@ def case6_10():
     failed_clean("6 service with no image", r)
     check("6 service with no image: named", err_line(PROJECT, REGION, "service svc-bare") in r["out"], r["out"][-400:])
     pages = main_pages()
-    pages[f"{PROJECT}/{REGION}/jobs/"] = lst([job("job-bare", "")])
+    pages[f"{PROJECT}/{REGION}/jobs/"] = jlst([job("job-bare", "")])
     r = run_sh(COLLECT, scenario(pages))
     failed_clean("6 job with no image", r)
     check("6 job with no image: named", err_line(PROJECT, REGION, "job job-bare") in r["out"], r["out"][-400:])
@@ -491,7 +521,7 @@ def case12_16():
     for ae in ("false", "true"):
         pg = main_pages()
         pg[f"proj-stage/{REGION}/services/"] = err(403, "Cloud Run Admin API has not been used")
-        pg[f"proj-stage/{REGION}/jobs/"] = lst([])
+        pg[f"proj-stage/{REGION}/jobs/"] = jlst([])
         r = run_sh(COLLECT, scenario(pg), env=dict(env1, SLOT_1_ALLOW_EMPTY=ae), creds=(1,))
         failed_clean(f"14 listed project's list fails (allow_empty={ae})", r)
         check(f"14 (allow_empty={ae}) named with that project's account",
@@ -517,7 +547,7 @@ def case12_16():
     for n, (p, rg) in enumerate((("proj-a", "r1"), ("proj-a", "r2"), ("proj-b", REGION)), 1):
         env3.update(slot_env(n, p, rg, f"sa{n}@{p}.iam.gserviceaccount.com"))
         pg.update(stage_pages([(f"s{n}", f"{R}/web@sha256:webdig")], [], project=p, region=rg))
-        pg[f"{p}/{rg}/jobs/"] = lst([])
+        pg[f"{p}/{rg}/jobs/"] = jlst([])
     r = run_sh(COLLECT, scenario(pg), env=env3, creds=(1, 2, 3))
     check("12 three listed projects are all read and all named", r["rc"] == 0 and r["summary"].count("- `") == 4, r["summary"] + r["out"][-300:])
     check("12 every slot read with its own file",
@@ -569,8 +599,188 @@ def case17():
           all("${{" not in (body(n) or "") for n in (VALIDATE, COLLECT)))
 
 
+# ---------------------------------------------------------------- cases 18 to 23 (review fixes)
+def case18():
+    auths = [s for s in STEPS if str(s.get("uses", "")).startswith("google-github-actions/auth@")]
+    check("18 main login passes project_id from gcp_project",
+          auths and auths[0].get("with", {}).get("project_id") == "${{ inputs.gcp_project }}", str(auths and auths[0].get("with")))
+    col = step(COLLECT)
+    check("18 the collecting step sets GCP_PROJECT in its own env (an exported value cannot override it)",
+          col is not None and col.get("env", {}).get("GCP_PROJECT") == "${{ inputs.gcp_project }}", str(col and col.get("env")))
+
+
+def bad_answers():
+    wrong = {"services": "JobsList", "jobs": "ServiceList"}
+    for kind, what in (("services", "the list of services"), ("jobs", "the list of jobs")):
+        right = "ServiceList" if kind == "services" else "JobsList"
+        table = [
+            ("a Status body", {"code": 200, "body": {"kind": "Status", "status": "Failure", "code": 403}}),
+            ("the right kind with an error", {"code": 200, "body": {"kind": right, "error": {"message": "denied"}}}),
+            ("the other list's kind", {"code": 200, "body": {"kind": wrong[kind], "items": [], "metadata": {}}}),
+            ("items that is an object", {"code": 200, "body": {"kind": right, "items": {}, "metadata": {}}}),
+            ("items that is text", {"code": 200, "body": {"kind": right, "items": "x"}}),
+            ("items that is null", {"code": 200, "body": {"kind": right, "items": None}}),
+            ("metadata that is text", {"code": 200, "body": {"kind": right, "items": [], "metadata": "x"}}),
+            ("a continue that is a number", {"code": 200, "body": {"kind": right, "items": [], "metadata": {"continue": 5}}}),
+            ("a 403 whose body looks like a good list", {"code": 403, "body": {"kind": right, "items": [], "metadata": {}}}),
+            ("a 500 whose body looks like a good list", {"code": 500, "body": {"kind": right, "items": [], "metadata": {}}}),
+            ("a 200 written, then curl exits non-zero", {"code": 200, "exit_after": 18,
+                                                          "body": {"kind": right, "items": [], "metadata": {}}}),
+            ("a 200 with an empty body", {"code": 200, "body": ""}),
+        ]
+        for label, ent in table:
+            pages = main_pages()
+            pages[f"{PROJECT}/{REGION}/{kind}/"] = ent
+            r = run_sh(COLLECT, scenario(pages))
+            failed_clean(f"19 {kind}: {label}", r)
+            check(f"19 {kind}: {label}: named", err_line(PROJECT, REGION, what) in r["out"], r["out"][-300:])
+            if ent["code"] == 200 and ent["body"] != "" and not ent.get("exit_after"):
+                check(f"19 {kind}: {label}: refused as the wrong answer, not by a later step",
+                      f"the answer is not the {right} that was asked for" in r["out"], r["out"][-300:])
+    pages = main_pages()
+    pages[f"{PROJECT}/{REGION}/services/"] = {"code": 403, "body": {"kind": "ServiceList", "items": [], "metadata": {}}}
+    r = run_sh(COLLECT, scenario(pages))
+    check("19 a 403 shows the HTTP code", "HTTP 403" in r["out"], r["out"][-300:])
+    # a list that is empty and has no items key at all is still a good list
+    pages = main_pages()
+    pages[f"{PROJECT}/{REGION}/jobs/"] = {"code": 200, "body": {"kind": "JobsList", "metadata": {}}}
+    check("19 a good list with no items key passes", run_sh(COLLECT, scenario(pages))["rc"] == 0)
+
+
+def odd_entries():
+    tag_a, tag_b = f"{R}/api:v2.0.0", f"{R}/api:{'f' * 40}"
+    odd_name = svc("x", tag_a)
+    odd_name["metadata"]["name"] = {"a": 1}
+    for label, first in (("a name that is an object", odd_name),
+                         ("a metadata that is text", {"metadata": "oops", "spec": svc("x", tag_a)["spec"]}),
+                         ("a name that is a number", dict(svc("x", tag_a), metadata={"name": 7}))):
+        pages = main_pages(svcs=[], jobs=[])
+        pages[f"{PROJECT}/{REGION}/services/"] = lst([first, svc("svc-after", tag_b)])
+        r = run_sh(COLLECT, scenario(pages))
+        check(f"20 {label}: the entry after it is still read", "live: service/svc-after" in r["out"], r["out"][-400:])
+        check(f"20 {label}: its own image is kept", r["rc"] == 0 and "sha256:rel2" in (r["digests"] or []), r["out"][-300:])
+        check(f"20 {label}: the later image is kept", "sha256:build-extra" in (r["digests"] or []))
+    bad_spec = {"metadata": {"name": "svc-odd"}, "spec": "text"}
+    pages = main_pages(svcs=[], jobs=[])
+    pages[f"{PROJECT}/{REGION}/services/"] = lst([bad_spec, svc("svc-after", tag_b)])
+    r = run_sh(COLLECT, scenario(pages))
+    failed_clean("20 a spec that is text", r)
+    check("20 a spec that is text: named, and the entry after it is still read",
+          err_line(PROJECT, REGION, "service svc-odd") in r["out"] and "live: service/svc-after" in r["out"], r["out"][-400:])
+    # a gcloud that reads standard input must not eat the entries after it
+    pages = main_pages(svcs=[], jobs=[])
+    pages[f"{PROJECT}/{REGION}/services/"] = lst([svc("s1", tag_a), svc("s2", tag_b), svc("s3", f"{R}/web:v1.1.0")])
+    scn = scenario(pages)
+    scn["gcloud_eats_stdin"] = True
+    r = run_sh(COLLECT, scn)
+    check("20 a gcloud that reads stdin does not hide later entries",
+          r["rc"] == 0 and all(f"live: service/s{i}" in r["out"] for i in (1, 2, 3)), r["out"][-400:])
+    # rows lost between the list and the loop: the run fails and says how many
+    r = run_sh(COLLECT, scenario(main_pages()), env={"STUB_JQ_DROP": "1"})
+    failed_clean("20 a row lost between the list and the loop", r)
+    check("20 a lost row: named, with the counts", err_line(PROJECT, REGION, "the list of services") in r["out"]
+          and "2 of 3 entries could be read" in r["out"], r["out"][-400:])
+
+
+def three_slots():
+    cols = step(COLLECT).get("env", {})
+    steps_by_id = {s.get("id"): s for s in STEPS if s.get("id")}
+    for n in (1, 2, 3):
+        lg = steps_by_id.get(f"login_{n}", {"with": {}, "if": ""})
+        check(f"21 login {n} uses slot {n}'s provider and account",
+              lg["with"].get("workload_identity_provider") == f"${{{{ steps.lip.outputs.provider_{n} }}}}"
+              and lg["with"].get("service_account") == f"${{{{ steps.lip.outputs.sa_{n} }}}}", str(lg["with"]))
+        check(f"21 login {n} runs on slot {n}'s project only", f"outputs.project_{n} " in str(lg["if"]), str(lg["if"]))
+        for k, src in (("PROJECT", f"steps.lip.outputs.project_{n}"), ("REGION", f"steps.lip.outputs.region_{n}"),
+                       ("SA", f"steps.lip.outputs.sa_{n}"), ("ALLOW_EMPTY", f"steps.lip.outputs.allow_empty_{n}"),
+                       ("CRED", f"steps.login_{n}.outputs.credentials_file_path")):
+            check(f"21 SLOT_{n}_{k} comes from slot {n}", cols.get(f"SLOT_{n}_{k}") == "${{ " + src + " }}", str(cols.get(f"SLOT_{n}_{k}")))
+    slots = (("proj-a", "r1"), ("proj-a", "r2"), ("proj-b", REGION))
+    sas = {n: f"sa{n}@{p}.iam.gserviceaccount.com" for n, (p, _) in enumerate(slots, 1)}
+
+    def build(empty=(), allow=(), fail=None):
+        env, pg = {}, main_pages()
+        for n, (p, rg) in enumerate(slots, 1):
+            env.update(slot_env(n, p, rg, sas[n], "true" if n in allow else "false"))
+            items = [] if n in empty else [(f"s{n}", f"{R}/web@sha256:slot{n}dig")]
+            pg.update(stage_pages(items, [], project=p, region=rg))
+            pg[f"{p}/{rg}/jobs/"] = jlst([])
+            if fail == n:
+                pg[f"{p}/{rg}/services/"] = err()
+        return env, pg
+
+    env, pg = build()
+    r = run_sh(COLLECT, scenario(pg), env=env, creds=(1, 2, 3))
+    check("21 three slots: every slot's image is kept",
+          r["rc"] == 0 and all(f"sha256:slot{n}dig" in (r["digests"] or []) for n in (1, 2, 3)), r["out"][-300:])
+    for n, (p, rg) in enumerate(slots, 1):
+        mine = [c for c in r["calls"] if c["tool"] == "curl" and f"//{rg}-run.googleapis.com" in c["url"] and f"/namespaces/{p}/" in c["url"]]
+        check(f"21 slot {n}: read at its own project and region, with its own token",
+              len(mine) == 2 and all(f"tok-cred-{n}.json" in c["cfg"] for c in mine), str(mine))
+        check(f"21 slot {n}: named in the summary", f"- `{p}` ({rg}): 1 service(s), 0 job(s), 1 image(s)" in r["summary"], r["summary"])
+        env_f, pg_f = build(fail=n)
+        rf = run_sh(COLLECT, scenario(pg_f), env=env_f, creds=(1, 2, 3))
+        failed_clean(f"21 slot {n} list fails", rf)
+        check(f"21 slot {n} list fails: its own account and project/region",
+              err_line(p, rg, "the list of services", sa=sas[n]) in rf["out"] and count_errs(rf["out"]) == 1, rf["out"][-400:])
+        env_e, pg_e = build(empty=(n,), allow=(n,))
+        re_ = run_sh(COLLECT, scenario(pg_e), env=env_e, creds=(1, 2, 3))
+        check(f"21 slot {n} empty with its own allow_empty: passes",
+              re_["rc"] == 0 and f"::warning::{p}/{rg} has 0 services and 0 jobs (allow_empty)." in re_["out"], re_["out"][-300:])
+        others = tuple(m for m in (1, 2, 3) if m != n)
+        env_o, pg_o = build(empty=(n,), allow=others)
+        ro = run_sh(COLLECT, scenario(pg_o), env=env_o, creds=(1, 2, 3))
+        failed_clean(f"21 slot {n} empty, allow_empty on the other slots only", ro)
+        check(f"21 slot {n} empty: names its own project and region", f"::error::{p}/{rg} was read and has 0 services" in ro["out"],
+              ro["out"][-300:])
+    # the validation step: three entries, every output compared
+    ent = [dict(VALID, project="proj-a", region="r1", wif_provider="prov-1", service_account="sa1@proj-a.iam.gserviceaccount.com"),
+           dict(VALID, project="proj-a", region="r2", wif_provider="prov-2", service_account="sa2@proj-a.iam.gserviceaccount.com",
+                allow_empty=True),
+           dict(VALID, project="proj-b", wif_provider="prov-3", service_account="sa3@proj-b.iam.gserviceaccount.com")]
+    r = validate(ent)
+    got = dict(ln.split("=", 1) for ln in r["outputs"].splitlines() if "=" in ln)
+    want = {"count": "3",
+            "project_1": "proj-a", "region_1": "r1", "provider_1": "prov-1", "sa_1": "sa1@proj-a.iam.gserviceaccount.com", "allow_empty_1": "false",
+            "project_2": "proj-a", "region_2": "r2", "provider_2": "prov-2", "sa_2": "sa2@proj-a.iam.gserviceaccount.com", "allow_empty_2": "true",
+            "project_3": "proj-b", "region_3": REGION, "provider_3": "prov-3", "sa_3": "sa3@proj-b.iam.gserviceaccount.com", "allow_empty_3": "false"}
+    check("21 three entries: every output of every slot is its own", r["rc"] == 0 and got == want, f"{got}\n{r['out']}")
+
+
+def other_reads():
+    # 22: the continue token is URL-encoded; page 1's image is kept too
+    tok = "t&k+1="
+    pages = main_pages(svcs=[], jobs=[])
+    pages[f"{PROJECT}/{REGION}/services/"] = lst([svc("svc-one", f"{R}/api:v2.0.0")], cont=tok)
+    pages[f"{PROJECT}/{REGION}/services/{tok}"] = lst([svc("svc-two", f"{R}/api:{'f' * 40}")])
+    r = run_sh(COLLECT, scenario(pages))
+    check("22 a token with & + = is sent URL-encoded and page 2 is read", r["rc"] == 0 and "sha256:build-extra" in (r["digests"] or []),
+          r["out"][-300:])
+    check("22 the image only page 1 holds is kept too", "sha256:rel2" in (r["digests"] or []), str(r["digests"]))
+    # 22: a registry answer with no digest
+    tags = dict(WORLD["tags"])
+    tags[f"{R}/api:v2.0.0"] = ""
+    r = run_sh(COLLECT, scenario(tags=tags))
+    failed_clean("22 the registry answers with no digest", r)
+    check("22 no digest: named, with the reason", "the registry answered without a digest" in r["out"]
+          and err_line(PROJECT, REGION, f"service svc-api, image {R}/api:v2.0.0") in r["out"], r["out"][-400:])
+    # 23: Google's text cannot act as a workflow command
+    pages = main_pages()
+    pages[f"{PROJECT}/{REGION}/services/"] = err(403, "denied\n::error::fake\n::set-output name=x::y")
+    r = run_sh(COLLECT, scenario(pages))
+    lines = r["out"].splitlines()
+    ours = next((i for i, ln in enumerate(lines) if ln.startswith("::error::could not read running images")), None)
+    fake = next((i for i, ln in enumerate(lines) if ln == "::error::fake"), None)
+    start = next((i for i, ln in enumerate(lines) if ln.startswith("::stop-commands::")), None)
+    token = lines[start].split("::stop-commands::", 1)[1] if start is not None else None
+    end = next((i for i, ln in enumerate(lines) if token and ln == f"::{token}::"), None)
+    check("23 Google's text sits between stop-commands and its resume line",
+          None not in (ours, fake, start, end) and ours < start < fake < end and len(token) >= 16, "\n".join(lines[:12]))
+
+
 def main():
-    for fn in (case1, case2_3, case4_5, case6_10, case11, case12_16, case17):
+    for fn in (case1, case2_3, case4_5, case6_10, case11, case12_16, case17, case18, bad_answers, odd_entries, three_slots,
+               other_reads):
         fn()
     print(f"{RAN} checks run, {len(FAILURES)} failed")
     if RAN == 0 or FAILURES:
