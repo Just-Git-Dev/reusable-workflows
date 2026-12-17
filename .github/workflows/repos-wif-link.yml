@@ -197,7 +197,8 @@ jobs:
                       pol = json.loads(p.stdout)
                   except ValueError:
                       pol = None
-                  if not isinstance(pol, dict):
+                  if not isinstance(pol, dict) or "etag" not in pol:
+                      # no etag ({}) is a failed read; a policy with no grant answers {"etag": ...} (12.4)
                       sys.exit("error: register: gcloud iam service-accounts get-iam-policy %s gave no readable policy" % sa)
                   if any(isinstance(b, dict) and "condition" in b for b in pol.get("bindings") or []):
                       sys.exit("error: %s: the policy carries an IAM condition; repos-wif-link cannot manage "

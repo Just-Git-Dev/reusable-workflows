@@ -62,6 +62,8 @@ same `prune` rule. Three things change:
    The weekly [`report_only`](repos-register.md#128-report_only-and-the-weekly-run) run looks again
    and fails on an extra line. One limit stays: F8 sees lines on the secret itself, not a role held on
    the whole project.
+   A policy answer without an `etag` (`{}`) or an empty answer is a failed read: exit `1`, nothing planned
+   ([repos-register.md §12.4](repos-register.md#124-live-state-and-plan-shapes-in-the-mode)). `{"etag":"ACAB"}` is "no lines".
 2. **A missing `<service>-run` is an error, not `needs-jgd`.** The project makes that account in the
    mode, so asking the access side would be wrong advice. Exit `1`, nothing planned for any repo, like
    a missing deployer: `error: <repo>: service account <service>-run does not exist: run F6

@@ -46,6 +46,8 @@ What is added:
    list. One without the marker belongs to someone else (an account the access side declares never
    carries it), so the run stops, exit `1`, no plan, in both modes:
    `error: <d>-deployer: not marked [project-owned]: F5 links only accounts that F6 created`.
+   A deployer policy answer without an `etag` (`{}`) or an empty answer is a failed read: exit `1`, no plan
+   ([repos-register.md §12.4](repos-register.md#124-live-state-and-plan-shapes-in-the-mode)). `{"etag":"ACAB"}` is "no lines".
 2. **It is checked again before writing.** The Plan step writes `owned.json` from the register and the
    live state, not from the planner's output:
    `{"links": {"payments-api-deployer": {"marked": true, "members": ["principalSet://..."]}}}`.
@@ -53,7 +55,9 @@ What is added:
    nothing is applied:
    `::error::refusing <n> login link(s) that the register does not ask for, or on an account without the marker; nothing applied`.
    Today's `-deployer` check runs first, in every layout. With no file, or no `links` in it, today's
-   checks are the only ones.
+   checks are the only ones. `marked` repeats the planner's own marker check (it stops on an unmarked
+   account before `owned.json` is written, so `marked` is never `false` there): a guard against a later
+   edit of the plan or the file, not a second, independent look at the live state.
 3. **Every deployer is examined**, also one that no repo links. The access side does not audit these
    accounts in the mode, so F5 is the only one looking.
 4. **Extra members are reported, never removed.** Any other line on a deployer's policy is an

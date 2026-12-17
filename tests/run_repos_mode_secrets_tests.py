@@ -45,11 +45,22 @@ elif a[:3] == ["iam", "service-accounts", "describe"]:
 elif a[:2] == ["secrets", "describe"]:
     sec = json.load(open(d + "/secrets.json"))
     if a[2] in sec:
-        print("{}")
+        if not os.environ.get("DESC_EMPTY"):
+            print("{}")
     else:
         sys.stderr.write("NOT_FOUND: Secret not found\\n"); sys.exit(1)
 elif a[:2] == ["secrets", "get-iam-policy"]:
-    print(json.dumps({"etag": "e", "bindings": json.load(open(d + "/secrets.json"))[a[2]]}))
+    ans = os.environ.get("POL_ANSWER")
+    if ans == "empty":
+        pass
+    elif ans == "noetag":
+        print("{}")
+    elif ans == "acab":
+        print('{"etag":"ACAB"}')
+    else:
+        print(json.dumps({"etag": "e", "bindings": json.load(open(d + "/secrets.json"))[a[2]]}))
+elif a[:2] == ["secrets", "remove-iam-policy-binding"] and os.environ.get("REMOVE_FAIL"):
+    sys.stderr.write(os.environ["REMOVE_FAIL"] + "\\n"); sys.exit(1)
 elif a[:2] == ["secrets", "add-iam-policy-binding"] and os.environ.get("ADD_FAIL"):
     sys.stderr.write(os.environ["ADD_FAIL"] + "\\n"); sys.exit(1)
 """
@@ -255,6 +266,19 @@ def main():
               r["rc"] == 1 and text in r["out"] and not r["calls"] and "Traceback" not in r["out"]
               and "state.json" not in r["files"], (r["rc"], r["out"][-300:], r["calls"][:2]))
 
+    # ---- M1: a policy answer needs an etag
+    for label, env in (("a policy {}", {"POL_ANSWER": "noetag"}), ("an empty policy answer", {"POL_ANSWER": "empty"}),
+                       ("an empty `secrets describe` answer", {"DESC_EMPTY": "1"})):
+        r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE, secrets=SECRETS_OK, env=env)
+        check(f"M1 F8 fetch mode: {label} is a failed read, no state.json", r["rc"] == 1 and "state.json" not in r["files"]
+              and "Traceback" not in r["out"] and "error: " in r["out"], (r["rc"], r["out"][-300:]))
+    r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE, secrets=SECRETS_OK, env={"POL_ANSWER": "acab"})
+    st = json.loads(r["files"].get("state.json") or "{}")
+    check("M1 F8 fetch mode: {\"etag\":\"ACAB\"} is 'no lines'", r["rc"] == 0
+          and all(v == {"iam": []} for v in st["secrets"].values()) and st["secrets"], (r["rc"], r["out"][-300:], st))
+    r = wf.run(F, {"repos.yaml": OFF_REG}, live=[], secrets=SECRETS_OK, env={"POL_ANSWER": "noetag"})
+    check("M1 F8 fetch off: a policy {} reads as before, exit 0", r["rc"] == 0, r["out"][-300:])
+
     # ---- fetch, in the mode
     r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE, secrets=SECRETS_EXTRA)
     st = json.loads(r["files"].get("state.json", "{}"))
@@ -363,6 +387,15 @@ def main():
     r = wf.run(A, {"repos.yaml": OFF_REG, "plan.json": add_plan, "mode.txt": "\n"}, env={"ADD_FAIL": refused})
     adds = [c for c in r["calls"] if c[1:3] == ["secrets", "add-iam-policy-binding"]]
     check("A3 apply off: the refusal is not waited for, one call, exit 1 as today", r["rc"] == 1 and len(adds) == 1, (r["rc"], len(adds), r["out"]))
+
+    rm_plan = [{"feature": "secrets", "repo": "payments-api", "action": "remove-secret-binding",
+                "details": {"secret": "payments-api-env", "role": ACC, "member": "user:someone@example.com"}}]
+    refused_rm = "ERROR: Principal user:someone@example.com does not exist (member not found)"
+    r = wf.run(A, {"repos.yaml": MODE_REG, "plan.json": rm_plan, "mode.txt": "project-owned\n"},
+               env={"REMOVE_FAIL": refused_rm, "PRUNE": "true"})
+    rms = [c for c in r["calls"] if c[1:3] == ["secrets", "remove-iam-policy-binding"]]
+    check("S5 F8 apply mode: a removal is never waited for: one call, exit 1, no propagation message",
+          r["rc"] == 1 and len(rms) == 1 and "tries" not in r["out"], (r["rc"], len(rms), r["out"][-300:]))
 
     # ---- every inline interpreter isolates the caller's checkout
     inline = [(s.get("name"), m) for s in wf.steps for m in re.findall(r"python3 (-\S*)", s.get("run", "")) if m in ("-", "-c")]

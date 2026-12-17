@@ -40,6 +40,7 @@ if [ "$1 $2 $3" = "iam service-accounts list" ]; then
 elif [ "$1 $2 $3" = "iam service-accounts get-iam-policy" ]; then
   n="${4%%@*}"
   [ -n "${POL_EMPTY:-}" ] && exit 0
+  [ -n "${POL_FAIL:-}" ] && { echo "ERROR: NOT_FOUND: Service account $n not found" >&2; exit 1; }
   if [ -f "$STUB_DIR/pol-$n.json" ]; then cat "$STUB_DIR/pol-$n.json"; else echo '{"etag": "e"}'; fi
 elif [ "$1 $2 $3" = "iam service-accounts add-iam-policy-binding" ]; then
   [ -n "${ADD_FAIL:-}" ] && { echo "$ADD_FAIL" >&2; exit 1; }
@@ -185,6 +186,13 @@ def f5():
     r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE, env={"POL_EMPTY": "1"})
     check("F5 fetch: an empty policy answer is an error, never 'no bindings'",
           r["rc"] == 1 and "state.json" not in r["files"], r["out"])
+    r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE, pols={PAY: {}})
+    check("M1 F5 fetch: a policy answer without an etag ({}) is a failed read, never 'no bindings'",
+          r["rc"] == 1 and "state.json" not in r["files"] and "no readable policy" in r["out"], r["out"])
+    r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE, pols={PAY: {"etag": "ACAB"}, LED: {"etag": "ACAB"}})
+    st = json.loads(r["files"].get("state.json") or "{}")
+    check("M1 F5 fetch: {\"etag\":\"ACAB\"} is 'no lines': the state holds the account with no bindings",
+          r["rc"] == 0 and st["service_accounts"][PAY]["policy"] == {"etag": "ACAB", "bindings": []}, r["out"])
     r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE[:-1])
     check("F5 fetch: the list without repo-admin cannot be trusted",
           r["rc"] == 1 and f"does not hold {ADMIN}" in r["out"], r["out"])
@@ -197,7 +205,14 @@ def f5():
     check("F5 fetch: report_only never waits (case 22): one read, the account is absent from the state",
           sum(c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"]) == 1
           and json.loads(r["files"]["state.json"])["service_accounts"][LED] == {"exists": False}, r["out"])
-    # a policy that is not readable yet is waited for (W1) in a normal run
+    # a policy that is not readable yet is waited for (W1) in a normal run, never in report_only (S5)
+    reads = lambda r: [c for c in r["calls"] if c[1:4] == ["iam", "service-accounts", "get-iam-policy"]]
+    r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE, env={"POL_FAIL": "1"})
+    check("S5 F5 fetch: an account policy not readable yet is read 22 times (W1), then the propagation message, exit 1",
+          r["rc"] == 1 and len(reads(r)) == 22 and "still refused after 22 tries, 20 s apart" in r["out"], (r["rc"], len(reads(r)), r["out"][-300:]))
+    r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE, env={"POL_FAIL": "1", "REPORT_ONLY": "true"})
+    check("S5 F5 fetch report_only: the same unreadable policy is read once, never waited for, exit 1",
+          r["rc"] == 1 and len(reads(r)) == 1 and "tries" not in r["out"], (r["rc"], len(reads(r)), r["out"][-300:]))
     # ---- fetch, off: today's reads
     r = wf.run(F, {"repos.yaml": OFF_REG}, pols={PAY: {"etag": "e", "bindings": [
         {"role": "roles/x", "members": ["user:a@example.com"], "condition": {"title": "t"}}]}})

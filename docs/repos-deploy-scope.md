@@ -57,6 +57,10 @@ service. It never emits `needs-jgd` and never waits for an access-side change.
 | an account in `also_deployed_by` or `invokers` that is not `<d>-run` or `<d>-deployer` of the register, and does not exist | `<account> does not exist in <project>: the access-provisioning side declares it (<key> of <d>)` |
 | `<d>-run` or `<d>-deployer` is missing | `service account <account> does not exist: run F6 (repos-service-accounts) first` |
 
+A policy answer without an `etag` (`{}`) or an empty answer, for a `<d>-run` account or a service, is a failed read:
+exit `1`, nothing written ([repos-register.md §12.4](repos-register.md#124-live-state-and-plan-shapes-in-the-mode)).
+`{"etag":"ACAB"}` is "no lines".
+
 The planner gives these errors. In a normal run a missing account is met earlier: the fetch step waits
 for it as described below and stops with the propagation message. So the two "does not exist" errors
 are seen in `report_only` runs, which do not wait. An outside account is only a member here: F7 never
@@ -109,6 +113,10 @@ Without the key it writes `{}`. The apply step checks the whole plan before the 
 nothing is applied:
 `::error::refusing <n> act-as or caller line(s) that the register does not ask for, or on an account without the marker; nothing applied`.
 No file, `{}`, or a missing key means such a line is never allowed. All of today's checks stay.
+
+`marked` repeats the planner's own marker check: the planner stops on an unmarked account before it
+writes `owned.json`, so `marked` is never `false` in a file the Plan step wrote. It is kept as a guard
+against a later edit of the plan or the file. It is not a second, independent look at the live state.
 
 **Extra members are reported, never removed.** Every other line on `<d>-run`'s policy, and every other
 line on the service's policy, is an `unregistered-binding` (after that repo's own actions; account first,

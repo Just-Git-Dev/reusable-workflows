@@ -993,6 +993,16 @@ registry policies only get a warning, and the run goes on:
 (`<resource>` is the register's `image_repository` value).
 **Without the key** F5 and F7 look for no condition and print no warning, as today.
 
+**A policy answer must carry an `etag`.** In the mode, F5, F7 and F8 read each policy they use (an
+account's, a Cloud Run service's, a secret's). An answer that is empty, is not a JSON object, or has no
+`etag` key (`{}`) is a failed read: exit `1`, nothing written, naming the resource. It is never
+"no lines", because the planner would then add lines that may already be there and would not name the
+extra ones. A resource with no grant answers an object with an etag and no bindings, for example
+`{"etag":"ACAB"}`; that is "no lines". An empty answer from `secrets describe` is also a failed read.
+Read live on 2026-12-17: service accounts and Pub/Sub topics with no grant answer `{"etag":"ACAB"}`.
+Not read live: Cloud Run services and secrets; for those the rule is the same, taken from the shape
+of the other two. Without the key the reads are unchanged.
+
 **Order in F7's plan.** In the mode the act-as lines of **all** services come first, in register
 order; then each repo's other actions follow in register order, as in §8. So every act-as line is
 already ageing while the first service is created, and the waits below do not add up per service.
@@ -1120,10 +1130,12 @@ apply steps (shell).
 - A command the helper cannot start (not installed) ends with one line, `error: register: cannot run <name>: <reason>`,
   and exit `127`, never a traceback. `wait_for_accounts` takes any iterable of names.
 
-**Job limits.** F5 can wait twice (reads, then writes), and so can F8: under 20 minutes with the
-commands' own time, inside today's 30. F7 can wait four times (reads, act-as lines, the first new
-service, then service and registry lines): about 35 minutes, so `repos-deploy-scope.yml` gets
-`timeout-minutes: 60`. F6 does not wait and keeps 30. env-up's own jobs: [D10](env-up.md#design-decisions).
+**Job limits.** One wait is 21 sleeps of 20 s, 7 minutes. F5 can wait three times (the account list, an
+account policy that is not readable yet, then the writes): 63 sleeps, 21 minutes, run and green on
+2026-12-17 in a stubbed run. F8 can wait twice (the account list, then a policy line): 42 sleeps, 14
+minutes. Both fit inside today's 30 with the commands' own time. F7 can wait five times (the account list,
+an account policy, the act-as lines, the first new service, then service and registry lines): 105
+sleeps, 35 minutes, so `repos-deploy-scope.yml` gets `timeout-minutes: 60`. F6 does not wait and keeps 30. env-up's own jobs: [D10](env-up.md#design-decisions).
 
 ### 12.6 Permissions each step needs
 
@@ -1150,6 +1162,8 @@ changes.**
   access side sets its own opt-in for that project in the same change set, and declares no `<d>-run`.
 - **Start in `enforce`.** Here "report first" ([§4](#4-report-vs-enforce)) has nothing to compare
   with: F6 in `report` creates no account, so F5, F7 and F8 cannot find any and fail after their wait.
+  Run alone, F5 waits the full 7 minutes for an account that F6 only reported, then fails. In
+  `report_only` they do not wait and fail at once. env-up's A5 check refuses such a register.
   Set `defaults.mode: enforce` from the start. Review the register PR with F1 instead; nothing live
   can be changed by mistake, because nothing unmarked is ever touched.
 - **On, for a project that already runs:** not supported in v8.2.0. Its accounts are unmarked, so F6
@@ -1247,8 +1261,15 @@ jobs:
 
 A project with a second register adds `register_path` to all four. A scheduled run uses the default
 branch, so it passes the "`main` only" check. If the `repo-admin` environment has required reviewers,
-each job waits for one. What this run does not see: a role held on the whole project, which the access
-side still audits.
+each job waits for one. What this run does not see:
+
+- A role held on the whole project, which the access side still audits.
+- A leftover with no register entry. If `env_secret: true` is taken out of the register while
+  `<d>-env` still exists with a reader that is not wanted, F8 no longer looks at that secret, so all four
+  runs stay green. The same holds for a service that is removed from the register. Remove those by
+  hand, or keep the entry until the secret and the service are gone.
+- A service that runs as another account than `<d>-run`. F7 reads and writes the policy of `<d>-run`
+  and of the service, not which account the service runs as, so `report_only` stays green.
 
 ### 12.9 Test cases
 

@@ -84,6 +84,9 @@ plan against it before the first write. Every create or update must name an acco
 every description it writes must start with the marker. Else nothing is applied:
 `::error::refusing <n> write(s) on an account the register does not own, or with a description that lacks the marker; nothing applied`.
 With no file, or no `names` in it, today's check holds (`-deployer` only, today's message).
+A file that is there but cannot be read (not a JSON object, empty, or `names` that is not a list) is not
+"off": the run stops, nothing applied: `::error::owned.json cannot be read as {"names": [...]}; nothing applied`.
+F5 and F7 stop the same way.
 
 <a id="report_only"></a>
 

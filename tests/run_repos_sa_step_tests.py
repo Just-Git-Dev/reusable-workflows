@@ -277,6 +277,11 @@ def apply_cases():
               r["rc"] != 0 and r["calls"] == [] and "::error::" + bad_today % 1 in r["out"], (r["rc"], r["out"]))
         r = run_step(APPLY, dict({"plan.json": [mk("payments-api-deployer", DEP_D)]}, **files))
         check(f"apply, {label}: a -deployer write passes without the marker", r["rc"] == 0 and len(r["calls"]) == 1, (r["rc"], r["out"]))
+    # M5: a file that is there but unreadable is an error, never "off"
+    for label, content in (("not JSON", "{broken"), ("empty", ""), ("a list", "[]"), ("names is a string", {"names": "payments-api-run"})):
+        r = run_step(APPLY, {"plan.json": [mk("payments-api-deployer", DEP_D)], "owned.json": content})
+        check(f"M5 apply: owned.json {label} stops the run, no write",
+              r["rc"] != 0 and r["calls"] == [] and "owned.json cannot be read" in r["out"], (r["rc"], r["calls"], r["out"]))
 
 
 def owned_and_poison_cases():

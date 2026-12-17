@@ -215,8 +215,16 @@ jobs:
                   pol = json.loads(p.stdout)
               except ValueError:
                   pol = None
-              if not isinstance(pol, dict):
+              if not isinstance(pol, dict) or "etag" not in pol:
+                  # no etag ({}) is a failed read; a policy with no grant answers {"etag": ...} (12.4)
                   sys.exit("error: register: gcloud iam service-accounts get-iam-policy %s gave no readable policy" % name)
+              return pol
+
+          def read_service_policy(svc, region):
+              # In the mode: the same rule for a service's policy. Off, the answer is used as it always was.
+              pol = gcloud("run", "services", "get-iam-policy", svc, "--region", region)
+              if mode and (not isinstance(pol, dict) or "etag" not in pol):
+                  sys.exit("error: register: gcloud run services get-iam-policy %s gave no readable policy" % svc)
               return pol
 
           found = {}
@@ -243,7 +251,7 @@ jobs:
                       continue
                   svc, region = d["cloud_run"], d["region"]
                   if service_exists(svc, region):
-                      pol = gcloud("run", "services", "get-iam-policy", svc, "--region", region)
+                      pol = read_service_policy(svc, region)
                       if mode and conditional(pol):
                           refuse_condition(svc)
                       state["cloud_run_services"][svc] = {"iam": iam(pol)}

@@ -38,6 +38,7 @@ if [ "$k" = "iam service-accounts list" ]; then
   cat "$STUB_DIR/list.json"
 elif [ "$k" = "iam service-accounts get-iam-policy" ]; then
   n="${4%%@*}"
+  [ -n "${POL_FAIL:-}" ] && { echo "ERROR: NOT_FOUND: Service account $n not found" >&2; exit 1; }
   if [ -f "$STUB_DIR/pol-$n.json" ]; then cat "$STUB_DIR/pol-$n.json"; else echo '{"etag": "e"}'; fi
 elif [ "$k" = "run services describe" ]; then
   if [ "${DESCRIBE_ANSWER:-}" = "empty" ]; then exit 0; fi
@@ -525,8 +526,51 @@ def s1_cases():
                 c[1:3] == ["run", "deploy"] for c in r["calls"]), (r["rc"], r["out"][-300:]))
 
 
+def m1_cases():
+    """M1 (docs/repos-register.md 12.4): in the mode a policy answer with no etag, or empty, is a failed read."""
+    wf = Workflow()
+    for label, stubs in (("an account policy {}", {"pol-payments-api-run.json": {}}),
+                         ("an account policy, empty", {"pol-payments-api-run.json": ""}),
+                         ("a service policy {}", {f"svcpol-{LED}.json": {}}),
+                         ("a service policy, empty", {f"svcpol-{LED}.json": ""})):
+        r = wf.run(FETCH, files={"repos.yaml": MODE_REG}, live=LIVE, stubs=fetch_stubs(stubs))
+        check(f"M1 F7 fetch mode: {label} is a failed read, no state.json", r["rc"] == 1 and "state.json" not in r["files"]
+              and "Traceback" not in r["out"] and "error: " in r["out"], (r["rc"], r["out"][-300:]))
+    ok = {"pol-payments-api-run.json": {"etag": "ACAB"}, f"svcpol-{LED}.json": {"etag": "ACAB"}}
+    r = wf.run(FETCH, files={"repos.yaml": MODE_REG}, live=LIVE, stubs=fetch_stubs(ok))
+    st = json.loads(r["files"].get("state.json") or "{}")
+    check("M1 F7 fetch mode: {\"etag\":\"ACAB\"} is 'no lines'", r["rc"] == 0
+          and st["service_accounts"]["payments-api-run"]["iam"] == [] and st["cloud_run_services"][LED]["iam"] == [], r["out"][-300:])
+    r = wf.run(FETCH, files={"repos.yaml": OFF_REG}, live=[], stubs=fetch_stubs({f"svcpol-{LED}.json": {}}))
+    check("M1 F7 fetch off: a service policy {} reads as before, exit 0", r["rc"] == 0, r["out"][-300:])
+
+
+def s5_cases():
+    """S5: one test per mutation that survived the review."""
+    wf = Workflow()
+    reads = lambda r: [c for c in r["calls"] if c[1:4] == ["iam", "service-accounts", "get-iam-policy"]]
+    r = wf.run(FETCH, files={"repos.yaml": MODE_REG}, live=LIVE, stubs=fetch_stubs(), env={"POL_FAIL": "1"})
+    check("S5 F7 fetch: an account policy not readable yet is read 22 times (W1), then the propagation message, exit 1",
+          r["rc"] == 1 and len(reads(r)) == 22 and "still refused after 22 tries, 20 s apart" in r["out"], (r["rc"], len(reads(r)), r["out"][-300:]))
+    r = wf.run(FETCH, files={"repos.yaml": MODE_REG}, live=LIVE, stubs=fetch_stubs(), env={"POL_FAIL": "1", "REPORT_ONLY": "true"})
+    check("S5 F7 fetch report_only: the same unreadable policy is read once, never waited for, exit 1",
+          r["rc"] == 1 and len(reads(r)) == 1 and "tries" not in r["out"], (r["rc"], len(reads(r)), r["out"][-300:]))
+    r = wf.run(FETCH, files={"repos.yaml": MODE_REG}, live=LIVE, stubs=fetch_stubs({"pol-payments-api-run.json": ""}))
+    check("S5 F7 fetch: an empty account policy answer is not 'no lines': exit 1, no state.json, no plan could add lines",
+          r["rc"] == 1 and "state.json" not in r["files"] and "gave no readable policy" in r["out"], (r["rc"], r["out"][-300:]))
+    s = finished()
+    s["cloud_run_services"][LED]["iam"].append(pol(INV, "allAuthenticatedUsers"))
+    rc, out, _, _ = plan(MODE_REG, s)
+    extra = [a for a in out or [] if a["action"] == "unregistered-binding"]
+    check("S5 F7 plan: allAuthenticatedUsers as a caller is reported as an unregistered-binding, not skipped",
+          rc == 0 and len(extra) == 1 and extra[0]["details"]["member"] == "allAuthenticatedUsers"
+          and not any(a["action"] == "drift" and a["details"].get("would") == "remove-public-invoker" for a in out), out)
+
+
 def main():
     planner_cases()
+    m1_cases()
+    s5_cases()
     step_cases()
     s1_cases()
     print(f"{RAN} checks run, {len(FAILURES)} failed")
