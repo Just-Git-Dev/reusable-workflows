@@ -256,8 +256,12 @@
   The first, on 2026-12-16, showed that a private repository on the GitHub Free plan can use Environment secrets and branch
   rules, so the line "Free: only public repositories" on `docs/deploy-cloud-run.md` is wrong in practice and is corrected
   with this release.
-- **PROOF RUN: result to be filled before merge** (cross-organisation run: run links, the result of each of the three calls,
-  and which form was taken).
+- **Cross-organisation proof: passed on 2026-12-17.** A private repository of another organisation, on the GitHub Free plan,
+  called a probe workflow of this repository at a pinned commit (reported by the caller; its run links stay private).
+  With an Environment name, the called job read that Environment's secret and its login subject named the Environment.
+  With an empty name, GitHub accepted the job, ran it without an Environment, gave it no secret and created none. With
+  `deployment: false`, the secret was readable and no deployment record was written; without it, one was. So the planned
+  form was kept and no fallback was needed. Not covered: a `v*` tag rule on an Environment, and a real cloud login.
 - **Not in this release.** Two v8.1.0 bugs are in `TODO.md`, not fixed here. How far the sweep reads (more than the first
   container, older revisions that still get traffic) is an open owner question and is not decided here.
 
