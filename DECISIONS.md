@@ -266,8 +266,10 @@
 - **The sweep protects everything that runs (owner, 2026-12-17).** It keeps the image of every container of a service or
   job, and of every revision a service sends traffic to or tags, and of its latest ready revision. Before, it saw only the
   first container of the newest version. Why: after a rollback, traffic stays on an older revision, and the sweep could
-  delete the image that was serving. For a revision it uses the digest Google reports, so a tag that moved since does not
-  matter there. A revision that a service names and the list does not hold stops the run after one second look. The account
+  delete the image that was serving. For such a revision it keeps the union of every digest Google reports and of the
+  image its spec names; nothing replaces anything else. The final review found why: with one source preferred, an answer
+  that carried the digest in another field lost the serving image. So a moved tag is followed for these revisions. A job's
+  template is read as written, so deploy jobs by digest. A revision that a service names and the list does not hold stops the run after one second look. The account
   needs `run.revisions.list`, which `roles/run.viewer` has. Read live: revisions with one container, all on the newest
   one. Only simulated: several containers, traffic on an older revision, a tagged target, a second page of revisions.
 - **The test data for the sweep was renamed, not re-recorded.** A digest must now be `sha256:` plus 64 hex characters, so the
@@ -276,6 +278,9 @@
 - **An access policy without an `etag` is a failed read** in `bootstrap-pubsub`, and in the register chain in the
   project-owned mode. A policy nobody has written still has one: a new Pub/Sub topic answered `{"etag": "ACAB"}` on
   2026-12-17. New subscriptions, Cloud Run services and secrets were not read in that state.
+- **CI: `step-bodies` split in two (run 50008015054).** The job was cancelled at its 10-minute limit; no test had failed. The
+  new test files add about 7 minutes, and the laptop runs had never timed the whole target. The slow ones now run as
+  `step-bodies-ops`, with a limit of 20 minutes.
 - **Not in this release.** Two v8.1.0 bugs are in `TODO.md`, not fixed here.
 
 ## 2026-12-16 — image-key: the content key follows Docker's own file walk, judged against real builds in CI
