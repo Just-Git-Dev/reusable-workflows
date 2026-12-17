@@ -233,7 +233,8 @@
   service in that case. In the project-owned mode only, `repos-secrets` refuses an account that `repos-service-accounts` did
   not create.
 - **One wait everywhere.** The register chain, env-up's verdict and Pub/Sub wait 22 tries, 20 seconds apart, for a new
-  account or grant to be visible (the plan said 6 tries). The Pub/Sub job limit is 30 minutes.
+  account or grant to be visible (the plan said 6 tries). The Pub/Sub job limit is 60 minutes, so six
+  different new accounts fit with 25 topics and 25 subscriptions.
 - **The wrong-project fix.** 12 workflows (`bootstrap-alerts`, `bootstrap-dashboards`, `cleanup-cloud-run-revisions`,
   `cleanup-gar-images`, `cleanup-secret-versions`, `manage-config-secrets`, `neon-backup`, `retire-gar-packages`,
   `rotate-signing-keypair`, `service-alerts`, `validate-alerts`, `verify-metrics-arrival`) now log in to the project the
@@ -262,8 +263,20 @@
   With an empty name, GitHub accepted the job, ran it without an Environment, gave it no secret and created none. With
   `deployment: false`, the secret was readable and no deployment record was written; without it, one was. So the planned
   form was kept and no fallback was needed. Not covered: a `v*` tag rule on an Environment, and a real cloud login.
-- **Not in this release.** Two v8.1.0 bugs are in `TODO.md`, not fixed here. How far the sweep reads (more than the first
-  container, older revisions that still get traffic) is an open owner question and is not decided here.
+- **The sweep protects everything that runs (owner, 2026-12-17).** It keeps the image of every container of a service or
+  job, and of every revision a service sends traffic to or tags, and of its latest ready revision. Before, it saw only the
+  first container of the newest version. Why: after a rollback, traffic stays on an older revision, and the sweep could
+  delete the image that was serving. For a revision it uses the digest Google reports, so a tag that moved since does not
+  matter there. A revision that a service names and the list does not hold stops the run after one second look. The account
+  needs `run.revisions.list`, which `roles/run.viewer` has. Read live: revisions with one container, all on the newest
+  one. Only simulated: several containers, traffic on an older revision, a tagged target, a second page of revisions.
+- **The test data for the sweep was renamed, not re-recorded.** A digest must now be `sha256:` plus 64 hex characters, so the
+  11 short made-up digests in `tests/fixtures-cleanup-live` became the hash of their old name. The saved v8.1.0 result is
+  otherwise the same, apart from its sort order.
+- **An access policy without an `etag` is a failed read** in `bootstrap-pubsub`, and in the register chain in the
+  project-owned mode. A policy nobody has written still has one: a new Pub/Sub topic answered `{"etag": "ACAB"}` on
+  2026-12-17. New subscriptions, Cloud Run services and secrets were not read in that state.
+- **Not in this release.** Two v8.1.0 bugs are in `TODO.md`, not fixed here.
 
 ## 2026-12-16 — image-key: the content key follows Docker's own file walk, judged against real builds in CI
 
