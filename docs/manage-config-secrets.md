@@ -71,7 +71,7 @@ not refused.
 | `wif_provider` | input | `''` | WIF provider resource name. Empty ⇒ stored-key auth |
 | `service_account` | input | `''` | SA email to impersonate (with `wif_provider`) |
 | `cluster_credentials` | secret | — | GCP SA-JSON key; **required when `wif_provider` is empty** (parity with `deploy-cluster-keyed` for callers not yet on WIF) |
-| `gcp_project` | input | `''` | project for `gsm`; empty ⇒ `cluster_project` |
+| `gcp_project` | input | `''` | project for `gsm`; empty ⇒ `cluster_project`. The login itself is pinned to this project, so a service account that lives elsewhere still works on it |
 | `checkout_ref` | input | `''` | ref to check out for `config_file`; empty ⇒ caller ref |
 | `cluster_project` / `cluster_name` / `cluster_location` / `namespace` | input | `''` | **required** when writing a ConfigMap or a `k8s` Secret |
 | `config_file` | input | `''` | dotenv path in the checkout; empty ⇒ no ConfigMap |
