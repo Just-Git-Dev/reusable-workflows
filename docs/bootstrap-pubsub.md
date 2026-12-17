@@ -369,7 +369,7 @@ one deployment per run, named after it; keep that name apart from the label `dep
 
 | Output | Value |
 |---|---|
-| `changed` | `true` if the run wrote anything, else `false` (always `false` on a dry run). A run that wrote and then failed also says `true`; a failed run that wrote nothing sets no value |
+| `changed` | `true` if the run wrote anything, else `false` (always `false` on a dry run). A run that wrote and then failed also says `true`; a failed run that wrote nothing sets no value. A write that Google applied but whose answer was lost leaves it empty, so an empty value does not prove nothing was written; re-run to see |
 | `pending` | on a dry run, the number of creates, updates and grants a real run would make; `0` on a real run |
 
 ## Dry-run output

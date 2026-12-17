@@ -400,19 +400,25 @@ jobs:
                 echo "create-service $svc ($region)"
                 # The fetch may be old (in the mode the account waits lie between it and here): describe again, and
                 # deploy the placeholder only on `Cannot find service`. Anything else stops, nothing deployed.
-                if desc_err=$(gcloud run services describe "$svc" --region="$region" --project="$PROJECT_ID" --format=json 2>&1 >/dev/null); then
-                  echo "::error::service $svc exists now (or its read gave no error); the placeholder is not deployed over it, nothing more applied"
-                  exit 1
-                fi
-                case "$desc_err" in
-                  *"Cannot find service"*) ;;
-                  *) echo "::error::gcloud run services describe $svc failed: ${desc_err:0:300}; the placeholder is not deployed, nothing more applied"; exit 1 ;;
-                esac
+                # The describe is part of the command that W3 retries, so it runs before EVERY try: a service that
+                # appeared since the last try (or that a refused try left behind) is never deployed over. Only an
+                # act-as refusal is retried, and its text is not in the messages below.
                 # W3 (the mode only): repo-admin's act-as line on <d>-run, written just before, may not be honoured yet
+                # shellcheck disable=SC2016 # the single-quoted body is the child's script; it expands its own variables
                 wrap --for W3 --email "${rt}@${PROJECT_ID}.iam.gserviceaccount.com" -- \
-                  gcloud run deploy "$svc" --image="$PLACEHOLDER_IMAGE" \
-                  --service-account="${rt}@${PROJECT_ID}.iam.gserviceaccount.com" \
-                  --region="$region" --no-allow-unauthenticated --project="$PROJECT_ID" --quiet
+                  bash --noprofile --norc -c '
+                    svc=$1; region=$2; rt=$3; image=$4; project=$5
+                    if desc_err=$(gcloud run services describe "$svc" --region="$region" --project="$project" --format=json 2>&1 >/dev/null); then
+                      echo "::error::service $svc exists now (or its read gave no error); the placeholder is not deployed over it, nothing more applied" >&2
+                      exit 1
+                    fi
+                    case "$desc_err" in
+                      *"Cannot find service"*) ;;
+                      *) echo "::error::gcloud run services describe $svc failed: ${desc_err:0:300}; the placeholder is not deployed, nothing more applied" >&2; exit 1 ;;
+                    esac
+                    exec gcloud run deploy "$svc" --image="$image" --service-account="${rt}@${project}.iam.gserviceaccount.com" \
+                      --region="$region" --no-allow-unauthenticated --project="$project" --quiet
+                  ' _ "$svc" "$region" "$rt" "$PLACEHOLDER_IMAGE" "$PROJECT_ID"
                 ;;
               add-resource-binding)
                 rtype=$(jq -r .resource_type <<<"$d"); res=$(jq -r .resource <<<"$d")

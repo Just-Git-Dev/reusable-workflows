@@ -44,6 +44,10 @@ elif [ "$k" = "run services describe" ]; then
   if [ "${DESCRIBE_ANSWER:-}" = "empty" ]; then exit 0; fi
   if [ "${DESCRIBE_ANSWER:-}" = "proxy" ]; then echo "404: Not Found" >&2; exit 1; fi
   if [ "${DESCRIBE_ANSWER:-}" = "denied" ]; then echo "ERROR: Permission denied on resource" >&2; exit 1; fi
+  if [ "${DESCRIBE_ANSWER:-}" = "appear" ]; then
+    n=$(cat "$STUB_DIR/describe.count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STUB_DIR/describe.count"
+    if [ "$n" -ge 2 ]; then echo '{"name": "x"}'; exit 0; fi
+  fi
   if [ "${DESCRIBE_ANSWER:-}" = "late" ]; then
     n=$(cat "$STUB_DIR/describe.count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STUB_DIR/describe.count"
     if [ "$n" -ge 1 ]; then echo '{"name": "x"}'; exit 0; fi
@@ -462,6 +466,10 @@ def step_cases():
     r = ap([create], owned, env={"DEPLOY_FAIL_N": "99"})
     check("17 refused every time: 22 tries, then the propagation message", r["rc"] == 1 and len([c for c in r["calls"] if c[1:3] == ["run", "deploy"]]) == 22
           and "still refused after 22 tries" in r["out"], r["out"][-300:])
+    r = ap([create], owned, env={"DEPLOY_FAIL_N": "5", "DESCRIBE_ANSWER": "appear"})
+    check("M3 a service that appears between try 1 and try 2 is not overwritten: one deploy, a describe before each try, exit 1",
+          r["rc"] == 1 and len([c for c in r["calls"] if c[1:3] == ["run", "deploy"]]) == 1
+          and len([c for c in r["calls"] if c[1:3] == ["run", "services"]]) == 2 and "exists now" in r["out"], (r["rc"], r["out"][-300:], r["calls"]))
     r = ap([create], {}, env={"DEPLOY_FAIL_N": "1"})
     check("17 off: no wait, the first refusal ends the job", r["rc"] != 0 and len([c for c in r["calls"] if c[1:3] == ["run", "deploy"]]) == 1, r["out"][-300:])
     r = ap([act_as], owned, env={"STUB_DIR_NOOP": "1"})

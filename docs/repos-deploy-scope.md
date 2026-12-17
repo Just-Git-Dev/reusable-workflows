@@ -19,9 +19,14 @@ defined in [repos-register.md](repos-register.md) (sections 6, 7 and 8).
 **When is a service missing?** Only when `gcloud run services describe` fails with the text
 `Cannot find service`. An answer with exit `0` and nothing in it, a non-object answer, or any other
 error (a proxy's `404: Not Found`, a permission error) is a failed read: the run stops and nothing is
-deployed. The apply step describes the service once more right before the placeholder deploy and
-stops, with nothing deployed, if the service exists by then (another run, or another account, may have
-created it since the fetch). This holds in both modes, for every caller. Before v8.2.0 an empty
+deployed. The apply step describes the service again right before EVERY try of the placeholder deploy (in the
+mode a try that Google refuses with the act-as text is tried again, up to 22 times) and stops, with
+nothing deployed, if the service exists by then (another run, or another account, may have created it
+since the fetch or since the last try). Only the act-as refusal is tried again, and Google checks that
+permission before it creates anything, so a refused try is not expected to leave a service behind (not
+proven live). If one ever did, the next look finds it and the run stops with `service <name> exists now`,
+the same message as for a service another run made; a re-run then treats it as existing. This holds in
+both modes, for every caller. Before v8.2.0 an empty
 answer or the words "not found" in any error counted as "no such service", and the placeholder
 could replace a live service's image.
 
