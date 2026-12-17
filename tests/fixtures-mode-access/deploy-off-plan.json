@@ -1,0 +1,61 @@
+[
+  {
+    "feature": "deploy-scope",
+    "repo": "payments-api",
+    "action": "add-resource-binding",
+    "details": {
+      "resource_type": "run.service",
+      "resource": "payments-api",
+      "role": "roles/run.developer",
+      "member": "serviceAccount:payments-api-deployer@example-proj.iam.gserviceaccount.com",
+      "region": "europe-west1"
+    }
+  },
+  {
+    "feature": "deploy-scope",
+    "repo": "payments-api",
+    "action": "add-resource-binding",
+    "details": {
+      "resource_type": "artifactregistry.repository",
+      "resource": "europe-west1/example-repo",
+      "role": "roles/artifactregistry.writer",
+      "member": "serviceAccount:payments-api-deployer@example-proj.iam.gserviceaccount.com"
+    }
+  },
+  {
+    "feature": "deploy-scope",
+    "repo": "payments-api",
+    "action": "needs-jgd",
+    "details": {
+      "resource_type": "iam.serviceAccount",
+      "resource": "payments-api-run@example-proj.iam.gserviceaccount.com",
+      "role": "roles/iam.serviceAccountUser",
+      "member": "serviceAccount:payments-api-deployer@example-proj.iam.gserviceaccount.com",
+      "needs": "deployed_by: payments-api-deployer"
+    }
+  },
+  {
+    "feature": "deploy-scope",
+    "repo": "ledger-worker",
+    "action": "needs-jgd",
+    "details": {
+      "resource_type": "iam.serviceAccount",
+      "resource": "ledger-worker-run@example-proj.iam.gserviceaccount.com",
+      "role": "roles/iam.serviceAccountUser",
+      "member": "serviceAccount:repo-admin@example-proj.iam.gserviceaccount.com",
+      "needs": "act_as: repo-admin"
+    }
+  },
+  {
+    "feature": "deploy-scope",
+    "repo": "ledger-worker",
+    "action": "needs-jgd",
+    "details": {
+      "resource_type": "iam.serviceAccount",
+      "resource": "ledger-worker-run@example-proj.iam.gserviceaccount.com",
+      "role": "roles/iam.serviceAccountUser",
+      "member": "serviceAccount:ledger-worker-deployer@example-proj.iam.gserviceaccount.com",
+      "needs": "deployed_by: ledger-worker-deployer"
+    }
+  }
+]

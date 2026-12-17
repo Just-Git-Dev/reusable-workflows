@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""F7 (scripts/repos_deploy_plan.py, .github/workflows/repos-deploy-scope.yml) in the mode `accounts: project-owned` and
+with `report_only` (docs/repos-deploy-scope.md "In the mode", docs/repos-register.md 12.4, 12.5, 12.8 and cases 11 to 22).
+
+Two halves. The planner is run as a command on a register and a state. The workflow's `run:` bodies are taken from the YAML
+as shipped and run under `bash -eo pipefail` in a scratch dir with a stub `gcloud` (it logs argv, answers the list, the
+policies and the services from files) and the repo linked as `.repos-src`. REPOS_RETRY_SLEEP_SECONDS=0 here.
+Names are invented. W2C_ROOT=<dir> runs the suite against another checkout (the red run against the unchanged files).
+
+Usage:  python3 tests/run_repos_mode_deploy_tests.py
+"""
+import copy
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(os.environ.get("W2C_ROOT") or Path(__file__).resolve().parent.parent)
+FIX = Path(__file__).resolve().parent / "fixtures-mode-access"
+SEP = "\x1f"
+PROJECT = "example-proj"
+DOM = f"{PROJECT}.iam.gserviceaccount.com"
+ADMIN = f"repo-admin@{DOM}"
+MK = "[project-owned] "
+FAILURES = []
+RAN = 0
+
+STUB = """#!/bin/bash
+{ printf '%s\\x1f' "$(basename "$0")" "$@"; echo; } >> "$STUB_DIR/calls.log"
+k="$1 $2 $3"
+if [ "$k" = "iam service-accounts list" ]; then
+  [ -n "${LIST_FAIL:-}" ] && { echo "$LIST_FAIL" >&2; exit 1; }
+  cat "$STUB_DIR/list.json"
+elif [ "$k" = "iam service-accounts get-iam-policy" ]; then
+  n="${4%%@*}"
+  if [ -f "$STUB_DIR/pol-$n.json" ]; then cat "$STUB_DIR/pol-$n.json"; else echo '{"etag": "e"}'; fi
+elif [ "$k" = "run services describe" ]; then
+  if [ -f "$STUB_DIR/svc-$4.json" ]; then echo '{}'; else echo "ERROR: Cannot find service [$4]" >&2; exit 1; fi
+elif [ "$k" = "run services get-iam-policy" ]; then
+  if [ -f "$STUB_DIR/svcpol-$4.json" ]; then cat "$STUB_DIR/svcpol-$4.json"; else echo '{"etag": "e"}'; fi
+elif [ "$k" = "artifacts repositories get-iam-policy" ]; then
+  if [ -f "$STUB_DIR/gar-$4.json" ]; then cat "$STUB_DIR/gar-$4.json"; else echo '{"etag": "e"}'; fi
+elif [ "$1 $2" = "run deploy" ]; then
+  n=$(cat "$STUB_DIR/deploy.count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STUB_DIR/deploy.count"
+  if [ "$n" -le "${DEPLOY_FAIL_N:-0}" ]; then echo "ERROR: Permission 'iam.serviceaccounts.actAs' denied on service account x" >&2; exit 1; fi
+fi
+exit 0
+"""
+
+
+def check(name, cond, detail=""):
+    global RAN
+    RAN += 1
+    if not cond:
+        FAILURES.append(name)
+        print(f"FAIL {name}\n     {str(detail)[:700]}")
+
+
+class Workflow:
+    def __init__(self):
+        self.doc = yaml.safe_load((ROOT / ".github" / "workflows" / "repos-deploy-scope.yml").read_text())
+        self.job = self.doc["jobs"]["deploy-scope"]
+        self.steps = self.job["steps"]
+
+    def step(self, name):
+        return next((s for s in self.steps if s.get("name") == name), None)
+
+    def run(self, name, files=None, env=None, live=None, stubs=None):
+        s = self.step(name)
+        if s is None:
+            return {"rc": -1, "out": f"step '{name}' not found", "calls": [], "summary": "", "files": {}}
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for d in ("bin", "stub", "work"):
+                (tmp / d).mkdir()
+            (tmp / "bin" / "gcloud").write_text(STUB)
+            (tmp / "bin" / "gcloud").chmod(0o755)
+            work = tmp / "work"
+            (work / ".repos-src").symlink_to(ROOT)
+            (tmp / "stub" / "list.json").write_text(json.dumps(live if live is not None else []))
+            for fn, content in (stubs or {}).items():
+                (tmp / "stub" / fn).write_text(content if isinstance(content, str) else json.dumps(content))
+            for fn, content in (files or {}).items():
+                (work / fn).write_text(content if isinstance(content, str) else json.dumps(content))
+            e = dict(os.environ)
+            e.update({"PATH": f"{tmp / 'bin'}:{Path(sys.executable).parent}:{e['PATH']}", "STUB_DIR": str(tmp / "stub"),
+                      "RUNNER_TEMP": str(work), "GITHUB_STEP_SUMMARY": str(tmp / "summary.md"),
+                      "PROJECT_ID": PROJECT, "REGISTER": "repos.yaml", "SERVICE_ACCOUNT": ADMIN,
+                      "REPO_ADMIN_SA_EMAIL": ADMIN, "REPORT_ONLY": "false", "REPOS_RETRY_SLEEP_SECONDS": "0",
+                      "PLACEHOLDER_IMAGE": "example.invalid/hello"})
+            e.update(env or {})
+            p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]],
+                               capture_output=True, text=True, env=e, cwd=work)
+            log = tmp / "stub" / "calls.log"
+            calls = [l.split(SEP)[:-1] for l in log.read_text().splitlines()] if log.exists() else []
+            summ = (tmp / "summary.md").read_text() if (tmp / "summary.md").exists() else ""
+            return {"rc": p.returncode, "out": p.stdout + p.stderr, "calls": calls, "summary": summ,
+                    "files": {x.name: x.read_text() for x in work.iterdir() if x.is_file()}}
+
+
+def acct(name, desc=None):
+    a = {"email": f"{name}@{DOM}"}
+    if desc is not None:
+        a["description"] = desc
+    return a
+
+
+def m(name):
+    return f"serviceAccount:{name}@{DOM}"
+
+
+MODE_REG = (FIX / "deploy-register.yaml").read_text()
+OFF_REG = (FIX / "deploy-off-register.yaml").read_text()
+PAY, LED = "payments-api", "ledger-worker"
+ADM_M, SH_M = m("repo-admin"), m("shared-releaser")
+LIVE = [acct(f"{d}-{k}", MK + "x") for d in (PAY, LED) for k in ("run", "deployer")] + \
+       [acct("repo-admin", "the admin"), acct("shared-releaser", "x")]
+
+
+def reg(f=None):
+    r = yaml.safe_load(MODE_REG)
+    if f:
+        f(r)
+    return yaml.safe_dump(r)
+
+
+def accounts(desc=None, missing=(), unmarked=()):
+    out = {}
+    for n in ("payments-api-run", "payments-api-deployer", "ledger-worker-run", "ledger-worker-deployer", "shared-releaser"):
+        if n in missing:
+            out[n] = {"exists": False}
+            continue
+        d = "x" if n == "shared-releaser" or n in unmarked else MK + "x"
+        out[n] = {"exists": True, "description": d}
+        if n.endswith("-run"):
+            out[n]["iam"] = []
+    return out
+
+
+def pol(role, *members):
+    return {"role": role, "members": list(members)}
+
+
+SAU, DEVR, INV = "roles/iam.serviceAccountUser", "roles/run.developer", "roles/run.invoker"
+
+
+def finished():
+    """The state after case 11 was applied: nothing is missing."""
+    s = {"project_id": PROJECT, "cloud_run_services": {}, "gar_repositories": {}, "service_accounts": accounts()}
+    for d in (PAY, LED):
+        s["service_accounts"][f"{d}-run"]["iam"] = [pol(SAU, ADM_M, m(f"{d}-deployer"), SH_M)]
+    s["cloud_run_services"][PAY] = {"iam": [pol(DEVR, m("payments-api-deployer")), pol(INV, "allUsers")]}
+    s["cloud_run_services"][LED] = {"iam": [pol(DEVR, m("ledger-worker-deployer")), pol(INV, m("payments-api-run"))]}
+    return s
+
+
+def empty():
+    s = finished()
+    s["cloud_run_services"] = {}
+    for d in (PAY, LED):
+        s["service_accounts"][f"{d}-run"]["iam"] = []
+    return s
+
+
+def plan(register, state, *flags):
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        (t / "r.yaml").write_text(register)
+        (t / "s.json").write_text(json.dumps(state))
+        p = subprocess.run([sys.executable, str(ROOT / "scripts" / "repos_deploy_plan.py"), "--feature", "deploy-scope",
+                            "--register", str(t / "r.yaml"), "--state", str(t / "s.json"),
+                            "--repo-admin-sa-email", ADMIN, *flags], capture_output=True, text=True, cwd=t)
+    try:
+        out = json.loads(p.stdout) if p.stdout.strip() else None
+    except ValueError:
+        out = None
+    return p.returncode, out, p.stderr, p.stdout
+
+
+def sig(a):
+    d = a["details"]
+    return (a["repo"], a["action"], d.get("resource", d.get("service", d.get("would", ""))).split("@")[0],
+            d.get("role", ""), d.get("member", "").split("@")[0].replace("serviceAccount:", ""))
+
+
+def planner_cases():
+    # case 11: from empty, all act-as lines of both services first, then per service; three act-as lines with also_deployed_by
+    rc, out, err, _ = plan(MODE_REG, empty())
+    got = [sig(a) for a in out or []]
+    want = [(PAY, "add-resource-binding", "payments-api-run", SAU, "repo-admin"),
+            (PAY, "add-resource-binding", "payments-api-run", SAU, "payments-api-deployer"),
+            (PAY, "add-resource-binding", "payments-api-run", SAU, "shared-releaser"),
+            (LED, "add-resource-binding", "ledger-worker-run", SAU, "repo-admin"),
+            (LED, "add-resource-binding", "ledger-worker-run", SAU, "ledger-worker-deployer"),
+            (LED, "add-resource-binding", "ledger-worker-run", SAU, "shared-releaser"),
+            (PAY, "create-service", PAY, "", ""),
+            (PAY, "add-resource-binding", PAY, DEVR, "payments-api-deployer"),
+            (PAY, "add-resource-binding", PAY, INV, "allUsers"),
+            (LED, "create-service", LED, "", ""),
+            (LED, "add-resource-binding", LED, DEVR, "ledger-worker-deployer"),
+            (LED, "add-resource-binding", LED, INV, "payments-api-run")]
+    check("11 from empty: act-as lines of all services first, then the service, developer, caller", rc == 0 and got == want, (rc, err, got))
+    check("11 no needs-jgd in the mode", rc == 0 and not any(a["action"] == "needs-jgd" for a in out or []), out)
+    check("11 act-as line carries the existing verb and shape",
+          rc == 0 and out[0]["details"] == {"resource_type": "iam.serviceAccount", "resource": f"payments-api-run@{DOM}",
+                                            "role": SAU, "member": ADM_M}, out and out[0])
+    # case 12: no image_repository = no registry line and no registry read; invokers never allUsers
+    check("12 no image_repository: no registry action", rc == 0 and not any(
+        a["details"].get("resource_type") == "artifactregistry.repository" for a in out or []))
+    check("12 invokers give one caller line per name, never allUsers", rc == 0 and [
+        a for a in out if a["repo"] == LED and a["details"].get("role") == INV] and all(
+        a["details"]["member"] == m("payments-api-run") for a in out if a["repo"] == LED and a["details"].get("role") == INV))
+    rc2, out2, _, _ = plan(reg(lambda r: r["repos"][0]["deploys"][0].update(image_repository="europe-west1/example-repo")),
+                           empty())
+    gar = [a for a in out2 or [] if a["details"].get("resource_type") == "artifactregistry.repository"]
+    check("12 image_repository gives the registry writer for the deployer", rc2 == 0 and len(gar) == 1 and gar[0]["details"][
+        "member"] == m("payments-api-deployer"), out2)
+    # case 13: unmarked / missing accounts refuse with no plan
+    for label, st, text in [
+        ("unmarked deployer", dict(unmarked=("payments-api-deployer",)),
+         "error: payments-api: payments-api-deployer is not marked [project-owned]: F7 writes no policy for an account that F6 did not create"),
+        ("unmarked runtime", dict(unmarked=("ledger-worker-run",)),
+         "error: ledger-worker: ledger-worker-run is not marked [project-owned]: F7 writes no policy for an account that F6 did not create"),
+        ("missing runtime", dict(missing=("payments-api-run",)),
+         "error: payments-api: service account payments-api-run does not exist: run F6 (repos-service-accounts) first"),
+        ("missing outside account", dict(missing=("shared-releaser",)),
+         f"error: payments-api: shared-releaser does not exist in {PROJECT}: the access-provisioning side declares it (also_deployed_by of payments-api)"),
+        ("missing invoker that is not a register account", None, None)]:
+        if st is None:
+            continue
+        s = empty()
+        s["service_accounts"] = accounts(**st)
+        rc3, out3, err3, so3 = plan(MODE_REG, s)
+        check(f"13 {label}: exit 1, no plan, the text", rc3 == 1 and so3.strip() == "" and text in err3, (rc3, err3, so3))
+    # case 14: extra lines are reported after the repo's own actions, account first, then service
+    s = finished()
+    s["service_accounts"]["payments-api-run"]["iam"].append(pol("roles/iam.serviceAccountTokenCreator", "user:x@example.com"))
+    s["cloud_run_services"][PAY]["iam"].append(pol("roles/run.admin", m("someone-else")))
+    rc4, out4, err4, _ = plan(MODE_REG, s)
+    extra = [a for a in out4 or [] if a["action"] == "unregistered-binding"]
+    check("14 an extra line on <d>-run and one on the service: one unregistered-binding each, account first",
+          rc4 == 0 and [(a["details"]["resource_type"], a["details"]["role"], a["details"]["member"]) for a in extra] == [
+              ("iam.serviceAccount", "roles/iam.serviceAccountTokenCreator", "user:x@example.com"),
+              ("run.service", "roles/run.admin", m("someone-else"))] and all(a["repo"] == PAY for a in extra), out4)
+    check("14 the service's extra line names its region", rc4 == 0 and extra and extra[1]["details"].get("region") == "europe-west1", extra)
+    check("14 a repo with an unregistered-binding gets no in-sync", rc4 == 0 and not any(
+        a["action"] == "in-sync" and a["repo"] == PAY for a in out4) and any(a["action"] == "in-sync" and a["repo"] == LED for a in out4), out4)
+    s = finished()
+    s["service_accounts"]["ledger-worker-run"]["iam"] = []
+    rc5, out5, _, _ = plan(MODE_REG, s)
+    check("14 a repo whose only entry is an act-as line gets no in-sync", rc5 == 0 and [a["action"] for a in out5 if a["repo"] == LED] == [
+        "add-resource-binding"] * 3 and sum(1 for a in out5 if a["repo"] == LED) == 3, out5)
+    s = finished()
+    s["cloud_run_services"][LED]["iam"].append(pol(INV, "allUsers"))
+    rc6, out6, _, _ = plan(MODE_REG, s)
+    check("14 a public service without public: true: remove-public-invoker once, not also an extra line", rc6 == 0 and sum(
+        1 for a in out6 if a["action"] == "drift" and a["details"].get("would") == "remove-public-invoker") == 1 and not any(
+        a["action"] == "unregistered-binding" for a in out6), out6)
+    # case 19: the finished state plans no write
+    rc7, out7, _, _ = plan(MODE_REG, finished())
+    check("19 a second run on the finished state: only in-sync", rc7 == 0 and [a["action"] for a in out7] == ["in-sync", "in-sync"], out7)
+    # report mode: the act-as lines are drift, never a write verb; --report-only turns enforce into report
+    rc8, out8, _, _ = plan(MODE_REG, empty(), "--report-only")
+    check("20 --report-only on an enforce register: no write verb, drift with the verb as `would`", rc8 == 0 and out8 and not any(
+        a["action"] in ("create-service", "add-resource-binding") for a in out8) and all(a["action"] == "drift" for a in out8), out8)
+    rc9, out9, _, _ = plan(reg(lambda r: r["defaults"].update(mode="report")), empty())
+    check("11 in report mode the act-as lines are drift", rc9 == 0 and out9[0]["action"] == "drift" and out9[0]["details"]["would"] == "add-resource-binding", out9)
+    # the second check before writing
+    rc10, out10, _, _ = plan(MODE_REG, finished(), "--owned")
+    check("owned.json: act-as members from the register, marked from the live description, invokers per service",
+          rc10 == 0 and out10 == {"act_as": {"payments-api-run": {"marked": True, "members": [ADM_M, m("payments-api-deployer"), SH_M]},
+                                             "ledger-worker-run": {"marked": True, "members": [ADM_M, m("ledger-worker-deployer"), SH_M]}},
+                                  "invokers": {"ledger-worker": [m("payments-api-run")]}}, out10)
+    s = finished()
+    s["service_accounts"] = accounts(unmarked=("ledger-worker-run",))
+    s["service_accounts"]["ledger-worker-run"]["iam"] = []
+    rc11, out11, _, _ = plan(MODE_REG, s, "--owned")
+    check("owned.json: refuses an unmarked account like the plan does", rc11 == 1, (rc11, out11))
+    rc12, out12, _, _ = plan(OFF_REG, json.loads((FIX / "deploy-off-state.json").read_text()), "--owned")
+    check("owned.json is {} without the mode", rc12 == 0 and out12 == {}, (rc12, out12))
+    # off: today's output, saved from the unchanged planner
+    rc13, out13, _, so13 = plan(OFF_REG, json.loads((FIX / "deploy-off-state.json").read_text()))
+    check("off: the plan equals the one saved from the unchanged planner", rc13 == 0 and out13 == json.loads(
+        (FIX / "deploy-off-plan.json").read_text()), so13[:300])
+    rc14, out14, _, _ = plan(OFF_REG, json.loads((FIX / "deploy-off-state.json").read_text()), "--report-only")
+    check("off + --report-only: no write verb", rc14 == 0 and not any(a["action"] in ("create-service", "add-resource-binding") for a in out14 or []), out14)
+    # rules of 12.2 refuse for F7 as well
+    rc15, _, err15, _ = plan(reg(lambda r: r["service_accounts"].pop()), empty())
+    check("12.2 rule 7 refuses for F7 (a missing <d>-deployer)", rc15 == 1 and "ledger-worker-deployer" in err15, err15)
+
+
+FETCH, PLAN, REPORT = "Fetch live state", "Plan", "Report"
+APPLY, LAST = "Apply (write actions, in order)", "Fail on a finding (report_only)"
+
+
+def fetch_stubs(extra=None):
+    s = {f"svc-{PAY}.json": {}, f"svc-{LED}.json": {}}
+    s.update(extra or {})
+    return s
+
+
+def step_cases():
+    wf = Workflow()
+    check("timeout-minutes is 60", wf.job.get("timeout-minutes") == 60, wf.job.get("timeout-minutes"))
+    bad = [(s.get("name"), l) for s in wf.steps for l in (s.get("run") or "").splitlines() if re.search(r"python3 (-c|-)(\s|$)", l)]
+    check("every inline python3 - and python3 -c runs with -I", not bad, bad)
+    check("the fetch step is a python3 -I - heredoc", "python3 -I - <<" in (wf.step(FETCH) or {}).get("run", ""))
+    inputs = wf.doc[True]["workflow_call"]["inputs"] if True in wf.doc else wf.doc["on"]["workflow_call"]["inputs"]
+    check("report_only is a boolean input, default false", inputs.get("report_only", {}).get("type") == "boolean"
+          and inputs["report_only"].get("default") is False, inputs.get("report_only"))
+    check("Apply is skipped with report_only", "report_only" in str((wf.step(APPLY) or {}).get("if", "")), (wf.step(APPLY) or {}).get("if"))
+    check("the last step runs only with report_only", "inputs.report_only" in str((wf.step(LAST) or {}).get("if", "")))
+
+    # fetch, in the mode
+    pols = {"pol-payments-api-run.json": {"etag": "e", "bindings": [pol(SAU, ADM_M)]}, "pol-ledger-worker-run.json": {"etag": "e"}}
+    r = wf.run(FETCH, files={"repos.yaml": MODE_REG}, live=LIVE, stubs=fetch_stubs(pols))
+    st = json.loads(r["files"].get("state.json") or "{}")
+    lists = [c for c in r["calls"] if c[1:4] == ["iam", "service-accounts", "list"]]
+    check("fetch in the mode: rc 0, state.json written", r["rc"] == 0 and st, r["out"])
+    check("fetch in the mode: one account list, no describe per account", len(lists) == 1 and not any(
+        c[1:4] == ["iam", "service-accounts", "describe"] for c in r["calls"]), r["calls"])
+    sas = st.get("service_accounts") or {}
+    check("fetch in the mode: every account the register names has exists and description",
+          set(sas) == {"payments-api-run", "payments-api-deployer", "ledger-worker-run", "ledger-worker-deployer", "shared-releaser"}
+          and all(v.get("exists") is True for v in sas.values()) and sas["payments-api-run"]["description"] == MK + "x"
+          and sas["shared-releaser"]["description"] == "x", sas)
+    check("fetch in the mode: iam only for <d>-run", sas.get("payments-api-run", {}).get("iam") == [{"role": SAU, "members": [ADM_M]}]
+          and "iam" not in sas.get("payments-api-deployer", {}) and sas.get("ledger-worker-run", {}).get("iam") == [], sas)
+    check("fetch in the mode: the service policies are read", st.get("cloud_run_services", {}).get(PAY) == {"iam": []}, st)
+    # a missing account in a normal run: waits, one list per try, then fails with propagation
+    r = wf.run(FETCH, files={"repos.yaml": MODE_REG}, live=[a for a in LIVE if "ledger-worker-run@" not in a["email"]], stubs=fetch_stubs())
+    check("17 fetch: a missing account is waited for (22 reads) and ends with the propagation message", r["rc"] == 1 and sum(
+        1 for c in r["calls"] if c[1:4] == ["iam", "service-accounts", "list"]) == 22 and "still refused after 22 tries" in r["out"], r["out"][-400:])
+    r = wf.run(FETCH, files={"repos.yaml": MODE_REG}, env={"REPORT_ONLY": "true"}, live=[a for a in LIVE if "ledger-worker-run@" not in a["email"]],
+               stubs=fetch_stubs())
+    st = json.loads(r["files"].get("state.json") or "{}")
+    check("22 report_only: no wait, one read; the state says the account is missing", sum(
+        1 for c in r["calls"] if c[1:4] == ["iam", "service-accounts", "list"]) == 1 and r["rc"] == 0 and st.get("service_accounts", {}).get(
+        "ledger-worker-run") == {"exists": False}, r["out"][-300:])
+    r2 = wf.run(PLAN, files={"repos.yaml": MODE_REG, "state.json": st}, env={"REPORT_ONLY": "true"})
+    check("22 report_only: the Plan step then ends 1 on the missing account", r2["rc"] == 1 and "run F6" in r2["out"], r2["out"][-300:])
+    r = wf.run(FETCH, files={"repos.yaml": MODE_REG}, live=[a for a in LIVE if a["email"].startswith("repo-admin") is False], stubs=fetch_stubs())
+    check("fetch: an account list without repo-admin cannot be trusted", r["rc"] == 1 and "does not hold" in r["out"], r["out"][-300:])
+    # IAM conditions (case 15)
+    cond = {"etag": "e", "bindings": [{"role": SAU, "members": [ADM_M], "condition": {"title": "t", "expression": "true"}}]}
+    r = wf.run(FETCH, files={"repos.yaml": MODE_REG}, live=LIVE, stubs=fetch_stubs({"pol-payments-api-run.json": cond}))
+    check("15 a condition on <d>-run: exit 1 with the text, before the plan", r["rc"] == 1 and (
+        "error: payments-api-run: the policy carries an IAM condition; repos-deploy-scope cannot manage conditional bindings, "
+        "nothing was changed") in r["out"], r["out"][-400:])
+    r = wf.run(FETCH, files={"repos.yaml": MODE_REG}, live=LIVE, stubs=fetch_stubs({f"svcpol-{LED}.json": {"etag": "e", "bindings": [
+        {"role": DEVR, "members": [m("x")], "condition": {"title": "t", "expression": "true"}}]}}))
+    check("15 a condition on the service: exit 1 with the text", r["rc"] == 1 and (
+        "error: ledger-worker: the policy carries an IAM condition; repos-deploy-scope cannot manage conditional bindings, "
+        "nothing was changed") in r["out"], r["out"][-400:])
+    gar_reg = reg(lambda x: x["repos"][0]["deploys"][0].update(image_repository="europe-west1/example-repo"))
+    gcond = {"etag": "e", "bindings": [{"role": "roles/artifactregistry.writer", "members": [ADM_M], "condition": {"title": "t", "expression": "true"}}]}
+    r = wf.run(FETCH, files={"repos.yaml": gar_reg}, live=LIVE, stubs=fetch_stubs({"gar-example-repo.json": gcond}))
+    check("15 a condition on a registry: a warning, the run goes on", r["rc"] == 0 and (
+        "::warning::europe-west1/example-repo: the policy carries an IAM condition; repos-deploy-scope reads a conditional line as if it had no condition"
+    ) in r["out"], r["out"][-400:])
+    r = wf.run(FETCH, files={"repos.yaml": OFF_REG}, live=[], stubs=fetch_stubs({"gar-example-repo.json": gcond,
+              "pol-payments-api-run.json": cond}))
+    check("15 off: no list call, no condition look, no warning", r["rc"] == 0 and "condition" not in r["out"] and not any(
+        c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"]), r["out"][-300:])
+    # plan step: owned.json and public.json
+    sfile = finished()
+    r = wf.run(PLAN, files={"repos.yaml": MODE_REG, "state.json": sfile})
+    own = json.loads(r["files"].get("owned.json") or "null")
+    check("Plan in the mode writes owned.json from the register", r["rc"] == 0 and isinstance(own, dict) and set(own) == {"act_as", "invokers"}, r["out"][-300:])
+    check("Plan keeps public.json as today", r["rc"] == 0 and json.loads(r["files"].get("public.json") or "null") == [PAY], r["files"].get("public.json"))
+    r = wf.run(PLAN, files={"repos.yaml": OFF_REG, "state.json": json.loads((FIX / "deploy-off-state.json").read_text())})
+    check("Plan off writes owned.json as {}", r["rc"] == 0 and json.loads(r["files"].get("owned.json") or "null") == {}, r["out"][-300:])
+    check("Plan off: plan.json equals the saved one", r["rc"] == 0 and json.loads(r["files"].get("plan.json") or "null") == json.loads(
+        (FIX / "deploy-off-plan.json").read_text()), r["out"][-300:])
+    # report: first line, warnings
+    s = finished()
+    s["service_accounts"]["payments-api-run"]["iam"].append(pol("roles/iam.serviceAccountTokenCreator", "user:x@example.com"))
+    s["service_accounts"]["ledger-worker-run"]["iam"] = []
+    rcp, p_out, _, so = plan(MODE_REG, s, "--report-only")
+    r = wf.run(REPORT, files={"plan.json": so}, env={"REPORT_ONLY": "true"})
+    diffs = sum(1 for a in (p_out or []) if a["action"] == "drift")
+    check("20 Report with report_only: the first line ends with the two numbers", r["rc"] == 0 and (
+        f"; report_only: **{diffs}** difference(s), **1** extra.") in r["summary"] and r["summary"].splitlines()[2].startswith(
+        "Examined **2** repo(s); **"), r["summary"][:400])
+    check("14 Report warns on an extra line", "::warning::payments-api: payments-api-run@" in r["out"] and
+          "has a line the register does not list: roles/iam.serviceAccountTokenCreator user:x@example.com" in r["out"], r["out"][-400:])
+    r = wf.run(REPORT, files={"plan.json": so}, env={"REPORT_ONLY": "false"})
+    check("20 Report without report_only: today's first line", r["rc"] == 0 and "report_only" not in r["summary"] and (
+        "Examined **2** repo(s); **%d** plan entr(ies).\n" % len(p_out or [])) in r["summary"], r["summary"][:300])
+    # last step
+    r = wf.run(LAST, files={"plan.json": so, "repos.yaml": MODE_REG}, env={"REPORT_ONLY": "true"})
+    check("20 last step: a difference ends 1 with the numbers", r["rc"] == 1 and f"::error::report_only: {diffs} difference(s), 1 extra" in r["out"], r["out"])
+    _, _, _, so_ok = plan(MODE_REG, finished(), "--report-only")
+    r = wf.run(LAST, files={"plan.json": so_ok, "repos.yaml": MODE_REG}, env={"REPORT_ONLY": "true"})
+    check("20 last step: in sync ends 0", r["rc"] == 0, r["out"])
+    s = finished()
+    s["cloud_run_services"][PAY]["iam"].append(pol("roles/run.admin", m("someone-else")))
+    _, _, _, so_x = plan(MODE_REG, s, "--report-only")
+    r = wf.run(LAST, files={"plan.json": so_x, "repos.yaml": MODE_REG}, env={"REPORT_ONLY": "true"})
+    check("21 in the mode an extra line alone ends 1", r["rc"] == 1 and "0 difference(s), 1 extra" in r["out"], r["out"])
+    r = wf.run(LAST, files={"plan.json": so_x, "repos.yaml": OFF_REG}, env={"REPORT_ONLY": "true"})
+    check("21 off: an extra line alone ends 0", r["rc"] == 0, r["out"])
+    # apply
+    def line(action, **d):
+        return {"feature": "deploy-scope", "repo": PAY, "action": action, "details": d}
+
+    def bind(rtype, res, role, mem, **k):
+        return line("add-resource-binding", resource_type=rtype, resource=res, role=role, member=mem, **k)
+    act_as = bind("iam.serviceAccount", f"payments-api-run@{DOM}", SAU, ADM_M)
+    create = line("create-service", service=PAY, region="europe-west1", runtime_service_account="payments-api-run", image="placeholder")
+    inv = bind("run.service", LED, INV, m("payments-api-run"), region="europe-west1")
+    dev = bind("run.service", PAY, DEVR, m("payments-api-deployer"), region="europe-west1")
+    owned = {"act_as": {"payments-api-run": {"marked": True, "members": [ADM_M, m("payments-api-deployer"), SH_M]}},
+             "invokers": {LED: [m("payments-api-run")]}}
+
+    def ap(plan_, own=None, env=None, files=None):
+        f = {"plan.json": json.dumps(plan_), "public.json": "[]"}
+        if own is not None:
+            f["owned.json"] = json.dumps(own)
+        f.update(files or {})
+        return wf.run(APPLY, files=f, env=env)
+
+    def writes(r):
+        return [c for c in r["calls"] if c[0] == "gcloud" or True]
+    refuse = "::error::refusing %d act-as or caller line(s) that the register does not ask for, or on an account without the marker; nothing applied"
+    r = ap([act_as, create, dev, inv], owned)
+    kinds = [" ".join(c[1:4]) for c in r["calls"]]
+    check("16 apply: act-as line, deploy, bindings run in plan order", r["rc"] == 0 and kinds == [
+        "iam service-accounts add-iam-policy-binding", "run deploy " + PAY,
+        "run services add-iam-policy-binding", "run services add-iam-policy-binding"], (r["rc"], kinds, r["out"][-300:]))
+    bad_member = bind("iam.serviceAccount", f"payments-api-run@{DOM}", SAU, m("intruder"))
+    for label, plan_, own in [("a member not in owned.json", [bad_member], owned),
+                              ("an unmarked target", [act_as], {"act_as": {"payments-api-run": {"marked": False, "members": [ADM_M]}}, "invokers": {}}),
+                              ("an account not in owned.json", [bind("iam.serviceAccount", f"other-run@{DOM}", SAU, ADM_M)], owned),
+                              ("a role other than serviceAccountUser", [bind("iam.serviceAccount", f"payments-api-run@{DOM}",
+                                                                              "roles/iam.serviceAccountTokenCreator", ADM_M)], owned),
+                              ("no owned.json", [act_as], None), ("owned.json {}", [act_as], {}),
+                              ("a caller not in invokers", [bind("run.service", LED, INV, m("intruder"), region="europe-west1")], owned),
+                              ("a caller line with no owned.json", [inv], None)]:
+        r = ap(plan_ + [dev], own)
+        check(f"16 apply refuses the whole plan: {label}", r["rc"] == 1 and (refuse % 1) in r["out"] and not r["calls"], (r["rc"], r["out"][-300:], r["calls"]))
+    r = ap([dev, bind("run.service", PAY, INV, "allUsers", region="europe-west1")], {}, files={"public.json": json.dumps([PAY])})
+    check("16 off, owned.json {}: today's checks decide, an allUsers line on a public service passes", r["rc"] == 0 and len(r["calls"]) == 2, (r["rc"], r["out"][-300:]))
+    r = ap([bind("run.service", PAY, INV, "allUsers", region="europe-west1")], owned)
+    check("16 apply: allUsers on a service that is not public: true is still refused", r["rc"] == 1 and "allUsers" in r["out"] and not r["calls"], r["out"][-300:])
+    r = ap([create], owned, env={"DEPLOY_FAIL_N": "2"})
+    deploys = [c for c in r["calls"] if c[1:3] == ["run", "deploy"]]
+    check("17 gcloud run deploy refused twice with the act-as text, then accepted: one service, exit 0", r["rc"] == 0 and len(deploys) == 3, (r["rc"], len(deploys), r["out"][-300:]))
+    r = ap([create], owned, env={"DEPLOY_FAIL_N": "99"})
+    check("17 refused every time: 22 tries, then the propagation message", r["rc"] == 1 and len([c for c in r["calls"] if c[1:3] == ["run", "deploy"]]) == 22
+          and "still refused after 22 tries" in r["out"], r["out"][-300:])
+    r = ap([create], {}, env={"DEPLOY_FAIL_N": "1"})
+    check("17 off: no wait, the first refusal ends the job", r["rc"] != 0 and len([c for c in r["calls"] if c[1:3] == ["run", "deploy"]]) == 1, r["out"][-300:])
+    r = ap([act_as], owned, env={"STUB_DIR_NOOP": "1"})
+    check("the act-as line is written on the account with the deployer-side flags", r["rc"] == 0 and any(
+        c[1:4] == ["iam", "service-accounts", "add-iam-policy-binding"] and c[4] == f"payments-api-run@{DOM}"
+        and f"--member={ADM_M}" in c and f"--role={SAU}" in c for c in r["calls"]), r["calls"])
+
+
+def main():
+    planner_cases()
+    step_cases()
+    print(f"{RAN} checks run, {len(FAILURES)} failed")
+    return 1 if FAILURES or RAN == 0 else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
