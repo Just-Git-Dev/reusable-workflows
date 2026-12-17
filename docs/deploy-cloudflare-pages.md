@@ -257,6 +257,10 @@ jobs:
 into the build step's shell only, never `$GITHUB_ENV`, so nothing leaks to later
 steps.
 
+With `github_environment` and only a `v*` rule, a manual run of the re-deploy example from `main` is refused:
+the rule reads the ref that started the run, not `ref`. See
+[Running in a GitHub Environment](#running-in-a-github-environment).
+
 ## Multiple environments (stage + prod)
 
 A Pages **project** has exactly two environments: **production** (its configured
@@ -353,7 +357,7 @@ directly — they would need a marshalling job that outputs them. An Environment
 ## Running in a GitHub Environment
 
 Use `github_environment` when the Cloudflare token is kept in a GitHub Environment of the repository that
-calls, so that its reviewers, wait timers and branch rules apply to the deploy. A job that `uses:` a workflow
+calls, so that its branch or tag rule, and on some plans its reviewers and wait timers, apply to the deploy. A job that `uses:` a workflow
 cannot declare `environment:` itself, so the called job does. The Environment is always one of **the
 repository that calls**, never of this one. The same input exists on
 [`deploy-cloud-run`](deploy-cloud-run.md#running-in-a-github-environment), where the rules below are
@@ -373,15 +377,19 @@ jobs:
 
 - **Empty (the default) = today's behaviour, exactly.** The job runs in no Environment. The job gets `null`,
   not an empty name, because GitHub does not document what an empty name does.
-- **The branch or tag rule is compared with the ref that started the run.** A release by tag needs a tag rule
-  such as `v*`; a rule for `main` alone refuses it.
+- **The branch or tag rule is compared with the ref that started the run, not with the code deployed.** Both
+  workflows take a `ref` input, so a run started from an allowed `main` can deploy any ref. A release by tag
+  needs a tag rule such as `v*`, and with only that rule a run dispatched from `main` is refused. Start it
+  from the tag: `gh workflow run <caller-workflow>.yml --ref vX.Y.Z`.
 - **Create the Environment first, with its rule** ([repos-environments](repos-environments.md)). GitHub
-  creates a missing or mistyped Environment with no rule and no secret, and nothing in the job can check:
-  the Environment exists by the time a step runs. What follows depends on the secret's name. Keep the token only in the Environment, under a name that no repository or organisation secret has. If one has that name, it can be used instead, and the deploy goes green with no reviewer and no branch rule (GitHub's precedence rule says the Environment's value wins only when it exists; this was not run). With no such secret, the token is empty and the deploy fails at Cloudflare's login, which is safe.
+  creates a missing or mistyped Environment with no rule and no secret, and this workflow does not check:
+  the Environment exists by the time a step runs. What follows depends on the secret's name. Keep the token only in the Environment, under a name that no repository or organisation secret has. If one has that name, it can be used instead, and the deploy goes green with no reviewer and no branch rule (GitHub's precedence rule says the Environment's value wins only when it exists; this was not run). With no such secret, the token is empty and the deploy is expected to fail at Cloudflare's login, which is safe (not run for Pages).
 - **GitHub's own deployment record is switched off** (`deployment: false`, as on `deploy-cloud-run`). An
   Environment with a *custom protection-rule app* does not work with it: GitHub's documentation calls the two
   "not compatible", and the job fails.
-- **Reviewers and wait timers apply before any step.** The job-level `if:` that skips bot pushes is evaluated
+- **Reviewers and wait timers** are available only for public repositories on GitHub Free, Pro and Team
+  (GitHub's documentation), and [repos-environments](repos-environments.md) sets a branch or tag rule, not
+  reviewers. Where they exist, they apply before any step. The job-level `if:` that skips bot pushes is evaluated
   first, so a skipped job asks nobody.
 
 **No OIDC login is possible here.** This workflow grants only `contents: read`, so the job can ask for no

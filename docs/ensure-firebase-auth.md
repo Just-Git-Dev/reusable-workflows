@@ -77,7 +77,7 @@ digits. The run checks every output against every number and code **before it wr
 the output's value are not printed.
 
 **If the secret lives in a GitHub environment**, pass it by name and set `environment`. GitHub documents that
-this works; the [proof run](deploy-cloud-run.md#the-proof-run) confirms it before this workflow is merged. If it
+this works; the [proof run](deploy-cloud-run.md#the-proof-run) confirmed it (done 2026-12-17). If it
 does not arrive, the refusal above fires, and the fallback is a repository secret of the same name, with the
 caller's line unchanged. What arrives and what does not:
 [Secrets and variables of the Environment](deploy-cloud-run.md#secrets-and-variables-of-the-environment).
@@ -225,7 +225,7 @@ by the first real run:
   `unchanged test phone numbers: 1`;
 - the limit of 10 test numbers, and the console's button names;
 - that a secret held only in the calling repo's environment reaches this workflow when passed by name. GitHub
-  documents it; the [proof run](deploy-cloud-run.md#the-proof-run) settles it earlier than the first real run.
+  documents it; the [proof run](deploy-cloud-run.md#the-proof-run) settled it (done 2026-12-17).
 
 ## Example caller
 

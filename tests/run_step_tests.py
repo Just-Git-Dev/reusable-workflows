@@ -1224,6 +1224,11 @@ def environment_input_cases():
               "`environment`" in text and ":environment:<name>" in text)
 
 
+def reads_secrets(text):
+    """True if a `secrets` context appears inside any ${{ }} expression of `text`."""
+    return any(re.search(r"\bsecrets\b", e) for e in re.findall(r"\$\{\{(.*?)\}\}", text, re.S))
+
+
 def cloudflare_github_environment_cases(wf_dir=None):
     """`github_environment` on deploy-cloudflare-pages / -worker (plan unit B): the called job cannot
     declare `environment:` itself, so it takes the caller's Environment from an input, written exactly as
@@ -1253,13 +1258,19 @@ def cloudflare_github_environment_cases(wf_dir=None):
             check(f"B2 {n}: an empty name evaluates to null", empty is None, empty)
             check(f"B2 {n}: `stage` evaluates to name stage, deployment false",
                   named == {"name": "stage", "deployment": False}, named)
-        hits = [j for j, body in doc["jobs"].items()
-                if re.search(r"secrets[.\[]", json.dumps(body))]
+        # `secrets` as an expression context: any word `secrets` inside a ${{ }} (so `secrets.X`,
+        # `secrets['X']` and `toJSON(secrets)` count), never a plain word in a step name or comment.
+        hits = [j for j, body in doc["jobs"].items() if reads_secrets(json.dumps(body))]
         examined += len(doc["jobs"])
         matched_total += len(hits)
         print(f"     B3 {n}: examined {len(doc['jobs'])} job(s) {sorted(doc['jobs'])}, "
               f"matched {len(hits)} {hits}")
         check(f"B3 {n}: exactly one job reads secrets", len(hits) == 1, f"matched {hits}")
+        # a top-level env: is read by every job, including any without the Environment line
+        top_env = doc.get("env") or {}
+        print(f"     B3 {n}: examined {len(top_env)} top-level env entr(ies)")
+        check(f"B3 {n}: no top-level env: entry reads a secret",
+              not reads_secrets(json.dumps(top_env)), f"top-level env is {top_env!r}")
         for j in hits:
             check(f"B3 {n}: secret-reading job {j} carries the environment line",
                   doc["jobs"][j].get("environment") == ENV_EXPR,
@@ -1273,8 +1284,11 @@ def cloudflare_github_environment_cases(wf_dir=None):
               "creates a missing or mistyped Environment with no rule" in d)
         check(f"B4 {n}: page says no OIDC login is possible", "No OIDC login is possible" in d)
     print(f"     B3 total: examined {examined} job(s), matched {matched_total}")
-    check("B4 worker page names `wrangler_environment`",
-          "`wrangler_environment`" in docs["deploy-cloudflare-worker"])
+    raw = (ROOT / "docs" / "deploy-cloudflare-worker.md").read_text()
+    sect = re.search(r"^## Running in a GitHub Environment\n(.*?)(?=^## |\Z)", raw, re.S | re.M)
+    check("B4 worker page has a 'Running in a GitHub Environment' section", sect is not None)
+    check("B4 worker page names `wrangler_environment` inside that section",
+          sect is not None and "`wrangler_environment`" in sect.group(1))
     # guard: today's literals stay
     pg, wk = (loaded[n] for n in names)
     check("guard pages concurrency group",

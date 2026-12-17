@@ -88,10 +88,13 @@ refused by an Environment's branch rule. `v1.2.5` does not touch the worker, so 
 never ships. This is true today for any failed deploy; Environment rules (see
 [below](#running-in-a-github-environment)) make it routine. Two ways out:
 
-- **Re-run the refused tag before the next one is pushed.** A re-run of `v1.2.4` deploys only while it is the
-  newest tag; once `v1.2.5` exists, `v1.2.4` is compared with `v1.2.5` and skips too.
-- **Leave `watch_paths` empty** on a caller whose Environment has rules. After a newer tag exists, only a run
-  with `watch_paths` empty ships the change.
+- **Re-run the refused tag before the next one is pushed.** Once `v1.2.5` exists, `v1.2.4` is compared with
+  `v1.2.5`. If nothing newer touched the worker, the re-run skips, green. If a newer tag did change the worker,
+  it prints "Changes detected" and deploys the **old** code over the newer.
+- **Leave `watch_paths` empty** on a caller whose Environment has rules. Every run then deploys. The next tag
+  that touches a watched path ships the change too.
+
+> **Warning.** Never re-run an old tag after a newer one exists: it can replace newer code with older.
 
 Three behaviours worth knowing, each covered by a step test:
 
@@ -152,10 +155,14 @@ jobs:
 `ref: ${{ inputs.tag }}` is empty on a tag push, which is exactly right — the workflow then
 falls back to the ref that triggered the run.
 
+With `github_environment` and only a `v*` rule, a manual run of this example from `main` is refused, because
+the rule reads the ref that started the run, not `ref`. See
+[Running in a GitHub Environment](#running-in-a-github-environment).
+
 ## Running in a GitHub Environment
 
 Use `github_environment` when the Cloudflare token is kept in a GitHub Environment of the repository that
-calls, so that its reviewers, wait timers and branch rules apply to the deploy. A job that `uses:` a workflow
+calls, so that its branch or tag rule, and on some plans its reviewers and wait timers, apply to the deploy. A job that `uses:` a workflow
 cannot declare `environment:` itself, so the called job does. The Environment is always one of **the
 repository that calls**, never of this one. The same input exists on
 [`deploy-cloud-run`](deploy-cloud-run.md#running-in-a-github-environment), where the rules below are
@@ -182,15 +189,19 @@ jobs:
 
 - **Empty (the default) = today's behaviour, exactly.** The job runs in no Environment. The job gets `null`,
   not an empty name, because GitHub does not document what an empty name does.
-- **The branch or tag rule is compared with the ref that started the run.** A release by tag needs a tag rule
-  such as `v*`; a rule for `main` alone refuses it.
+- **The branch or tag rule is compared with the ref that started the run, not with the code deployed.** Both
+  workflows take a `ref` input, so a run started from an allowed `main` can deploy any ref. A release by tag
+  needs a tag rule such as `v*`, and with only that rule a run dispatched from `main` is refused. Start it
+  from the tag: `gh workflow run <caller-workflow>.yml --ref vX.Y.Z`.
 - **Create the Environment first, with its rule** ([repos-environments](repos-environments.md)). GitHub
-  creates a missing or mistyped Environment with no rule and no secret, and nothing in the job can check:
+  creates a missing or mistyped Environment with no rule and no secret, and this workflow does not check:
   the Environment exists by the time a step runs. What follows depends on the secret's name. Keep the token only in the Environment, under a name that no repository or organisation secret has. If one has that name, it can be used instead, and the deploy goes green with no reviewer and no branch rule (GitHub's precedence rule says the Environment's value wins only when it exists; this was not run). With no such secret, the token is empty and the deploy fails at Cloudflare's login, which is safe.
 - **GitHub's own deployment record is switched off** (`deployment: false`, as on `deploy-cloud-run`). An
   Environment with a *custom protection-rule app* does not work with it: GitHub's documentation calls the two
   "not compatible", and the job fails.
-- **Reviewers and wait timers apply before any step.** The job-level `if:` that skips bot pushes is evaluated
+- **Reviewers and wait timers** are available only for public repositories on GitHub Free, Pro and Team
+  (GitHub's documentation), and [repos-environments](repos-environments.md) sets a branch or tag rule, not
+  reviewers. Where they exist, they apply before any step. The job-level `if:` that skips bot pushes is evaluated
   first, so a skipped job asks nobody. But `watch_paths` is read inside the job: an approval is asked even when
   `watch_paths` would then skip the deploy.
 
@@ -220,7 +231,11 @@ half-applied set of bindings. A queued second deploy costs a minute; a half-appl
 costs an incident.
 
 With `github_environment` set, a run waiting for approval holds the group (inferred, not observed). The next
-run waits behind it, and a third cancels the second, since a group keeps one pending run.
+run waits behind it, and a third cancels the second, since a group keeps one pending run. That can lose a
+deploy: `v1.2.4` waits for approval, `v1.2.5` (it changes the worker) is pending, and `v1.2.6` cancels it. Then
+`v1.2.6` compares itself with `v1.2.5`, sees no change, and skips, green. The change in `v1.2.5` never ships
+(inferred from GitHub's concurrency rules, not observed). Approve or reject a waiting run before pushing the
+next tag.
 
 ## Notes
 
