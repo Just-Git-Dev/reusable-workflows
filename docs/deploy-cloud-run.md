@@ -814,6 +814,15 @@ artifact for `manifest_retention_days`. Secret values never appear. The reposito
 artifact retention must be at least that many days, or the upload is capped by it; raising it is a
 repository setting.
 
+The artifact is named `config-manifest-deploy-<gcp_project>-<gcp_region>-<service>`; the file inside
+is still `config-manifest.json`. Artifact names are unique within one workflow run, so the name
+carries the target: one run that deploys two services, or the same service in two regions or
+projects, or runs this workflow and [cloud-run-update](cloud-run-update.md) for one service (that one
+is named `config-manifest-update-...`), keeps every manifest. The upload sets `overwrite: true`, so
+the same target twice in one run, or "Re-run failed jobs", replaces the artifact: **the last upload
+wins**. A script that downloads the artifact by name needs the new name (before v8.3.0 it was
+`config-manifest`).
+
 ### Forward-only fallback
 
 The [forward-only](#live-commit-stamping) guard reads "what is live" from the environment's latest

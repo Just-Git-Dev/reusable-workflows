@@ -1069,8 +1069,9 @@ jobs:
         if: ${{ steps.manifest.conclusion == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: config-manifest
+          name: config-manifest-deploy-${{ inputs.gcp_project }}-${{ inputs.gcp_region }}-${{ inputs.service }}
           path: ${{ runner.temp }}/config-manifest.json
+          overwrite: true
           retention-days: ${{ inputs.manifest_retention_days }}
 
       - name: Get service URL

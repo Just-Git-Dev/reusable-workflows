@@ -77,7 +77,11 @@ the same refusal of secret-looking entries ([deploy-env-lint rule 7](deploy-env-
 run from the same `scripts/env_secret_rule.py`), and the file is passed to gcloud with
 `--env-vars-file`. The update stamps the same revision labels (`jgd_env_version`, `jgd_env_sha`,
 `jgd_run`) and writes the same `config-manifest.json` artifact, so a config-only change is as
-traceable as a deploy.
+traceable as a deploy. The artifact is named `config-manifest-update-<gcp_project>-<gcp_region>-<service>`
+(the deploy's is `config-manifest-deploy-...`), so two updates of different services in one run, or
+an update plus a deploy of one service, do not clash. The upload sets `overwrite: true`: the same
+target twice in one run, or "Re-run failed jobs", replaces the artifact, and the last upload wins.
+Before v8.3.0 the name was the fixed `config-manifest`.
 
 `env_file` and the older `env_vars` / `env_vars_mode` inputs describe the same variables, so they
 are **mutually exclusive**: a run that gives both (a non-blank `env_vars` together with `env_file`)

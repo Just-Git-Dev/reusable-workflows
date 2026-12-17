@@ -2,8 +2,9 @@
 
 ## Index
 
-211 entries total — 77 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+212 entries total — 78 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-17` — [The config-manifest artifact is named per target and overwrites (v8.3.0)](#2026-12-17--the-config-manifest-artifact-is-named-per-target-and-overwrites-v830)
 - `2026-12-17` — [Docker Hub fallback for the Buildx setup of the three deploy workflows (v8.3.0, on by default)](#2026-12-17--docker-hub-fallback-for-the-buildx-setup-of-the-three-deploy-workflows-v830-on-by-default)
 - `2026-12-17` — [v8.2.0: project-owned accounts, new ops workflows, login to the named project, strict sweep](#2026-12-17--v820-project-owned-accounts-new-ops-workflows-login-to-the-named-project-strict-sweep)
 - `2026-12-16` — [image-key: the content key follows Docker's own file walk, judged against real builds in CI](#2026-12-16--image-key-the-content-key-follows-dockers-own-file-walk-judged-against-real-builds-in-ci)
@@ -215,6 +216,17 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-17 — The config-manifest artifact is named per target and overwrites (v8.3.0)
+
+- **What.** `deploy-cloud-run` and `cloud-run-update` upload the config manifest as `config-manifest-<kind>-<gcp_project>-<gcp_region>-<service>` (`<kind>` is `deploy` or `update`) and set `overwrite: true`. The file inside stays `config-manifest.json`. No input is added or changed. Docs: `docs/deploy-cloud-run.md` (Manifest), `docs/cloud-run-update.md`, `docs/runtime-config.md`.
+- **Symptom.** A consumer planning such a run reported that one caller run calling these workflows twice (two services, or an update plus a deploy) goes red on the second upload step, after the service is already live, and the caller's later jobs are skipped. Found by reading the workflows, not seen in a run; not reproduced by us.
+- **Root cause.** Both workflows uploaded under the fixed name `config-manifest`, without `overwrite`. An artifact name is unique within one workflow run. At the pinned `actions/upload-artifact` (cf430e0, v7.0.2) the README says "If false, the action will fail if an artifact for the given name already exists", and the bundled toolkit fails when the backend's CreateArtifact is not ok.
+- **Why it wasn't caught.** Every test ran one workflow call per run. `tests/run_cloud_run_update_env_tests.py` even pinned the fixed name as correct. Nothing modelled a caller that calls the workflow twice, and the name was never looked at as a shared resource across calls.
+- **Fix.** The name carries the kind and the target, so two services, two regions, two projects, and an update plus a deploy of one service all differ. `overwrite: true` makes the same target twice in one run, or "Re-run failed jobs", replace the artifact instead of failing: the last upload wins (stated in the docs). The action deletes an existing artifact of that name first and does not fail when none exists (`src/upload/upload-artifact.ts` line 68, `deleteArtifactIfExists`); that delete uses the runner's own artifact token, not `GITHUB_TOKEN`, so no permission is added. The action rejects only `" : < > | * ? \ /` and CR/LF in a name and sets no length limit in its source; GCP project, region and service names contain none of those.
+- **Prevention.** New test `tests/run_manifest_artifact_name_tests.py` (21 cases, in `make step-bodies`): it renders the name from the workflow's own expression and asserts that 16 targets (kind x 2 projects x 2 regions x 2 services) each get a distinct name, that `overwrite: true` is set in both, and that the name has no refused character. `tests/run_cloud_run_update_env_tests.py` now expects the `config-manifest-update-` prefix; `tests/run_deploy_split_tests.py` compares the upload step's `with:` to its v8.1.0 baseline except for `name` and `overwrite`.
+- **Readers of the artifact.** The local clones of three consumer projects were searched: none downloads or reads the artifact by name. A reader outside them (a script or workflow that downloads `config-manifest`) needs the new name. This is a rename of an output, called out in the v8.3.0 release note.
+- **Not verified.** The failure itself was not reproduced here and the new behaviour was not run on a real runner (no GitHub run); the claims about the action are from its source at the pinned commit. A legacy domain-scoped project id such as `example.com:project` contains a colon, which the action refuses in a name; none of the consumer projects we know of has one, and a caller outside them that does would see the upload step fail.
 
 ## 2026-12-17 — Docker Hub fallback for the Buildx setup of the three deploy workflows (v8.3.0, on by default)
 

@@ -113,7 +113,10 @@ Every revision carries these labels:
    come from the committed `deploy/secret-keys.txt` (the deploy never reads the bundle), so
    rotator-written keys are absent from them. Retention follows
    the `manifest_retention_days` input (default 400); the repository's own maximum artifact
-   retention must be at least that, or GitHub caps it.
+   retention must be at least that, or GitHub caps it. The artifact is named
+   `config-manifest-<deploy|update>-<project>-<region>-<service>` (`deploy` from `deploy-cloud-run`,
+   `update` from `cloud-run-update`), so several services in one run do not clash; the same target
+   uploaded twice in one run is replaced, and the last upload wins.
 4. The key list is also committed: `deploy/secret-keys.txt` (names of the keys the sync reads; rotator-written keys are not listed) and
    `deploy/env.<stage>.yaml` at the labelled commit. `jgd_env_sha` proves the file the revision ran
    is the one rendered from that commit plus its generated values.
