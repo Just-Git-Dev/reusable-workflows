@@ -1044,6 +1044,45 @@ def revision_digests():
         check(f"29 a status digest in {label}: the revision is named", "revision r1 of service svc-api" in r["out"], r["out"][-300:])
     r = one(rev("r1", [("a", tag_a)], statuses=[("a", 5)]))
     failed_clean("29 a status digest that is not text", r)
+    # round 3
+    gone = f"{R}/api:gone"
+    r = one(rev("r1", [("a", gone)], statuses=[("a", f"mirror.gcr.io/x/api@{D('foreign')}")]))
+    failed_clean("30a a foreign status digest does not excuse an unreadable tag of ours", r)
+    check("30a no false note about a recorded status digest", "its status digest is recorded" not in r["out"], r["out"][-300:])
+    r = one(rev("r1", [("a", gone)], image_digest=f"mirror.gcr.io/x/api@{D('foreign')}"))
+    failed_clean("30a the same with a foreign status.imageDigest", r)
+    r = one(rev("r1", [("a", gone)], statuses=[("a", D("bare-own"))]))
+    check("30a a bare status digest does excuse it (and the note is true)", r["rc"] == 0 and "does not resolve; its status digest is recorded" in r["out"], r["out"][-300:])
+    for label, val in (("an object", {"a": 1}), ("text", "x"), ("a number", 3)):
+        rv = rev("r1", [("a", tag_a)])
+        rv["status"]["containerStatuses"] = val
+        r = one(rv)
+        failed_clean(f"30b containerStatuses is {label}", r)
+        check(f"30b containerStatuses is {label}: named", "could not read running images" in r["out"], r["out"][-300:])
+    rv = rev("r1", [("a", tag_a)])
+    rv["status"]["containerStatuses"] = None
+    check("30b containerStatuses null: fine", one(rv)["rc"] == 0)
+    check("30b containerStatuses absent: fine", one(rev("r1", [("a", tag_a)]))["rc"] == 0)
+    r = one(rev("r1", [("a", tag_a)], statuses=[("a", "")]))
+    check("30d imageDigest of the empty text is absent, not an unknown form", r["rc"] == 0 and D("rel2") in r["digests"], r["out"][-300:])
+    r = one(rev("r1", [("a", gone)], statuses=[("a", "")]))
+    failed_clean("30d an empty imageDigest is no digest of its own: the dead tag is a problem", r)
+    r = one(rev("r1", [(None, tag_a)], image_digest=""))
+    check("30d status.imageDigest of the empty text is absent", r["rc"] == 0 and D("rel2") in r["digests"], r["out"][-300:])
+    # 30e two named containers: the dead tag has its own status digest, the other container does not
+    r = one(rev("r1", [("a", gone), ("b", gone)], statuses=[("a", dref("api", "build-old"))]))
+    failed_clean("30e two named containers, only a has a status digest: b's dead tag is a problem", r)
+    r = one(rev("r1", [("a", gone), ("b", tag_a)], statuses=[("a", dref("api", "build-old"))]))
+    check("30e a is excused by its own digest, b is resolved", r["rc"] == 0 and {D("build-old"), D("rel2")} <= set(r["digests"]), r["out"][-300:])
+    # 30c a bare digest of a container that names another repository is kept, and is not counted as live for the stop
+    s = svc_t("svc-ext", "other-docker.pkg.dev/x/y/z:1", status=[{"revisionName": "r1", "percent": 100}])
+    pg = main_pages(svcs=[], jobs=[])
+    pg[f"{PROJECT}/{REGION}/services/"] = lst([s])
+    pg[f"{PROJECT}/{REGION}/revisions/"] = rlst([rev("r1", [("a", "other-docker.pkg.dev/x/y/z:1")], statuses=[("a", D("bare-foreign"))])])
+    r = run_sh(COLLECT, scenario(pg))
+    failed_clean("30c a bare digest of a foreign container does not count for the stop", r)
+    check("30c the stop says so, and the digest is still protected",
+          f"::error::No live digests resolved for {R}. Aborting for safety." in r["out"] and D("bare-foreign") in (r["digests"] or []), r["out"][-300:])
     # M1: a reference without a slash has no host
     r = run_sh(COLLECT, scenario(main_pages(svcs=[{"name": "svc-api", "image": f"{R}/api:v2.0.0"}, {"name": "cache", "image": "redis:7-Alpine"}], jobs=[])))
     check("29 redis:7-Alpine (no host, a capital in the tag) is skipped as another repository", r["rc"] == 0 and "skip (other repo): service/cache" in r["out"], r["out"][-300:])

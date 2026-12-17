@@ -136,11 +136,14 @@ The rule, for each project and region read:
    another: every digest in `status.containerStatuses[]`, `status.imageDigest`, and the spec reference of each
    container. A digest may be `path@sha256:...` or a bare `sha256:...`; a bare one counts for this repository.
    A spec reference that is a digest is always recorded; one that is a tag is resolved and recorded as well.
-   If a tag does not resolve it is a problem only when no status digest is known for that container (a
-   status entry of the same name, or any status digest when the revision has one container); with one, the
-   tag may be long gone and the run goes on. Whether a reference is in this repository is judged per
+   If a tag does not resolve it is a problem only when a status digest **of this repository** is known for
+   that container (a status entry of the same name, or any status digest when the revision has one container);
+   with one, the tag may be long gone and the run goes on. A status digest of another repository, or one under
+   another path, does not excuse it. Whether a reference is in this repository is judged per
    reference, so one reference of another repository never hides ours. A status digest in a form that is
-   not known stops the run.
+   not known stops the run. An `imageDigest` of `""` or `null` counts as absent. A `containerStatuses` that is
+   present and is not a list stops the run. A bare `sha256:` digest is protected, but when the container it
+   belongs to names an image of another repository it does not count towards `No live digests resolved`.
 6. **Problems and skips.** A container with no image is a problem, unless it has a status digest of its own.
    An image of another repository is skipped. The same digest seen twice is fine. `No live digests resolved`
    keeps its meaning: it looks at the digests of `gcp_project` as before.
@@ -808,6 +811,11 @@ Added with the protection of every container and every revision (also in `tests/
     another path, is skipped without hiding our spec reference. A status digest in an unknown form, a short one,
     or not text: exit 1. No image and no status digest: exit 1. `redis:7-Alpine` and `Library/redis:7` have no
     host, so a capital letter in them is no problem.
+    A foreign status digest does not excuse an unreadable spec tag of ours. `containerStatuses` that is an
+    object or text: exit 1; absent or `null`: fine. `imageDigest` of `""` is absent. Two named containers, one
+    with a dead tag and its own status digest, the other with a live tag and none: the second is resolved, the
+    first goes on. A bare digest of a container whose spec names another repository is kept, and does not
+    count for `No live digests resolved`.
 30. For 60 random worlds the live set is a superset of the one the collecting step of the v8.1.0 release
     makes (that step, taken from the tag, is run beside it on the same stubs), and for single-container services
     with traffic on the newest revision the sets and the delete plans are equal.

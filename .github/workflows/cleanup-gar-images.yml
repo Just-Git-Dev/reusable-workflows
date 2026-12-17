@@ -568,11 +568,17 @@ jobs:
           # A digest Google says a revision runs: `path@sha256:...` (judged by its own path) or a bare
           # `sha256:...` (this repository). Any other form stops the run.
           record_status() {
-            local name="$1" ref="$2" flag="$3" where="$4" sa="$5"
+            local name="$1" ref="$2" flag="$3" where="$4" sa="$5" fg="${6:-}"
             if [ "$flag" = bad ] || [ -z "$ref" ]; then
               problem "$where" "revision $name, image $ref" "$sa" "the status digest is not text, or has a control character or a space"
             elif [[ "$ref" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              keep_digest "$ref" "$where"
+              # A bare digest of a container whose spec names another repository is kept, but is not
+              # counted as a live image of this repository for the "No live digests resolved" stop.
+              if [ "$fg" = 1 ]; then
+                echo "$ref" >> "$DIGESTS"
+              else
+                keep_digest "$ref" "$where"
+              fi
               echo "live: revision/$name -> $ref"
             elif [[ "$ref" == *@sha256:* ]]; then
               record revision "$name" "$ref" "$where" "$sa" ""
@@ -612,29 +618,42 @@ jobs:
           # reference; `own` is 1 when that container has a status digest of its own (matched by name, or
           # any status digest when it is the only container). Nothing replaces anything else.
           revision_rows() {
-            jq -r --rawfile names "$WORK/names.txt" '
+            jq -r --rawfile names "$WORK/names.txt" --arg repo "$REPO_PATH" '
               def san: if type == "string" then gsub("[\u0000-\u001f\u007f]"; "?") else "" end;
               def badtext: type == "string" and test("[\u0000- \u007f]");
               def arr: if type == "array" then . else [] end;
               def nm: (try .name catch null) | if type == "string" then . else "" end;
+              def has_d: . != null and . != "";
+              def ours: type == "string" and (startswith("sha256:") or startswith($repo + "/"));
+              def bare: type == "string" and startswith("sha256:");
+              def foreign($ms): ($ms | length) > 0
+                and all($ms[]; ((try .image catch null) // "") as $i | $i != "" and ($i | type == "string") and ($i | startswith($repo + "/") | not));
               ($names | split("\n") | map(select(length > 0))) as $w
               | .[] | select((try .metadata.name catch null) as $n | $n != null and ($w | index($n)))
               | .metadata.name as $rev
               | ((try .spec.containers catch null) | arr) as $cs
-              | ((try .status.containerStatuses catch null) | arr | map(select(type == "object"))) as $st
+              | ((try .status.containerStatuses catch null)
+                 | if . == null then [] elif type == "array" then map(select(type == "object"))
+                   else error("status.containerStatuses is not a list") end) as $st
               | (try .status.imageDigest catch null) as $top
               | ($cs | length) as $nc
-              | (([$st[] | select(.imageDigest != null)] | length) > 0 or $top != null) as $anyst
-              | ( ( $st[] | select(.imageDigest != null) | [$rev, "S", nm, .imageDigest, ""] ),
-                  ( if $top != null then [$rev, "S", "", $top, ""] else empty end ),
+              | (([$st[] | select(.imageDigest | ours)] | length) > 0 or ($top | ours)) as $anyours
+              | ( ( $st[] | select(.imageDigest | has_d) | nm as $n
+                    | [$rev, "S", $n, .imageDigest, "",
+                       (if (.imageDigest | bare)
+                           and foreign(if $n != "" then [$cs[] | select(nm == $n)] elif $nc == 1 then $cs else [] end)
+                        then "1" else "" end)] ),
+                  ( if $top | has_d then [$rev, "S", "", $top, "",
+                       (if ($top | bare) and foreign(if $nc == 1 then $cs else [] end) then "1" else "" end)]
+                    else empty end ),
                   ( ($cs | if length == 0 then [null] else . end)[]
                     | . as $c | ($c | nm) as $cn | ((try $c.image catch null) // "") as $img
-                    | (if ($cn != "" and ([$st[] | select(nm == $cn and .imageDigest != null)] | length) > 0)
-                          or ($nc == 1 and $anyst) then "1" else "" end) as $own
-                    | [$rev, "C", $cn, $img, $own] ) )
+                    | (if ($cn != "" and ([$st[] | select(nm == $cn and (.imageDigest | ours))] | length) > 0)
+                          or ($nc == 1 and $anyours) then "1" else "" end) as $own
+                    | [$rev, "C", $cn, $img, $own, ""] ) )
               | . as $r | $r[3] as $ref
               | (if $r[1] == "S" then ($ref | type != "string" or badtext) else ($ref | badtext) end) as $b
-              | [($r[0] | san), $r[1], ($r[2] | san), ($ref | san), $r[4], (if $b then "bad" else "" end)]
+              | [($r[0] | san), $r[1], ($r[2] | san), ($ref | san), $r[4], (if $b then "bad" else "" end), $r[5]]
               | join("\u001f")' "$WORK/items-revisions.json"
           }
 
@@ -675,10 +694,10 @@ jobs:
               problem "$where" "the list of revisions" "$sa" "${got} of ${want} named revisions could be read"
               return 1
             fi
-            while IFS=$'\037' read -r rv kd _ im own fl; do
+            while IFS=$'\037' read -r rv kd _ im own fl fg; do
               svc=$(awk -F $'\037' -v r="$rv" '$1 == r { print $2; exit }' "$WORK/named.tsv")
               if [ "$kd" = S ]; then
-                record_status "${rv} of service ${svc}" "$im" "$fl" "$where" "$sa"
+                record_status "${rv} of service ${svc}" "$im" "$fl" "$where" "$sa" "$fg"
               elif [ "$own" = 1 ]; then
                 record revision "${rv} of service ${svc}" "$im" "$where" "$sa" "$fl" soft
               else
