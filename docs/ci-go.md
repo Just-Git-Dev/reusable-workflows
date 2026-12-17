@@ -51,6 +51,8 @@ containers start (GitHub cannot attach a service conditionally); a suite connect
 to whichever it needs. `build`/`vet`/`lint` stay in the `go` job; tests move to
 the `go-db` job.
 
+**Service images and Docker Hub.** The runner pulls the service images (`postgres`, `mysql`, `redis`) before any step runs, so the Docker Hub fallback of the deploy workflows cannot reach them. If Docker Hub refuses pulls, the job fails before its first step. A caller may set `postgres_image: mirror.gcr.io/library/postgres:16`, and the same for `mysql_image` and `redis_image`, to pull Google's public copy of Docker Hub instead. The trade: a tag on the mirror may be older than the one on Docker Hub, and Google gives no bound for the lag. A digest-pinned image is the same either way. The default stays Docker Hub.
+
 ## Example caller
 
 ```yaml
@@ -66,7 +68,7 @@ permissions:
 
 jobs:
   ci:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v8.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v8.3.0
     with:
       go_version_file: go.mod
       test_args: '-race -count=1 ./...'
@@ -78,7 +80,7 @@ DB-backed suite — inline service containers + a coverage gate:
 ```yaml
 jobs:
   ci:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v8.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v8.3.0
     with:
       enable_services: true     # postgres + mysql + redis on localhost
       coverage_threshold: 50    # fail under 50% total coverage
@@ -91,7 +93,7 @@ tests in your own job instead:
 ```yaml
 jobs:
   ci:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v8.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v8.3.0
     with:
       run_tests: false          # unit-with-DB handled below
   integration:
@@ -147,7 +149,7 @@ zero and `orange` otherwise.
 ```yaml
 jobs:
   ci:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v8.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v8.3.0
     permissions:
       contents: write        # REQUIRED — a reusable workflow's permissions are
                              # capped by the caller; without this the push fails

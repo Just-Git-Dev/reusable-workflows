@@ -31,6 +31,8 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
       (the 2026-07-27 deploy-cloud-run bug). Either a shellcheck-style grep in CI, or a
       `run_step_tests.py` case per Summary step asserting rc=0 with an empty env. The grep is
       cheaper and catches all of them at once. Size S.
+- [ ] **neon-backup: two databases dumped in one run in the same second get the same artifact name** (`<name_prefix>-backup-<UTC second>`, no database name), so the second upload fails (found 2026-12-17 with the config-manifest fix). Size S. (`.github/workflows/neon-backup.yml:246`)
+- [ ] **release-plan: the fixed artifact name `release-manifest` makes two calls in one run clash** (found 2026-12-17 with the config-manifest fix). Size S. (`.github/workflows/release-plan.yml:348`)
 
 ## Ready — release flow
 
@@ -125,6 +127,7 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
 
 ## Ready — new capability
 
+- [ ] **This repo's own `ci.yml` Docker Hub pulls** (`ci.yml:420,468,795,803`, and `buildx-live` at `:823`) still fail in a Docker Hub outage. Most are digest-pinned, so a mirror fallback would be exact there; `buildx-live` pulls `moby/buildkit:buildx-stable-1` by tag, and `hub-outage-live`'s healthy leg pulls three images by tag (`moby/buildkit:buildx-stable-1`, the `docker/dockerfile:1` frontend, `busybox:latest`), so a fallback is not exact for those. Size S.
 - [ ] **preconditions helper takes the token from the job's LAST login** (`actions/preconditions/check.sh`,
       `get_token`, `gcloud auth print-access-token`): env-up logs in twice in one job
       (`.github/workflows/env-up.yml`), so a `mode: requires` step for the first identity placed after both

@@ -52,7 +52,11 @@ ENV_EXPR = ("${{ inputs.github_environment != '' && fromJSON(format('{{\"name\":
 # The page's "For the builder" line.
 DIGEST_EXPR = ("${{ steps.reuse.outputs.digest || steps.verify.outputs.digest || "
                "(!inputs.dry_run && steps.build.outputs.digest) || '' }}")
-NEW_INPUTS = {"github_environment", "reuse_existing_image", "release_tag"}
+NEW_INPUTS = {"github_environment", "reuse_existing_image", "release_tag", "docker_hub_fallback"}
+# v8.3.0: the two steps docker_hub_fallback adds (docs/deploy-cloud-run.md "When Docker Hub is failing"); both are skipped
+# unless the first Buildx setup failed. tests/run_docker_hub_fallback_tests.py pins their content.
+MIRROR, MIRROR_WARN = ("Set up Buildx from mirror.gcr.io (first setup failed)",
+                       "Warn that the Docker Hub mirror was used")
 RESOLVE, REUSE, ADDTAG = "Resolve tag + image ref", "Read existing tags", "Add release tag"
 LOGIN = "Authenticate to GCP via WIF"
 BUILD_STEPS = ["Configure docker for Artifact Registry", "Build & push image"]
@@ -315,8 +319,9 @@ def case_off():
               sorted(cur_inputs ^ set(b["inputs"])))
         for n in sorted(want_new):
             i = wf_inputs(d).get(n, {})
-            check(f"C1 {wf}: input {n} is optional with the default {'false' if n == 'reuse_existing_image' else repr('')}",
-                  not i.get("required") and i.get("default") == (False if n == "reuse_existing_image" else ""), i)
+            want_def = {"reuse_existing_image": False, "docker_hub_fallback": True}.get(n, "")   # the others default to ''
+            check(f"C1 {wf}: input {n} is optional with the default {str(want_def).lower() if want_def in (True, False) and want_def != '' else repr(want_def)}",
+                  not i.get("required") and i.get("default") == want_def and type(i.get("default")) is type(want_def), i)
         outs = (d.get("on") or d.get(True))["workflow_call"].get("outputs") or {}
         old_outs = b["outputs"] or {}
         check(f"C1 {wf}: every v8.1.0 output is unchanged",
@@ -345,7 +350,7 @@ def case_off():
         # steps: same, in the same order; new ones only where named
         old_steps = b["steps"]
         new_steps = d["jobs"][job]["steps"]
-        added = {REUSE, ADDTAG}
+        added = {REUSE, ADDTAG, MIRROR, MIRROR_WARN}
         kept = [s for s in new_steps if s.get("name") not in added]
         check(f"C1 {wf}: the steps of v8.1.0 are all there, in order ({len(old_steps)} examined)",
               [s.get("name") for s in kept] == [s["name"] for s in old_steps],
@@ -353,6 +358,14 @@ def case_off():
         for o, n in zip(old_steps, kept):
             lab = f"C1 {wf} step {o['name']!r}"
             for f in ("id", "uses", "with", "shell"):
+                if f == "id" and (o["uses"] or "").startswith("docker/setup-buildx"):
+                    continue   # v8.3.0 gives the first Buildx step `id: buildx`; run_docker_hub_fallback_tests.py (T2) pins it
+                if f == "with" and o["name"] == "Upload config manifest":
+                    # v8.3.0 names the artifact per target and sets overwrite; run_manifest_artifact_name_tests.py pins both
+                    nw = {k: v for k, v in (n.get("with") or {}).items() if k not in ("name", "overwrite")}
+                    ow = {k: v for k, v in (o["with"] or {}).items() if k != "name"}
+                    check(f"{lab}: with unchanged but for the artifact name and overwrite", ow == nw, (ow, nw))
+                    continue
                 check(f"{lab}: {f} unchanged", o[f] == n.get(f), (o[f], n.get(f)))
             if o["name"] == RESOLVE:
                 oe, ne = o["env"] or {}, n.get("env") or {}
@@ -373,7 +386,7 @@ def case_off():
               for v in itertools.product((False, True), (False, True), ("", "img@sha256:x"), (False, True),
                                          ("", "f"), ("",), ("", "s"), ("", "e"), (True, False))]
     n_if = 0
-    kept_all = [s for s in DEPLOY["jobs"]["deploy"]["steps"] if s.get("name") not in (REUSE, ADDTAG)]
+    kept_all = [s for s in DEPLOY["jobs"]["deploy"]["steps"] if s.get("name") not in (REUSE, ADDTAG, MIRROR, MIRROR_WARN)]
     for o, n in zip(BASELINE["deploy-cloud-run.yml"]["steps"], kept_all):
         name = o["name"] or o["uses"]
         if o["if"] is None:
@@ -390,7 +403,7 @@ def case_off():
         check(f"C1 deploy step {name!r}: its condition gives today's answer in every setting", same)
     check("C1 conditions compared over every combination (count examined)", n_if > 1000, n_if)
     # the added steps are skipped
-    for nm in (REUSE, ADDTAG):
+    for nm in (REUSE, ADDTAG, MIRROR, MIRROR_WARN):
         s = step_of(DEPLOY, "deploy", nm)
         ok = not s.get("_missing") and all(not truthy(ev(s["if"], inputs_for(DEPLOY_DEF, **c), {}))
                                    for c in combos)

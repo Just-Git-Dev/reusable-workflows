@@ -1989,6 +1989,12 @@
           "required": false,
           "type": "boolean"
         },
+        "environment": {
+          "default": "",
+          "description": "The calling repo's environment the job runs in; needed when the caller's GCP service account is WIF-trusted to an environment subject. Empty = no environment.",
+          "required": false,
+          "type": "string"
+        },
         "gcp_project": {
           "default": null,
           "description": "GCP project id owning the secrets.",
@@ -2434,6 +2440,12 @@
           "description": "update-image (strict flip) | deploy (full gcloud run deploy).",
           "required": false,
           "type": "string"
+        },
+        "docker_hub_fallback": {
+          "default": true,
+          "description": "If Buildx cannot be set up from Docker Hub, set it up from mirror.gcr.io instead and warn. false = fail as before.",
+          "required": false,
+          "type": "boolean"
         },
         "docker_target": {
           "default": "",
@@ -3031,6 +3043,12 @@
           "required": false,
           "type": "string"
         },
+        "docker_hub_fallback": {
+          "default": true,
+          "description": "If Buildx cannot be set up from Docker Hub, set it up from mirror.gcr.io instead and warn. false = fail as before.",
+          "required": false,
+          "type": "boolean"
+        },
         "dockerfile": {
           "default": "Dockerfile",
           "description": "Dockerfile path, relative to context.",
@@ -3278,6 +3296,12 @@
           "description": "kubectl | helm.",
           "required": false,
           "type": "string"
+        },
+        "docker_hub_fallback": {
+          "default": true,
+          "description": "If Buildx cannot be set up from Docker Hub, set it up from mirror.gcr.io instead and warn. false = fail as before.",
+          "required": false,
+          "type": "boolean"
         },
         "dockerfile": {
           "default": "Dockerfile",
@@ -5386,6 +5410,12 @@
           "description": "true = print the plan only, delete nothing.",
           "required": false,
           "type": "boolean"
+        },
+        "environment": {
+          "default": "",
+          "description": "The calling repo's environment the job runs in; needed when the caller's GCP service account is WIF-trusted to an environment subject. Empty = no environment.",
+          "required": false,
+          "type": "string"
         },
         "gar_repo": {
           "default": null,

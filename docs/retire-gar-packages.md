@@ -73,6 +73,19 @@ gap stayed invisible until immutability was enforced fleet-wide.
 | `service_account` | input (req) | — | SA to impersonate |
 | `gcp_region` | input | `asia-southeast1` | region of the AR repo and the Cloud Run workloads |
 | `dry_run` | input | `true` | `true` = print the plan, delete nothing |
+| `environment` | input | `''` | the calling repo's GitHub environment the job runs in. Empty = no environment (existing callers unchanged); see [Running in an environment](#running-in-an-environment) |
+
+### Running in an environment
+
+A consumer that binds its GCP Workload Identity Federation to a main-only GitHub environment passes
+`environment: <name>`. A caller job that `uses:` this workflow cannot declare `environment:` itself,
+so the called job does: it is applied as the job-level `environment:` of the job that authenticates
+to GCP, and is no environment at all when the input is empty (existing callers unchanged). With an
+environment the OIDC subject becomes `repo:<owner>/<repo>:environment:<name>` (not
+`...:ref:refs/heads/<branch>`), so the consumer's WIF binding (`principalSet` / attribute condition)
+must match that subject. The environment must exist in the calling repo, and its deployment-branch
+policy applies to the run. Create the environment and its branch rule **before** a job names it:
+GitHub creates a missing environment on first use, with no rule, so it would then accept every branch.
 
 ## Outputs
 
@@ -98,7 +111,7 @@ permissions:
 
 jobs:
   retire:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/retire-gar-packages.yml@v8.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/retire-gar-packages.yml@v8.3.0
     with:
       gcp_project: my-project
       gar_repo: backend

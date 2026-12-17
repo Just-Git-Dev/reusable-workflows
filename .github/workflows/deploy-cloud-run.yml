@@ -256,6 +256,13 @@ on:
         type: string
         required: false
         default: ''
+      docker_hub_fallback:
+        description: >-
+          If Buildx cannot be set up from Docker Hub, set it up from mirror.gcr.io
+          instead and warn. false = fail as before.
+        type: boolean
+        required: false
+        default: true
     outputs:
       image:
         description: 'Fully-qualified image reference that was built (the input digest reference when image is set).'
@@ -284,8 +291,8 @@ concurrency:
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
-  WORKFLOW_VERSION: v8.2.0
-  WORKFLOW_SOURCE_SHA: 8114cc3e33cadebacd8ff4a97b584db0e59737a8  # v8.2.0
+  WORKFLOW_VERSION: v8.3.0
+  WORKFLOW_SOURCE_SHA: 1b46a613f17e530180deb66d99129fd823b4066c  # v8.3.0
 
 jobs:
   deploy:
@@ -633,7 +640,29 @@ jobs:
         run: gcloud auth configure-docker "${{ inputs.gcp_region }}-docker.pkg.dev" --quiet
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
         if: ${{ inputs.image == '' && steps.reuse.outputs.reuse != 'true' }}
+        continue-on-error: ${{ inputs.docker_hub_fallback }}
+
+      # The first setup failed (usually Docker Hub refusing pulls); set Buildx up again from Google's public mirror.
+      # Runs only after the first step failed, so a normal run never touches the mirror.
+      - name: Set up Buildx from mirror.gcr.io (first setup failed)
+        id: buildx_mirror
+        if: ${{ steps.buildx.outcome == 'failure' }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: Warn that the Docker Hub mirror was used
+        if: ${{ steps.buildx.outcome == 'failure' }}
+        shell: bash
+        run: |
+          msg="Buildx was set up from mirror.gcr.io because the first Buildx setup failed (see its error above; usually Docker Hub refusing pulls). docker.io base images come from the mirror for this run; a tag may be older than Docker Hub's."
+          echo "::warning::${msg}"
+          echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build & push image
         id: build
@@ -1040,8 +1069,9 @@ jobs:
         if: ${{ steps.manifest.conclusion == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: config-manifest
+          name: config-manifest-deploy-${{ inputs.gcp_project }}-${{ inputs.gcp_region }}-${{ inputs.service }}
           path: ${{ runner.temp }}/config-manifest.json
+          overwrite: true
           retention-days: ${{ inputs.manifest_retention_days }}
 
       - name: Get service URL
