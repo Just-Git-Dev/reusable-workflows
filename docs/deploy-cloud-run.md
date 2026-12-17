@@ -621,11 +621,12 @@ that one line changed, and it is called too:
     environment: ${{ inputs.github_environment != '' && inputs.github_environment || null }}
 ```
 
-**The plan matters.** On GitHub's Free plan, Environment secrets and branch rules for an Environment exist only
-in *public* repositories. A private repository needs Pro, Team or Enterprise (GitHub's documentation, read on
-2026-12-17, not tested here). Run the probe in a repository where both exist, and write the plan down with the
-result. On a repository without them, a secret that is missing would read as "a secret passed by name does not
-arrive", which is the wrong conclusion.
+**The plan matters.** GitHub's documentation says that on the Free plan, Environment secrets and branch rules for
+an Environment exist only in *public* repositories. A run on 2026-12-16 in a private repository of an
+organisation on GitHub Free read an Environment secret and was refused by its branch rule, so the plan alone
+does not tell. Run the probe in a repository where both work, and write the plan down with the result. On a
+repository without them, a secret that is missing would read as "a secret passed by name does not arrive",
+which is the wrong conclusion.
 
 **The control comes first.** A job in the same repository, in Environment `probe-env` and with no `uses:`, prints
 the length of `PROBE_ENV_ONLY`. It uses GitHub's documented static form (`name: probe-env`, `deployment: false`),
@@ -646,9 +647,11 @@ own, started by a new commit on that branch, so that one call's deployment is no
 | 3 | second, GitHub's documented form | `''` | nothing is required. Record what GitHub does: the run is refused (with its message), or the subject, the length and both counts; and whether an Environment appeared under the repository's settings |
 | 4 | third, the plain form | `probe-env` | **length 20**, a subject ending `:environment:probe-env`, the count under `probe-env` **1** (this form lets GitHub write its own deployment), and 1 for the commit |
 
-Then read both counts once more for each of the five commits, since GitHub could add the record late: 0 again
-for calls 1 and 2, 1 again for call 4. Delete the Environment and the branch, and record the run links, the
-GitHub plan the run used and the result of call 3 in `DECISIONS.md`.
+Before call 4, read both counts again for the commits of calls 0 to 3, since GitHub could add the record late:
+0 again for calls 0, 1 and 2. The first count is for the whole repository, not for one commit, so call 4 is the
+only call that may raise it, and it must come last. After call 4, read the count for its own commit once more:
+1 again. Delete the Environment and the branch, and record the run links, the GitHub plan the run used and
+the result of call 3 in `DECISIONS.md`.
 
 **GitHub plan the proof ran on: ________ (fill in from the run; the files cannot tell).**
 **Result of the control, calls 1 to 4: ________.**

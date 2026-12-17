@@ -238,7 +238,7 @@ jobs:
         # printed: only the HTTP code and Google's error.status. Nothing here prints a test number or code.
         run: |
           python3 -I - <<'PY'
-          import json, os, re, shutil, subprocess, sys, tempfile
+          import json, os, re, shutil, subprocess, sys
           from urllib.parse import quote
 
           P = os.environ["GCP_PROJECT"]
@@ -252,7 +252,8 @@ jobs:
           FB = "https://firebase.googleapis.com/v1beta1/projects/" + P
           IDT = "https://identitytoolkit.googleapis.com/v2/projects/" + P
           CONSOLE = "https://console.firebase.google.com"
-          WORK = tempfile.mkdtemp(prefix="firebase-auth-")
+          WORK = os.path.join(os.environ["RUNNER_TEMP"], "firebase-auth-work")
+          os.makedirs(WORK, mode=0o700, exist_ok=True)
           INPUT = os.path.join(os.environ["RUNNER_TEMP"], "firebase-auth-input.json")
           STATE = {"changed": False, "token": None}
           SUMMARY = []
@@ -511,9 +512,9 @@ jobs:
           sys.exit(rc)
           PY
 
-      # The first step wrote the checked numbers to a file. If the login or the gcloud set-up fails, or the run is
-      # cancelled before the last step, nothing else removes it. always() runs the removal in every case.
+      # The first step wrote the checked numbers to a file, and the last step keeps its Google answers in one work folder. If the login or the gcloud set-up fails, or the run is
+      # cancelled before the last step (or it is killed), nothing else removes them. always() runs the removal in every case.
       - name: Remove the input file
         if: always()
         shell: bash
-        run: rm -f "$RUNNER_TEMP/firebase-auth-input.json"
+        run: rm -rf "$RUNNER_TEMP/firebase-auth-work" "$RUNNER_TEMP/firebase-auth-input.json"

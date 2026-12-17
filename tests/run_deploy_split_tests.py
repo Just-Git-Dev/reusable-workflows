@@ -715,6 +715,12 @@ def case_released_tag_guards():
     c = [l.split()[2:4] for l in r["sb"].calls.read_text().splitlines() if l.startswith("gcloud artifacts")]
     check("C14 the repository is read once, before the two tag reads",
           c[0] == ["repositories", "describe"] and c.count(["repositories", "describe"]) == 1, c)
+    # The login of this job has no project_id, so a read without --project goes to the login account's project and
+    # stops a good release; another --location reads the wrong region.
+    rl = [l for l in r["sb"].calls.read_text().splitlines() if "repositories describe" in l]
+    check("C14 the repository read names the inputs' repository, --project and --location",
+          len(rl) == 1 and " describe backend " in rl[0] and "--project=p-reg" in rl[0].split()
+          and "--location=asia-southeast1" in rl[0].split(), rl)
     # 15. after a build, image_tag is pushed: the add step must not say nothing was written
     sb = Sandbox(tags={IMG: D1})
     bad_digest = dict(steps, reuse={"reuse": "true", "add_release": "true", "digest": "latest"})

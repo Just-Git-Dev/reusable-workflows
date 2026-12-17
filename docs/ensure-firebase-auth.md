@@ -65,8 +65,10 @@ and a response body is never echoed, not even on an error: only the HTTP code an
 a file in `RUNNER_TEMP` (mode 600) for the last step. The secret itself reaches only the first step, not the
 last one. The file is removed by the last step, and by a final step that runs `always()`, so also when the login
 fails or the run is cancelled. While it exists, the two Google actions (login, gcloud set-up) run on the same
-machine. The runner is a throwaway machine. The last step also removes its own work folder and every response
-file.
+machine. The runner is a throwaway machine. The last step keeps every Google answer in one fixed folder,
+`RUNNER_TEMP/firebase-auth-work`, and removes that folder when it ends. If the step is killed (SIGKILL or
+SIGTERM) while an answer is on disk, it cannot clean up; the final `always()` step then removes the folder
+too, together with the input file.
 
 **A test code must not occur inside an output.** The codes are masked, and GitHub drops a job output that
 contains a masked value. So a code `123456` would silently empty an `app_id` that happens to hold those six
@@ -299,5 +301,7 @@ extract it and run it against a fake `curl` and `gcloud` that record every call.
     A 404: the provider is off.
 24. The input file has mode 600; after success, after a failed run and after a crash no file holding a number or
     code remains (run folder, `RUNNER_TEMP` and the work folder). When only the first step ran and the login
-    failed, the final `always()` step removes the file.
+    failed, the final `always()` step removes the file. Every Google answer is written to
+    `RUNNER_TEMP/firebase-auth-work/response.json`; when the last step is killed with an answer on disk,
+    the final `always()` step removes that folder.
 25. An unexpected error prints only its type name; curl's own error text is never printed.

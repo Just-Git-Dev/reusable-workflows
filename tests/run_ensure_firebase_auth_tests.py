@@ -744,6 +744,25 @@ def test_24_files():
     check("24: refused secret: no file written", r["rc"] == 1 and r["left"] == [], r["left"])
 
 
+def test_24b_work_folder():
+    r = run()
+    check("24: every answer is written to RUNNER_TEMP/firebase-auth-work/response.json",
+          "/rt/firebase-auth-work/response.json" in r["argv"] and "/tmpd/" not in r["argv"], r["argv"][:300])
+    final = next(s_ for s_ in STEPS if s_.get("if") == "always()" and s_.get("run"))
+    with tempfile.TemporaryDirectory() as tmp:
+        rt = Path(tmp) / "rt"
+        (rt / "firebase-auth-work").mkdir(parents=True)
+        (rt / "firebase-auth-work" / "response.json").write_text('{"clientSecret": "LEFT-BY-A-KILLED-STEP"}')
+        (rt / "firebase-auth-input.json").write_text("{}")
+        env = dict(os.environ)
+        env["RUNNER_TEMP"] = str(rt)
+        p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", final["run"]],
+                           capture_output=True, text=True, env=env, cwd=tmp)
+        left = [str(f.relative_to(rt)) for f in rt.rglob("*")]
+        check("24: a step killed with an answer on disk: the final always() step removes the work folder and the input file",
+              p.returncode == 0 and left == [], (p.returncode, left))
+
+
 def test_25_error_text():
     r = run(state=base_state(config=CRASH))
     check("25: unexpected error: only the type name, exact line",
@@ -774,6 +793,7 @@ def main():
     test_22_readback_compares_codes()
     test_23_google_provider_errors()
     test_24_files()
+    test_24b_work_folder()
     test_25_error_text()
     print(f"ensure-firebase-auth: {RAN} checks run, {len(FAILURES)} failed")
     if RAN == 0 or FAILURES:
