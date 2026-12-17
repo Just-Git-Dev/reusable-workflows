@@ -1,0 +1,35 @@
+{
+ "project_id": "example-proj",
+ "cloud_run_services": {
+  "payments-api": {
+   "iam": [
+    {
+     "role": "roles/run.invoker",
+     "members": [
+      "allUsers"
+     ]
+    }
+   ]
+  }
+ },
+ "service_accounts": {
+  "payments-api-run": {
+   "iam": [
+    {
+     "role": "roles/iam.serviceAccountUser",
+     "members": [
+      "serviceAccount:repo-admin@example-proj.iam.gserviceaccount.com"
+     ]
+    }
+   ]
+  },
+  "ledger-worker-run": {
+   "iam": []
+  }
+ },
+ "gar_repositories": {
+  "europe-west1/example-repo": {
+   "iam": []
+  }
+ }
+}

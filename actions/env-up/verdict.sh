@@ -11,24 +11,119 @@ DOM="iam.gserviceaccount.com"
 # the deploy register: deploy_register_path, else register_path (D3)
 SERVICES="$(python3 "$HERE/register_facts.py" services "${DEPLOY_REGISTER:-$REGISTER}")"
 
+# The mode `accounts: project-owned` (D10) is read from the deploy register only. F6 and F7 made the accounts and
+# the act-as lines in this run, so V1 and V2 wait, together, for what Google has not honoured yet.
+MODE="$(python3 "$HERE/register_facts.py" accounts "${DEPLOY_REGISTER:-$REGISTER}")"
+SCRIPTS="$HERE/../../scripts"            # this repo's scripts, by path: the caller's checkout never reaches sys.path
+
+# round_gap <id> <found> <fix> <progress>: the first gap of a round (V1 is scanned before V2) is the one named.
+round_gap() { [ -n "$GAP_ID" ] || { GAP_ID="$1"; GAP_FOUND="$2"; GAP_FIX="$3"; GAP_PROGRESS="$4"; }; }
+in_list() { printf '%s' "$ACCTS" | jq -e --arg n "$1" 'has($n)' > /dev/null; }
+marked() { printf '%s' "$ACCTS" | jq -e --arg n "$1" '.[$n].description | startswith("[project-owned] ")' > /dev/null; }
+
+# V1 and V2 in the mode: one shared count of rounds (22, from `repos_wait.py numbers`); each round reads the account
+# list once and the policy of every <d>-run that is not complete yet. It ends as soon as both hold.
+wait_for_accounts_and_lines() {
+  local numbers tries sleep_s n d name who member err complete who_list
+  [ -n "${SA:-}" ] || { PROBE_ERR="SA arrived empty (the verdict step needs it in its env)"; cannot_verify V1 "the accounts of $P" "read the f6 job log, then re-run env-up"; }
+  numbers="$(python3 "$SCRIPTS/repos_wait.py" numbers)" || fail V1 "CANNOT-VERIFY the waiting numbers (repos_wait.py numbers failed)" "read the f6 job log, then re-run env-up"
+  read -r tries sleep_s <<< "$numbers"
+  case "$tries" in '' | *[!0-9]*) fail V1 "CANNOT-VERIFY the waiting numbers ($(oneline "$numbers"))" "read the f6 job log, then re-run env-up" ;; esac
+  ACTAS="$(python3 "$HERE/register_facts.py" act-as "${DEPLOY_REGISTER:-$REGISTER}")"
+  DONE=" "                                   # the services whose act-as lines are all live
+  for ((n = 1; n <= tries; n++)); do
+    err="$(mktemp)"
+    if ! ACCTS="$(python3 "$SCRIPTS/repos_wait.py" list-accounts --project "$P" --must-hold "$SA" 2> "$err")"; then
+      PROBE_ERR="$(cat "$err")"; rm -f "$err"
+      cannot_verify V1 "the accounts of $P" "read the f6 job log, then re-run env-up"
+    fi
+    rm -f "$err"
+    # shellcheck disable=SC2034
+    printf '%s' "$ACCTS" | jq -e 'type == "object"' > /dev/null 2>&1 \
+      || { PROBE_ERR="the account list is not a JSON object"; cannot_verify V1 "the accounts of $P" "read the f6 job log, then re-run env-up"; }
+    GAP_ID=""; GAP_FOUND=""; GAP_FIX=""; GAP_PROGRESS=""
+    # V1: an account that is there but not marked is never waited for
+    while read -r d _; do
+      [ -n "$d" ] || continue
+      for name in "${d}-run" "${d}-deployer"; do
+        if in_list "$name" && ! marked "$name"; then
+          fail V1 "\`$name\` exists in \`$P\` but is not marked \`[project-owned]\`" "the marker went away after the f6 job: put it back if F6 made the account, then re-run env-up"
+        fi
+      done
+    done <<< "$SERVICES"
+    # V1: an account that is not there yet
+    while read -r d _; do
+      [ -n "$d" ] || continue
+      for name in "${d}-run" "${d}-deployer"; do
+        in_list "$name" || round_gap V1 "\`$name\` does not exist in \`$P\`" "F6 did not create it: read the f6 job log" \
+          "waiting for ${name}@${P}.${DOM}: the account is not found (has F6 created it?)"
+      done
+    done <<< "$SERVICES"
+    # V2: every act-as line F7 writes, for each service whose two accounts exist and that is not complete yet
+    while read -r d _; do
+      [ -n "$d" ] || continue
+      case "$DONE" in *" $d "*) continue ;; esac
+      in_list "${d}-run" || continue
+      in_list "${d}-deployer" || continue
+      probe gcloud iam service-accounts get-iam-policy "${d}-run@${P}.${DOM}" --project "$P" --format=json
+      # shellcheck disable=SC2153
+      if [ "$PROBE_RC" -ne 0 ]; then
+        missing || cannot_verify V2 "the policy of ${d}-run" "F7 did not write it: read the f7 job log, then re-run env-up"
+        round_gap V2 "\`${d}-deployer\` may not act as \`${d}-run\` (its policy is not found)" "F7 did not write it: read the f7 job log, then re-run env-up" \
+          "waiting for ${d}-run: ${d}-deployer may not act as it yet"
+        continue
+      fi
+      complete=1
+      who_list="$SA ${d}-deployer $(printf '%s\n' "$ACTAS" | awk -v d="$d" '$1 == d {print $2}' | tr '\n' ' ')"
+      # shellcheck disable=SC2086
+      for who in $who_list; do
+        member="$who"
+        case "$who" in *@*) ;; *) member="${who}@${P}.${DOM}" ;; esac
+        printf '%s' "$PROBE_OUT" | jq -e --arg m "serviceAccount:${member}" \
+          'any(.bindings[]?; .role == "roles/iam.serviceAccountUser" and ((.members // []) | index($m)))' > /dev/null && continue
+        complete=0
+        round_gap V2 "\`$who\` may not act as \`${d}-run\`" "F7 did not write it: read the f7 job log, then re-run env-up" \
+          "waiting for ${d}-run: $who may not act as it yet"
+        break
+      done
+      [ "$complete" = 0 ] || DONE="${DONE}${d} "
+    done <<< "$SERVICES"
+    [ -n "$GAP_ID" ] || return 0
+    [ "$n" -lt "$tries" ] || fail "$GAP_ID" "$GAP_FOUND" "$GAP_FIX"
+    # one progress line a minute: tries 1, 4, 7 ... 19 of 22. The text says 20 s whatever the test variable does.
+    if [ $((n % 3)) -eq 1 ] && [ "$n" -le $((tries - 3)) ]; then
+      echo "$GAP_PROGRESS (try $n of $tries, next in 20 s)" >&2
+    fi
+    if [ "${sleep_s:-0}" != 0 ]; then sleep "$sleep_s"; fi
+  done
+}
+
+[ "$MODE" != project-owned ] || wait_for_accounts_and_lines
+
 while read -r d R env_secret _; do
   [ -n "$d" ] || continue
-  # V1: the deployer exists
-  probe gcloud iam service-accounts describe "${d}-deployer@${P}.${DOM}" --project "$P"
-  if [ "$PROBE_RC" -ne 0 ]; then
-    missing && fail V1 "\`${d}-deployer\` does not exist in $P" "F6 did not create it: read the f6 job log"
-    cannot_verify V1 "${d}-deployer in $P" "read the f6 job log"
+  if [ "$MODE" != project-owned ]; then
+    # V1: the deployer exists
+    probe_sa "$P" "${d}-deployer@${P}.${DOM}" gcloud iam service-accounts describe "${d}-deployer@${P}.${DOM}" --project "$P"
+    if [ "$PROBE_RC" -ne 0 ]; then
+      missing && fail V1 "\`${d}-deployer\` does not exist in $P" "F6 did not create it: read the f6 job log"
+      cannot_verify V1 "${d}-deployer in $P" "read the f6 job log"
+    fi
+    # V2: the deployed_by line is live
+    probe_sa "$P" "${d}-run@${P}.${DOM}" gcloud iam service-accounts get-iam-policy "${d}-run@${P}.${DOM}" --project "$P" --format=json
+    [ "$PROBE_RC" -eq 0 ] || cannot_verify V2 "the policy of ${d}-run" "access-provisioning repo: re-run its Provision for \`$P\`, then re-run env-up"
+    printf '%s' "$PROBE_OUT" | jq -e --arg m "serviceAccount:${d}-deployer@${P}.${DOM}" \
+      'any(.bindings[]?; .role == "roles/iam.serviceAccountUser" and ((.members // []) | index($m)))' > /dev/null \
+      || fail V2 "\`${d}-deployer\` may not act as \`${d}-run\` (no deployed_by line)" "access-provisioning repo: re-run its Provision for \`$P\` now that F6 created \`${d}-deployer\`, then re-run env-up"
   fi
-  # V2: the deployed_by line is live
-  probe gcloud iam service-accounts get-iam-policy "${d}-run@${P}.${DOM}" --project "$P" --format=json
-  [ "$PROBE_RC" -eq 0 ] || cannot_verify V2 "the policy of ${d}-run" "access-provisioning repo: re-run its Provision for \`$P\`, then re-run env-up"
-  printf '%s' "$PROBE_OUT" | jq -e --arg m "serviceAccount:${d}-deployer@${P}.${DOM}" \
-    'any(.bindings[]?; .role == "roles/iam.serviceAccountUser" and ((.members // []) | index($m)))' > /dev/null \
-    || fail V2 "\`${d}-deployer\` may not act as \`${d}-run\` (no deployed_by line)" "access-provisioning repo: re-run its Provision for \`$P\` now that F6 created \`${d}-deployer\`, then re-run env-up"
   # V3: the service exists
   probe gcloud run services describe "$d" --region "$R" --project "$P"
   if [ "$PROBE_RC" -ne 0 ]; then
-    missing && fail V3 "service \`$d\` does not exist in $P" "F7 has not created \`$d\` yet: re-run env-up after the fix above"
+    if [ "$MODE" = project-owned ]; then
+      missing && fail V3 "service \`$d\` does not exist in $P" "F7 did not create \`$d\`: read the f7 job log, then re-run env-up"
+    else
+      missing && fail V3 "service \`$d\` does not exist in $P" "F7 has not created \`$d\` yet: re-run env-up after the fix above"
+    fi
     cannot_verify V3 "service $d in $P" "read the f7 job log"
   fi
   # V4: the <d>-env secret exists (env_secret: true only)
@@ -50,7 +145,11 @@ printf '%s' "$CH" | jq -e 'type == "array" and all(.[]; type == "object" and (.r
   || fail V5 "the F9 changes output is malformed (want a JSON array of {repo, action, environment} strings)" "read the f9 job log, then re-run env-up"
 OUTSIDE="$(printf '%s' "$CH" | jq -r --arg e "$E" '.[] | select(.environment != $e) | "- \(.repo): \(.environment): \(.action)"')"
 
-echo "verdict: every deployer, deployed_by line, service and secret is present in $P"
+if [ "$MODE" = project-owned ]; then
+  echo "verdict: every account, act-as line, service and secret is present in $P"
+else
+  echo "verdict: every deployer, deployed_by line, service and secret is present in $P"
+fi
 NEXT="Next (the runbook): the owner's hand steps (the sign-in client, whose id goes into Environment \`${ENV_NAME:-<env>}\` as a variable; third-party secret values into Environment \`${ENV_NAME:-<env>}\`), then the app's sync, provision and deploy."
 echo "$NEXT"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

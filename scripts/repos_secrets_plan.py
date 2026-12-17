@@ -12,7 +12,11 @@ never chosen) and its whole policy is exactly:
     <d>-run       -> roles/secretmanager.secretAccessor
     <d>-deployer  -> secretAccessor, secretVersionManager, viewer   (the sync role set)
 
-Usage: repos_secrets_plan.py --feature secrets --register repos.yaml --state state.json [--prune]
+In the mode `accounts: project-owned` (docs/repos-secrets.md "In the mode") a missing `<d>-run` is an error (run F6
+first), not `needs-jgd`; every extra policy line is `drift` as before. `--report-only` plans every entry as
+`report`, whatever the register says, so prune is ignored and no write verb is planned.
+
+Usage: repos_secrets_plan.py --feature secrets --register repos.yaml --state state.json [--prune] [--report-only]
 """
 
 import argparse
@@ -22,6 +26,7 @@ import sys
 import yaml
 
 import repos_plan
+import repos_protected
 
 FEATURE = "secrets"
 ACCESSOR = "roles/secretmanager.secretAccessor"
@@ -54,7 +59,7 @@ def deployables(repo):
             if "cloud_run" in d and d.get("env_secret") is True]
 
 
-def check_repo(repo, state, errors):
+def check_repo(repo, state, errors, owned=False):
     """Accumulate errors; a missing deployer or a name that cannot be an SA id refuses the run."""
     name = repo["name"]
     accounts = state.get("service_accounts") or {}
@@ -68,6 +73,16 @@ def check_repo(repo, state, errors):
         elif deployer not in accounts:
             errors.append("error: %s: service account %s does not exist: run F6 "
                           "(repos-service-accounts) first" % (name, deployer))
+        elif owned and runtime not in accounts:
+            # the project makes <d>-run in the mode: asking the access side (needs-jgd) would be wrong advice
+            errors.append("error: %s: service account %s does not exist: run F6 "
+                          "(repos-service-accounts) first" % (name, runtime))
+        elif owned:
+            # F8 is a workflow of its own, so it checks the marker as F5 and F7 do (docs/repos-secrets.md, item 4)
+            for acct in (deployer, runtime):
+                if not repos_protected.is_marked((accounts.get(acct) or {}).get("description")):
+                    errors.append("error: %s: %s is not marked [project-owned]: F8 writes no policy for an account "
+                                  "that F6 did not create" % (name, acct))
 
 
 def plan_repo(repo, mode, state, prune):
@@ -122,6 +137,8 @@ def main(argv=None):
     ap.add_argument("--register", required=True)
     ap.add_argument("--state", required=True)
     ap.add_argument("--prune", action="store_true")
+    ap.add_argument("--report-only", action="store_true",
+                    help="plan every entry as `report`, whatever the register says (never a write verb)")
     args = ap.parse_args(argv)
     if args.feature != FEATURE:
         print("error: register: unknown feature %r" % args.feature, file=sys.stderr)
@@ -136,17 +153,24 @@ def main(argv=None):
     except repos_plan.PlanError as e:
         print("\n".join(e.errors), file=sys.stderr)
         return 1
+    try:
+        repos_plan.validate_accounts_mode(reg)      # the shared rules of the mode (docs/repos-register.md 12.2)
+    except repos_plan.PlanError as e:
+        print("\n".join(e.errors), file=sys.stderr)
+        return 1
+    owned = repos_plan.accounts_mode(reg)
     with open(args.state) as f:
         state = json.load(f)
     default_mode = ((reg.get("defaults") or {}).get("mode")) or "report"
     errors, actions = [], []
     for repo in reg.get("repos") or []:
-        check_repo(repo, state, errors)
+        check_repo(repo, state, errors, owned)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
     for repo in reg.get("repos") or []:
-        actions.extend(plan_repo(repo, repo.get("mode") or default_mode, state, args.prune))
+        mode = "report" if args.report_only else repo.get("mode") or default_mode
+        actions.extend(plan_repo(repo, mode, state, args.prune))
     print(json.dumps(actions, indent=2))
     return 0
 

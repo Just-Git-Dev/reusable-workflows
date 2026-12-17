@@ -26,7 +26,7 @@ LOCAL_CHECKS := names secrets
 # version-sweep is also reached from the hook, as preflight's configured verifier.
 CI_ONLY_CHECKS := venv catalog docs-coverage doc-anchors version-sweep stamp-tests v1-frozen \
   v1-selftest doc-examples plan-fixtures secret-plan-fixtures repos-plan-fixtures \
-  concurrency-groups step-bodies release-gate refresh-api-spec release-flow image-identity \
+  concurrency-groups step-bodies step-bodies-ops release-gate refresh-api-spec release-flow image-identity \
   compile-actions tools-promtool alertgen alert-catalog ci-gate-tests preflight-suite \
   needs-green secrets-selftest k8s-live buildx-live
 # Everything ci.yml must call. Derived; no aggregate target runs it.
@@ -202,6 +202,11 @@ repos-plan-fixtures: venv
 	$(PY) tests/run_repos_secrets_tests.py
 	$(PY) tests/run_repos_apply_step_tests.py
 	$(PY) tests/run_repos_env_plan_tests.py
+	$(PY) tests/run_repos_sa_step_tests.py
+	$(PY) tests/run_repos_wait_tests.py
+	$(PY) tests/run_repos_mode_step_tests.py
+	$(PY) tests/run_repos_mode_deploy_tests.py
+	$(PY) tests/run_repos_mode_secrets_tests.py
 
 # Bundle writers of the same blob serialise only if their concurrency-group strings are identical.
 concurrency-groups: venv
@@ -228,7 +233,17 @@ step-bodies: venv
 	$(PY) tests/run_action_steps_tests.py
 	$(PY) tests/run_roll_k8s_workload_tests.py
 	$(PY) tests/run_k8s_wait_coverage_tests.py
+	$(PY) tests/run_login_project_tests.py
 	$(PY) tests/test_image_key.py
+
+# The slow step-body tests, a CI job of their own so that `step-bodies` stays inside its time limit.
+step-bodies-ops: venv
+	$(PY) tests/run_bootstrap_pubsub_tests.py
+	$(PY) tests/run_bootstrap_r2_private_tests.py
+	$(PY) tests/run_ensure_firebase_auth_tests.py
+	$(PY) tests/run_two_logins_tests.py
+	$(PY) tests/run_cleanup_live_projects_tests.py
+	$(PY) tests/run_deploy_split_tests.py
 
 release-gate: venv
 	$(PY) tests/run_check_release_gate_tests.py

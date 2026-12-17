@@ -88,6 +88,9 @@ environment's live commit is what its *services* are serving. A Job is a one-sho
 task, not a thing that is "live", so stamping one would put a second, conflicting
 answer into the baseline the forward-only guard reads back.
 
+This holds with `github_environment` set as well: GitHub would normally write a deployment for a job that
+runs in an Environment, and that is switched off.
+
 ## Inputs
 
 | Name | Default | Notes |
@@ -97,7 +100,8 @@ answer into the baseline the forward-only guard reads back.
 | `wif_provider` | (req) | Workload Identity Federation provider resource name |
 | `service_account` | (req) | Releaser SA to impersonate via WIF |
 | `job` | (req) | Cloud Run Job name |
-| `image` | (req) | Fully-qualified image ref. Typically the `image` output of a `deploy-cloud-run` build |
+| `image` | (req) | Fully-qualified image ref. Typically the `image` output of a `deploy-cloud-run` build. A digest reference (`…@sha256:…`) works too, from any project's registry, and cannot move: see [Run the exact image that was built](#run-the-exact-image-that-was-built) |
+| `github_environment` | `''` | **added in v8.2.0.** The GitHub Environment of the calling repo the job runs in. Empty = none, as today. It has nothing to do with `env_vars`. See [Running in a GitHub Environment](#running-in-a-github-environment) |
 | `args` | `''` | Container args, gcloud's comma-delimited list (e.g. `migrate`). Empty ⇒ flag omitted, image entrypoint decides |
 | `runtime_service_account` | `''` | SA the **task** runs as. Distinct from `service_account`, which is the deployer. Empty ⇒ project default |
 | `env_vars` | `''` | Passed verbatim to `--set-env-vars`, which **replaces** all of an existing Job's env vars; empty keeps them. See [What an update keeps and what it replaces](#what-an-update-keeps-and-what-it-replaces). Use gcloud's custom-delimiter form for values containing commas: `^\|^K=V\|K2=V2` |
@@ -122,6 +126,30 @@ answer into the baseline the forward-only guard reads back.
 Keyless only — WIF, consistent with `deploy-cloud-run`. The releaser SA needs
 `roles/run.developer` on the project (create/update/execute Jobs) and
 `roles/iam.serviceAccountUser` on `runtime_service_account` when one is set.
+
+### Running in a GitHub Environment
+
+> **Added in v8.2.0.**
+
+`github_environment: stage` runs this workflow's job in the calling repo's Environment `stage`, for an account
+that accepts a login only from there. It is the same input, with the same rules and the same form, as in
+[deploy-cloud-run](deploy-cloud-run.md#running-in-a-github-environment). Empty = no Environment, the same login
+token and no deployment, exactly as today. This workflow takes no secret, so the question of whether an
+Environment's secrets arrive does not come up.
+
+It is the Environment of the GitHub job. It sets nothing on the Cloud Run Job.
+
+### Run the exact image that was built
+
+After a build in another project, pass the digest (the `image_digest` output is added in v8.2.0):
+
+```yaml
+      image: asia-southeast1-docker.pkg.dev/my-project-registry/backend/api@${{ needs.build.outputs.image_digest }}
+```
+
+Put this job between the two calls of
+[Build in one project, deploy in another](deploy-cloud-run.md#build-in-one-project-deploy-in-another), with
+`gcp_project` set to the target project. The migration then runs from the same bytes as the service.
 
 ## Example — migrate Job gating a service roll
 
@@ -225,6 +253,15 @@ created, updated or run, and `execution` comes back empty.
 Keyed on `run-db-job-<gcp_project>-<gcp_region>-<job>` with `cancel-in-progress: false`.
 Two releases racing the same migration Job serialize rather than interleave — Cloud Run
 would otherwise happily start a second execution while the first is mid-migration.
+
+## Test cases for v8.2.0
+
+In `tests/run_deploy_split_tests.py`, shared with [deploy-cloud-run](deploy-cloud-run.md#test-cases-for-v820):
+
+1. `github_environment` is an optional string with default `''`, and the job's `environment:` is the shared
+   expression, character for character.
+2. Left empty, nothing else in the file differs from v8.1.0: same permissions, concurrency key and commands.
+3. A digest reference in another project's registry reaches `--image` unchanged, on create and on update.
 
 ## Testing note
 

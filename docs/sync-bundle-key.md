@@ -25,13 +25,132 @@ so one workflow covers every rotation without branching. Build it with
    **no** branch policy, so without this guard the first run would silently create an unprotected
    environment. Failing here leaves an empty environment, which
    [`repos-environments`](repos-environments.md) converges on its next run. Needs `actions: read`.
-2. Validate the payload (strict by default, see [Value safety](#value-safety)).
+2. Validate the payload (strict by default, see [Value safety](#value-safety)). Since v8.2.0, when
+   `run_service_account` is set: [check that account](#the-check-before-any-write) here, before any write.
 3. Read the current bundle, then compute the new bundle as a [merge with explicit removal](#merge-and-explicit-removal).
 4. `ping_datastores` gate (opt-in), then add version N+1.
 5. **Roll, pinned:** for each service,
    `services update --update-secrets=<mount>=<bundle>:<N+1> --update-labels=jgd_env_version=<N+1>,jgd_run=<run id>`.
 6. **Disable per the keep-set**; never destroy.
 7. Summary: key NAMES and their source, bundle `:N+1`, the `+added ~updated -removed` diff, revisions rolled.
+
+## Two logins: `run_service_account`
+
+> **Added in v8.2.0.**
+
+By default one account does everything: it writes the secret **and** rolls the services. Set
+`run_service_account` and the work is split. Same project, same `wif_provider`, two accounts:
+
+| Call | Account |
+|---|---|
+| `gcloud secrets ...` (describe, list, read, add, disable) | `service_account` |
+| **every** `gcloud run ...`: list, describe and `services update`, the [keep-set](#version-retention--the-keep-set) scan included | `run_service_account` |
+
+So `service_account` (a deployer) needs no Cloud Run permission at all, and no project-wide role.
+
+**Empty (the default) = today's behaviour, exactly:** one login, no extra step, no extra call.
+
+How it works, in order:
+
+1. `service_account` logs in, as today.
+2. `run_service_account` logs in with a second step of the same Google auth action, with
+   `export_environment_variables: false`. That keeps the first login as the job's default and only
+   returns the path of a second credentials file.
+3. Every script gets that path as `RUN_CREDENTIALS_FILE` **and the input itself as `RUN_SERVICE_ACCOUNT`**,
+   and makes its Cloud Run calls through one function, `run_gcloud`. With `RUN_SERVICE_ACCOUNT` empty it is
+   plain `gcloud`. With it set, it sets `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` to the file for that one
+   command. Both values are needed: an empty path alone looks the same as "not set". If the account is set and
+   the file is missing or empty, the step fails and never falls back to the other account:
+   `::error::run_service_account is set but its credentials file is missing. Refusing to use service_account
+   for a Cloud Run call.`
+4. The [permission check](#the-check-before-any-write) runs.
+5. The last step (`always()`) deletes the second credentials file. The auth action's own clean-up
+   removes only the file it exported, so this one must be removed by us.
+
+Both accounts must accept a login from this job: one job has one GitHub environment, so both logins
+carry the same identity.
+
+### The check before any write
+
+Only with `run_service_account`, on a dry run too, and before a secret version is added. Run as
+`run_service_account`, read-only:
+
+| Checked | Permission | Where |
+|---|---|---|
+| the keep-set scan | `run.services.list`, `run.services.get`, `run.jobs.list`, `run.jobs.get`, `run.revisions.list`, `run.revisions.get` | the project |
+| the roll | `run.services.update` | each service in `services_csv` |
+| acting as the service's own account | `iam.serviceAccounts.actAs` | that account, read from the live service |
+| reading the service's image again | `artifactregistry.repositories.downloadArtifacts` | the registry repository of each container's image, **in whatever project it is** |
+
+The last two are there because a roll creates a new revision, and Cloud Run then checks the account
+that asked for it. Google's public samples under `us-docker.pkg.dev/cloudrun/` are not checked. Images
+outside Artifact Registry are not checked either, and neither are `gcr.io` hosts (`gcr.io`, `us.gcr.io`,
+`eu.gcr.io`, `asia.gcr.io`): they can be Artifact Registry repositories, but the check does not map them.
+Each such image is named in a `::notice::`, so the gap is visible and not silent:
+`::notice::image <image> of service <name> is not checked: not an Artifact Registry host the check reads.`
+If the account cannot read that image, the roll fails after the secret was written.
+
+The check asks Google's `testIamPermissions`, and prints every gap before it stops. Nothing has been
+written:
+
+- `::error::run_service_account <account> lacks <permissions> on <resource>. Nothing was written.`
+- `::error::could not check run_service_account <account> on <resource> (HTTP <code>). Nothing was written.`
+- `::error::service <name> not found in <project>/<region>. Nothing was written.`
+
+An answer that cannot be read is a failed read, never "nothing missing". Each of these gives the second line
+above (`could not check`; the code reads `HTTP 000` when `curl` failed, and `HTTP 200, answer not readable`
+for the two 200 cases), and the run stops with nothing written:
+
+- `curl` itself fails (no connection, timeout): the code shown is `000`.
+- HTTP 200 with an empty body, or with a body that is not a JSON object.
+- The project read answers 200 without a `projectNumber`, for a service that names no account of its own.
+
+Each call has a 30 second limit and is retried twice on a transient answer (408, 429, 5xx), so one hiccup
+does not stop the run, and a hang cannot last to the job limit.
+
+`services_csv` with no service name in it (for example `" , "`) stops the check:
+`::error::services_csv holds no service name. Nothing was written.` With `bootstrap: true` (key pair only) it
+is a `::warning::`, as the roll treats it.
+
+Needs these APIs on in the project: Cloud Run, IAM, Cloud Resource Manager, Artifact Registry.
+
+## Prefixed secret names: `secret_name_prefix`
+
+> **Added in v8.2.0.** No earlier release has a prefix of any kind.
+
+For a repo that holds two environments' secrets under different names. With
+`secret_name_prefix: STAGE_`, the key list still holds the **bundle** names, and each is read from the
+prefixed secret:
+
+| `deploy/secret-keys.txt` | Secret read | Written in the bundle as |
+|---|---|---|
+| `DB_PASSWORD` | `STAGE_DB_PASSWORD` | `DB_PASSWORD` |
+
+**Why.** A job that asks for a secret its environment does not hold silently gets the repository's or
+organisation's secret of the same name
+([what "environment source" means](sync-bundle-key-action.md#inputs-secrets-and-outputs)). So a
+staging run with a missing `DB_PASSWORD` could ship production's. With the prefix it fails instead.
+
+- The unprefixed secret is **never read**, not even to say that it exists.
+- A missing prefixed secret stops the run by name, with nothing written:
+  `::error::No secret for listed key(s): DB_PASSWORD (looked for STAGE_DB_PASSWORD).
+  secret_name_prefix is set, so an unprefixed secret is never used. Refusing to build a partial
+  payload.` Several missing keys are listed together, in the order of the key list:
+  `DB_PASSWORD (looked for STAGE_DB_PASSWORD), REDIS_URL (looked for STAGE_REDIS_URL)`.
+- Later checks (empty value, placeholder, too short) name the bundle key.
+- The value must match `^[A-Z][A-Z0-9_]*_$` and must not start with `GITHUB_`:
+  `::error::secret_name_prefix must be upper-case letters, digits and underscores, and end in an
+  underscore (got '<value>').` GitHub stores secret names in upper case.
+- It needs `payload_source: environment`. With `caller` the caller already names each secret itself, so
+  the run is refused: `::error::secret_name_prefix needs payload_source: environment.`
+- `remove_keys` always takes bundle names, without the prefix.
+- Prefixes can overlap between runs: prefix `STAGE_` with the key `EU_DB`, and prefix `STAGE_EU_` with the key
+  `DB`, both read the secret `STAGE_EU_DB`. Within one run two keys cannot collide. Keep the prefixes and
+  key names of one repository from overlapping this way.
+- It does not stop a repository- or organisation-level `STAGE_DB_PASSWORD` from being read. Keep the
+  prefixed names in the environment only.
+
+**Empty (the default) = today's behaviour, exactly.**
 
 ## Ordering contract
 
@@ -207,6 +326,7 @@ Values still come only from the owning repo's workflow, never by hand.
 |---|---|---|---|
 | `gcp_project` | input (req) | — | |
 | `wif_provider` / `service_account` | input (req) | — | |
+| `run_service_account` | input | `''` | **added in v8.2.0.** A second account for every Cloud Run call; `service_account` then only touches Secret Manager. Empty = one account, as today. See [Two logins](#two-logins-run_service_account) |
 | `gcp_region` | input | `asia-southeast1` | region of the Cloud Run services |
 | `bundle_secret` | input | `app-secrets` | |
 | `mount_path` | input (req) | — | container path the bundle mounts at; must match the service's existing mount, e.g. `/secrets/app.env` (no default since v3.0.0) |
@@ -220,6 +340,7 @@ Values still come only from the owning repo's workflow, never by hand.
 | `payload_source` | input | `caller` | `caller` = the `payload_json` secret below. `environment` = read the keys named in `secret_keys_file` from the job's environment secrets. Does not work cross-org through this workflow; use the [action](sync-bundle-key-action.md) |
 | `remove_keys` | input | `''` | CSV of key names to remove from the bundle; the only way a key leaves it. See [Merge and explicit removal](#merge-and-explicit-removal) |
 | `secret_keys_file` | input | `deploy/secret-keys.txt` | committed key-name list in the caller's checkout; with `payload_source: environment` only, the names of keys to read from the job's secrets |
+| `secret_name_prefix` | input | `''` | **added in v8.2.0.** Read each listed key from the secret `<prefix><KEY>`; an unprefixed secret is never read. Needs `payload_source: environment`. See [Prefixed secret names](#prefixed-secret-names-secret_name_prefix) |
 | `pin_versions` | input | **`true`** | roll with `<bundle>:<N+1>` and the `jgd_env_version`/`jgd_run` labels instead of `:latest` |
 | `require_branch_policy` | input | `true` | step S0; only meaningful with `environment` |
 | `ping_datastores` / `datastore_env_file` / `ping_timeout_seconds` | input | `''` / `''` / `10` | opt-in datastore reachability gate before the new version is added. May ship in v4.0 or v4.1; either way it is not a breaking input |
@@ -262,6 +383,12 @@ The `actions: read` permission is required in the caller (step S0 reads the envi
 `old_version`, `new_version`, `services_rolled`.
 
 ## Required IAM
+
+**With `run_service_account` set (added in v8.2.0)** the needs split in two. `service_account`: only the
+two Secret Manager roles and `secretmanager.secrets.get` below. `run_service_account`: the Cloud Run
+permissions below, plus `iam.serviceAccounts.actAs` on each service's own account and read access to
+the registry repository its image is in ([the full list](#the-check-before-any-write)). The rest of this
+section is the one-account form.
 
 On `service_account`: `roles/secretmanager.secretVersionManager` and
 `roles/secretmanager.secretAccessor` on `bundle_secret`, plus
@@ -349,6 +476,22 @@ change, and they are chosen entirely by the caller:
          "FILE_STORAGE_SECRET_KEY": ${{ toJSON(secrets.S3_SECRET_ACCESS_KEY) }}}
 ```
 
+## Trying the new inputs before the release
+
+`run_service_account` and `secret_name_prefix` exist only in the action of the release that adds them. The
+wrapper workflow calls the action by a pinned commit, and the pin moves only at release. So a branch or a
+commit of the wrapper still calls the older action, which does not know these inputs and would ignore them
+with only a warning: the single login would make every Cloud Run call, no check would run, and a secret
+could be read from the unprefixed name.
+
+To stop that, the wrapper has a first step that runs when either input is set and the workflow's own version
+stamp is still `v8.1.0` (the release that does not have them):
+
+`::error::run_service_account or secret_name_prefix is set, but this copy of the workflow still calls the action of v8.1.0, which does not have it. Use a release tag, or call the composite action by its commit. Nothing was done.`
+
+It runs before any login. With both inputs empty the step is skipped. Release note: never trial these inputs
+through the wrapper before the tag; call the composite action by its commit SHA.
+
 ## Notes
 
 - Payload values must be JSON strings. Numbers and booleans are rejected up
@@ -356,3 +499,44 @@ change, and they are chosen entirely by the caller:
 - Values are base64-encoded on the way through the shell, so shell metacharacters
   and backslashes survive intact (newlines are refused; see Value safety).
 - The local copy of the bundle is removed in an `always()` step.
+
+## Test cases for v8.2.0
+
+In a new file, `tests/run_two_logins_tests.py`, shared with
+[rotate-signing-keypair](rotate-signing-keypair.md#test-cases-for-v820). It runs the action's scripts against a
+fake `gcloud` and `curl` that record, for every call, the command and the credentials file in force.
+
+Two logins:
+
+1. `run_service_account` empty: the recorded calls are the same as with v8.1.0's scripts, in the same order, and
+   the second login, the check and the clean-up step are all skipped.
+2. Set: every `gcloud run` call, the keep-set scan included, uses the second file; every `gcloud secrets` call
+   uses none. Search all scripts of the action for a bare `gcloud run`: zero, and print how many files were read.
+3. Set, and the credentials path is empty, or the file is missing: exit 1 with the message above, and no
+   `gcloud run` call was made with the first login.
+4. Each row of the check's table lacking its permission: exit 1 with its message, and no version was added.
+5. Two gaps at once: two lines. An HTTP 403 or 500 from the check: `could not check`. A service that does not
+   exist: `not found`.
+6. An image in another project's registry: the check asks about *that* repository. An image outside Artifact
+   Registry, and a sample under `us-docker.pkg.dev/cloudrun/`: not asked about.
+7. A dry run performs the check too.
+8. The second credentials file is gone after success, after a failed check and after a failed roll.
+9. The wrapper workflow passes both new inputs on, and its other inputs are unchanged.
+9a. The wrapper, with either new input set and the stamp `v8.1.0`: its first step fails with the message above,
+    before any login. With the stamp at another version, or both inputs empty: the step does not stop the run.
+9b. An answer that cannot be read stops the run with `could not check` and nothing written: `curl` exiting
+    non-zero, HTTP 200 with an empty body, with a body that is not an object, and a project read without a
+    `projectNumber`. `services_csv: " , "` stops with its message.
+9c. Every `gcr.io` host image gets a notice and no registry call. A `cloudrun` project outside `us-docker` is
+    still checked. Every container of a service is checked, one repository once per project, location and
+    name. The actAs check runs for every service. A bearer token is never on `curl`'s command line.
+
+Prefix:
+
+10. Empty: the payload built is the same as v8.1.0's, from the same secrets.
+11. `STAGE_` with the prefixed secret present: the bundle gets the unprefixed name.
+12. The prefixed secret is missing and the unprefixed one exists: exit 1; the unprefixed *value* appears nowhere,
+    and the message does not say that such a secret exists.
+13. Two missing keys: both listed, in the order of the key list.
+14. `stage_`, `STAGE` and `GITHUB_`: refused with the message. With `payload_source: caller`: refused.
+15. `remove_keys: DB_PASSWORD` with a prefix set: removes `DB_PASSWORD`.

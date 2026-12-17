@@ -145,8 +145,10 @@ def input_cases():
         check(f"input {k} exists with default {v!r}",
               k in inputs and inputs[k].get("default") == v, f"got {inputs.get(k)}")
     check("input env_mount_path exists", "env_mount_path" in inputs)
-    check("deploy job declares no job-level environment (deliberate, see docs)",
-          "environment" not in doc["jobs"]["deploy"])
+    check("deploy job's Environment is exactly the github_environment expression (docs/deploy-cloud-run.md)",
+          doc["jobs"]["deploy"].get("environment") ==
+          "${{ inputs.github_environment != '' && fromJSON(format('{{\"name\":{0},\"deployment\":false}}', "
+          "toJSON(inputs.github_environment))) || null }}")
 
 
 def render_cases():

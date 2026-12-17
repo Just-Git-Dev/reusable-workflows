@@ -115,6 +115,13 @@ on:
         type: number
         required: false
         default: 20
+      github_environment:
+        description: >-
+          The GitHub Environment of the calling repo the job runs in (v8.2.0). Empty = none, as
+          before. It has nothing to do with env_vars.
+        type: string
+        required: false
+        default: ''
     outputs:
       execution:
         description: 'Name of the execution that ran (empty when execute is false or dry_run).'
@@ -141,6 +148,9 @@ jobs:
       id-token: write
     name: ${{ inputs.execute && 'converge · execute' || 'converge only' }} · ${{ inputs.job }}
     runs-on: ubuntu-latest
+    # The calling repo's Environment, or none; the same form as deploy-cloud-run, with GitHub's own
+    # deployment switched off (docs/deploy-cloud-run.md, "Running in a GitHub Environment").
+    environment: ${{ inputs.github_environment != '' && fromJSON(format('{{"name":{0},"deployment":false}}', toJSON(inputs.github_environment))) || null }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     outputs:
       execution: ${{ steps.exec.outputs.execution }}

@@ -41,6 +41,13 @@ inputs:
   service_account:
     description: Service account email to impersonate via WIF.
     required: true
+  run_service_account:
+    description: >-
+      Added in v8.2.0. A second service account, logged in by this action with the same
+      wif_provider, that makes EVERY Cloud Run call (list, describe, update). service_account then
+      only touches Secret Manager. Empty = one account, as before.
+    required: false
+    default: ''
   bundle_secret:
     description: Secret Manager bundle secret name.
     required: false
@@ -95,6 +102,13 @@ inputs:
       the bundle's desired state.
     required: false
     default: deploy/secret-keys.txt
+  secret_name_prefix:
+    description: >-
+      Added in v8.2.0. Read each key named in secret_keys_file from the secret <prefix><KEY>, e.g.
+      STAGE_ makes DB_PASSWORD come from STAGE_DB_PASSWORD. An unprefixed secret is never read. Upper
+      case, ending in an underscore; needs payload_source environment. Empty = off.
+    required: false
+    default: ''
   mode:
     description: >-
       REMOVED in v5. Must be empty; a non-empty value fails the run. The sync is merge-only now:
@@ -173,6 +187,7 @@ runs:
       shell: bash
       env:
         PAYLOAD_SOURCE: ${{ inputs.payload_source }}
+        SECRET_NAME_PREFIX: ${{ inputs.secret_name_prefix }}
       run: '"$GITHUB_ACTION_PATH/validate-payload-source.sh"'
 
     - name: Guard environment branch policy
@@ -203,9 +218,24 @@ runs:
       with:
         workload_identity_provider: ${{ inputs.wif_provider }}
         service_account: ${{ inputs.service_account }}
+        # Without it the login exports GCP_PROJECT from the account's own project, and the
+        # caller's later steps would act on that one.
+        project_id: ${{ inputs.gcp_project }}
 
     - name: Set up gcloud
       uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+    - name: Authenticate the run service account
+      # v8.2.0. A second login of the same auth action. It exports nothing, so the first login stays
+      # the job's default; it only returns the path of a second credentials file, which the scripts
+      # pass to the Cloud Run calls (run_gcloud). The last step of the action deletes that file.
+      id: runlogin
+      if: inputs.run_service_account != ''
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: ${{ inputs.wif_provider }}
+        service_account: ${{ inputs.run_service_account }}
+        export_environment_variables: false
 
     - name: Read payload_json from secrets_json
       id: callerpayload
@@ -225,6 +255,7 @@ runs:
         # leave the step (see the jq filter in build-env-payload.sh).
         ALL_SECRETS_JSON: ${{ inputs.secrets_json }}
         SECRET_KEYS_FILE: ${{ github.workspace }}/.rw-sync-bundle-key/${{ inputs.secret_keys_file }}
+        SECRET_NAME_PREFIX: ${{ inputs.secret_name_prefix }}
       run: '"$GITHUB_ACTION_PATH/build-env-payload.sh"'
 
     - name: Validate payload
@@ -234,6 +265,23 @@ runs:
         STRICT_VALUES: ${{ inputs.strict_values }}
         MIN_VALUE_LEN: ${{ inputs.min_value_length }}
       run: '"$GITHUB_ACTION_PATH/validate-payload.sh"'
+
+    - name: Check the run service account
+      # v8.2.0. Before any write, a dry run too: the run account must hold every Cloud Run permission
+      # the roll and the keep-set scan need. docs/sync-bundle-key.md "The check before any write".
+      if: inputs.run_service_account != ''
+      shell: bash
+      env:
+        GCP_PROJECT: ${{ inputs.gcp_project }}
+        GCP_REGION: ${{ inputs.gcp_region }}
+        SERVICES_CSV: ${{ inputs.services_csv }}
+        RUN_SERVICE_ACCOUNT: ${{ inputs.run_service_account }}
+        RUN_CREDENTIALS_FILE: ${{ steps.runlogin.outputs.credentials_file_path }}
+        # The first login's file, which the auth action exports: the second must be another file.
+        GOOGLE_APPLICATION_CREDENTIALS: ${{ env.GOOGLE_APPLICATION_CREDENTIALS }}
+        # The sync has no bootstrap mode; the same body serves the key pair, which has.
+        BOOTSTRAP: 'false'
+      run: '"$GITHUB_ACTION_PATH/check-run-account.sh"'
 
     - name: Read current bundle (or start empty)
       id: cur
@@ -272,6 +320,8 @@ runs:
         SERVICES_CSV: ${{ inputs.services_csv }}
         NEW_VERSION: ${{ steps.new_version.outputs.new_version }}
         PIN_VERSIONS: ${{ inputs.pin_versions }}
+        RUN_SERVICE_ACCOUNT: ${{ inputs.run_service_account }}
+        RUN_CREDENTIALS_FILE: ${{ steps.runlogin.outputs.credentials_file_path }}
       run: '"$GITHUB_ACTION_PATH/roll-services.sh"'
 
     - name: Disable superseded bundle version(s)
@@ -284,6 +334,8 @@ runs:
         SERVICES_CSV: ${{ inputs.services_csv }}
         KEEP_ENABLED_COUNT: ${{ inputs.keep_enabled_count }}
         NEW_VERSION: ${{ steps.new_version.outputs.new_version }}
+        RUN_SERVICE_ACCOUNT: ${{ inputs.run_service_account }}
+        RUN_CREDENTIALS_FILE: ${{ steps.runlogin.outputs.credentials_file_path }}
       run: '"$GITHUB_ACTION_PATH/disable-superseded.sh"'
 
     - name: Shred local bundle copy
@@ -305,3 +357,13 @@ runs:
         NEW_VERSION: ${{ steps.new_version.outputs.new_version }}
         ROLLED: ${{ steps.roll.outputs.rolled }}
       run: '"$GITHUB_ACTION_PATH/summary.sh"'
+
+    - name: Remove the run service account credentials file
+      # v8.2.0. The last step. The auth action cleans up only a file it exported, and the second login
+      # exports none, so this file is ours to delete, on failure too.
+      if: always() && inputs.run_service_account != ''
+      shell: bash
+      env:
+        RUN_SERVICE_ACCOUNT: ${{ inputs.run_service_account }}
+        RUN_CREDENTIALS_FILE: ${{ steps.runlogin.outputs.credentials_file_path }}
+      run: '"$GITHUB_ACTION_PATH/cleanup-run-credentials.sh"'

@@ -51,6 +51,13 @@ on:
         description: 'Service account email to impersonate via WIF.'
         type: string
         required: true
+      run_service_account:
+        description: >-
+          Added in v8.2.0. A second service account, same wif_provider, that makes every Cloud Run
+          call; service_account then only touches Secret Manager. Empty = one account, as before.
+        type: string
+        required: false
+        default: ''
       bundle_secret:
         description: 'Secret Manager bundle secret name.'
         type: string
@@ -126,6 +133,14 @@ on:
         type: string
         required: false
         default: 'deploy/secret-keys.txt'
+      secret_name_prefix:
+        description: >-
+          Added in v8.2.0. Read each listed key from the secret <prefix><KEY>, e.g. STAGE_ makes
+          DB_PASSWORD come from STAGE_DB_PASSWORD; an unprefixed secret is never read. Upper case,
+          ending in an underscore; needs payload_source environment. Empty = off.
+        type: string
+        required: false
+        default: ''
       remove_keys:
         description: >-
           CSV of key names to remove from the bundle. The only way a key leaves it (the sync is
@@ -215,6 +230,23 @@ jobs:
       # action.yml). The ref is REMOTE on purpose: `./actions/...` would resolve to the CALLER's
       # repo. scripts/stamp_version.py rewrites the vX.Y.Z at release. The action warns that it
       # cannot see this job's concurrency group; the group is declared above.
+      # v8.2.0. This workflow pins the action of the LAST release until the next release moves the pin.
+      # An action that lacks run_service_account or secret_name_prefix would ignore them with only a
+      # warning: one login would make every Cloud Run call and the prefix would not be applied. So a
+      # copy still stamped v8.1.0 refuses them, before any login. docs/sync-bundle-key.md
+      # "Trying the new inputs before the release".
+      - name: Refuse the new inputs while the action pin is v8.1.0
+        if: inputs.run_service_account != '' || inputs.secret_name_prefix != ''
+        shell: bash
+        env:
+          RUN_SERVICE_ACCOUNT: ${{ inputs.run_service_account }}
+          SECRET_NAME_PREFIX: ${{ inputs.secret_name_prefix }}
+        run: |
+          if [ "$WORKFLOW_VERSION" = "v8.1.0" ]; then
+            echo "::error::run_service_account or secret_name_prefix is set, but this copy of the workflow still calls the action of v8.1.0, which does not have it. Use a release tag, or call the composite action by its commit. Nothing was done."
+            exit 1
+          fi
+
       - name: Sync keys into the bundle
         id: sync
         uses: Just-Git-Dev/reusable-workflows/actions/sync-bundle-key@a506a389f693a3aa09c4d4e90cc2a33818aae287  # v8.1.0
@@ -226,6 +258,7 @@ jobs:
           gcp_region: ${{ inputs.gcp_region }}
           wif_provider: ${{ inputs.wif_provider }}
           service_account: ${{ inputs.service_account }}
+          run_service_account: ${{ inputs.run_service_account }}
           bundle_secret: ${{ inputs.bundle_secret }}
           mount_path: ${{ inputs.mount_path }}
           services_csv: ${{ inputs.services_csv }}
@@ -237,6 +270,7 @@ jobs:
           require_branch_policy: ${{ inputs.require_branch_policy }}
           payload_source: ${{ inputs.payload_source }}
           secret_keys_file: ${{ inputs.secret_keys_file }}
+          secret_name_prefix: ${{ inputs.secret_name_prefix }}
           remove_keys: ${{ inputs.remove_keys }}
           pin_versions: ${{ inputs.pin_versions }}
           keep_enabled_count: ${{ inputs.keep_enabled_count }}

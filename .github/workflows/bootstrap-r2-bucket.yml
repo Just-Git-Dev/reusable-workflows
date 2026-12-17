@@ -4,6 +4,8 @@ name: Bootstrap Cloudflare R2 public bucket (reusable)
 # on the caller's zone serves it, the r2.dev managed public URL is OFF, and a real object round
 # trip through the public address proves the path works. Idempotent: a second run changes
 # nothing and says so. Spec: docs/bootstrap-r2-bucket.md.
+# mode: private (v8.2.0) makes a bucket with no public address: no domain, no zone, no probe; it
+# reports a custom domain or an r2.dev URL and never removes one, and needs only the R2 permission.
 #
 # Cloudflare API token (account-scoped):
 #   Workers R2 Storage: Edit                      (bucket, its domains, the probe object)
@@ -20,14 +22,21 @@ on:
         description: 'Bucket name: 3-63 chars, lower-case letters, digits, hyphens.'
         type: string
         required: true
+      mode:
+        description: 'public | private. private makes a bucket with no public address: no domain, no zone, no probe (v8.2.0).'
+        type: string
+        required: false
+        default: 'public'
       custom_domain:
-        description: 'Hostname to serve the bucket on, e.g. downloads.example.com.'
+        description: 'Hostname to serve the bucket on, e.g. downloads.example.com. Required with mode public, empty with private.'
         type: string
-        required: true
+        required: false
+        default: ''
       zone_id:
-        description: 'Id of the zone that owns custom_domain (32 hex characters).'
+        description: 'Id of the zone that owns custom_domain (32 hex characters). Required with mode public, empty with private.'
         type: string
-        required: true
+        required: false
+        default: ''
       jurisdiction:
         description: 'default | eu | us | fedramp | fedramp-high. Fixed at bucket creation.'
         type: string
@@ -94,11 +103,14 @@ jobs:
     outputs:
       changed: ${{ steps.summary.outputs.changed }}
       bucket_created: ${{ steps.bucket.outputs.bucket_created }}
-      domain_attached: ${{ steps.domain.outputs.domain_attached }}
+      # The domain step is skipped in private mode, so its output is empty there: that is "false".
+      # In public mode it is the step's own output, so a failed bucket step leaves it empty, as in v8.1.0.
+      domain_attached: ${{ inputs.mode == 'private' && 'false' || steps.domain.outputs.domain_attached }}
       public_url: ${{ steps.summary.outputs.public_url }}
     steps:
       - name: Validate the inputs
         env:
+          MODE:          ${{ inputs.mode }}
           ACCOUNT_ID:    ${{ inputs.account_id }}
           BUCKET:        ${{ inputs.bucket_name }}
           DOMAIN:        ${{ inputs.custom_domain }}
@@ -109,19 +121,36 @@ jobs:
           PROBE_POLL:    ${{ inputs.probe_poll_seconds }}
         run: |
           fail() { echo "::error::$1" >&2; exit 1; }
+          # An unset MODE is public; an empty one is refused.
+          mode="${MODE-public}"
+          case "$mode" in public|private) ;;
+            *) fail "mode must be public or private (got '$mode')." ;; esac
           [[ "$ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || fail "account_id must be 32 hex characters."
-          [[ "$ZONE_ID" =~ ^[0-9a-f]{32}$ ]]    || fail "zone_id must be 32 hex characters."
+          if [ "$mode" = private ]; then
+            { [ -z "$DOMAIN" ] && [ -z "$ZONE_ID" ]; } \
+              || fail "custom_domain and zone_id must be empty with mode: private."
+          else
+            [ -n "$DOMAIN" ]  || fail "custom_domain is required with mode: public."
+            [ -n "$ZONE_ID" ] || fail "zone_id is required with mode: public."
+            [[ "$ZONE_ID" =~ ^[0-9a-f]{32}$ ]] || fail "zone_id must be 32 hex characters."
+          fi
           [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] \
             || fail "bucket_name must be 3-63 chars: lower-case letters, digits, hyphens, not starting or ending with a hyphen."
-          [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ && "$DOMAIN" == *.* ]] \
-            || fail "custom_domain must be a bare hostname (no scheme, path or port), e.g. downloads.example.com."
+          if [ "$mode" = public ]; then
+            [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ && "$DOMAIN" == *.* ]] \
+              || fail "custom_domain must be a bare hostname (no scheme, path or port), e.g. downloads.example.com."
+          fi
           case "$JURISDICTION" in default|eu|us|fedramp|fedramp-high) ;;
             *) fail "jurisdiction must be default, eu, us, fedramp or fedramp-high." ;; esac
           case "$LOCATION_HINT" in ''|apac|eeur|enam|weur|wnam|oc) ;;
             *) fail "location_hint must be empty or one of apac, eeur, enam, weur, wnam, oc." ;; esac
           [[ "$PROBE_TIMEOUT" =~ ^[0-9]+$ ]] || fail "probe_timeout_seconds must be a whole number."
           [[ "$PROBE_POLL" =~ ^[0-9]+$ ]]    || fail "probe_poll_seconds must be a whole number."
-          echo "Bucket $BUCKET on $DOMAIN (jurisdiction $JURISDICTION) validated."
+          if [ "$mode" = private ]; then
+            echo "Private bucket $BUCKET (jurisdiction $JURISDICTION) validated."
+          else
+            echo "Bucket $BUCKET on $DOMAIN (jurisdiction $JURISDICTION) validated."
+          fi
 
       - name: Ensure the bucket
         id: bucket
@@ -162,6 +191,7 @@ jobs:
 
       - name: Ensure the custom domain
         id: domain
+        if: inputs.mode != 'private'
         env:
           ACCOUNT_ID:   ${{ inputs.account_id }}
           BUCKET:       ${{ inputs.bucket_name }}
@@ -206,6 +236,7 @@ jobs:
 
       - name: Ensure r2.dev is off
         id: managed
+        if: inputs.mode != 'private'
         env:
           ACCOUNT_ID:   ${{ inputs.account_id }}
           BUCKET:       ${{ inputs.bucket_name }}
@@ -236,7 +267,53 @@ jobs:
             echo "managed_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Private mode: report a public address, never remove one (docs/bootstrap-r2-bucket.md).
+      # Both checks run and both are reported before the run stops; an answer that cannot be read is a failure.
+      - name: Check the bucket is private
+        if: inputs.mode == 'private'
+        env:
+          ACCOUNT_ID:   ${{ inputs.account_id }}
+          BUCKET:       ${{ inputs.bucket_name }}
+          JURISDICTION: ${{ inputs.jurisdiction }}
+          CF_API_TOKEN: ${{ secrets.cloudflare_api_token }}
+        run: |
+          api="https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/r2/buckets/${BUCKET}/domains"
+          RESP=$(mktemp)
+          hdr=(-H "Authorization: Bearer $CF_API_TOKEN")
+          [ "$JURISDICTION" = default ] || hdr+=(-H "cf-r2-jurisdiction: $JURISDICTION")
+          cf() {
+            CODE=$(curl -sS -o "$RESP" -w '%{http_code}' --max-time 60 -X GET "${hdr[@]}" "$1") || CODE=000
+          }
+          ok() { [[ "$CODE" == 2* ]] && [ "$(jq -r '.success // false' "$RESP" 2>/dev/null)" = true ]; }
+          bad() { echo "::error::$1 (HTTP $CODE)" >&2; jq -c '.errors // .' "$RESP" >&2 2>/dev/null || cat "$RESP" >&2; failed=1; }
+          cannot() { echo "::error::could not tell whether bucket $BUCKET is private: Cloudflare's answer has no $1." >&2; failed=1; }
+          failed=0
+
+          cf "$api/custom"
+          if ! ok; then
+            bad "Listing custom domains of $BUCKET failed"
+          elif ! jq -e '.result.domains | type == "array"' "$RESP" >/dev/null 2>&1; then
+            cannot "domains list"
+          elif [ "$(jq -r '.result.domains | length' "$RESP")" -gt 0 ]; then
+            echo "::error::bucket $BUCKET is meant to be private but has custom domain(s): $(jq -r '[.result.domains[] | (.domain? // "?")] | join(", ")' "$RESP"). Detach them in the Cloudflare dashboard (R2 → $BUCKET → Settings → Custom Domains), then re-run." >&2
+            failed=1
+          fi
+
+          cf "$api/managed"
+          if ! ok; then
+            bad "Reading the r2.dev setting of $BUCKET failed"
+          elif ! jq -e '.result.enabled | type == "boolean"' "$RESP" >/dev/null 2>&1; then
+            cannot "enabled field"
+          elif [ "$(jq -r '.result.enabled' "$RESP")" = true ]; then
+            echo "::error::bucket $BUCKET is meant to be private but its r2.dev public URL is on. Switch it off in the Cloudflare dashboard (R2 → $BUCKET → Settings → Public Development URL), then re-run." >&2
+            failed=1
+          fi
+
+          [ "$failed" = 0 ] || exit 1
+          echo "Bucket $BUCKET has no custom domain and its r2.dev public URL is off."
+
       - name: Probe the public path
+        if: inputs.mode != 'private'
         env:
           ACCOUNT_ID:    ${{ inputs.account_id }}
           BUCKET:        ${{ inputs.bucket_name }}
@@ -317,12 +394,31 @@ jobs:
       - name: Summary
         id: summary
         env:
+          MODE:           ${{ inputs.mode }}
           DOMAIN:         ${{ inputs.custom_domain }}
           BUCKET:         ${{ inputs.bucket_name }}
           BUCKET_CREATED: ${{ steps.bucket.outputs.bucket_created }}
           DOMAIN_ATTACHED: ${{ steps.domain.outputs.domain_attached }}
           MANAGED_CHANGED: ${{ steps.managed.outputs.managed_changed }}
         run: |
+          if [ "${MODE-public}" = private ]; then
+            # changed equals bucket_created; there is no domain and no public address.
+            {
+              echo "changed=$BUCKET_CREATED"
+              echo "public_url="
+            } >> "$GITHUB_OUTPUT"
+            {
+              echo "### R2 bucket \`$BUCKET\` (private)"
+              echo
+              echo "| Check | Result |"
+              echo "|---|---|"
+              echo "| Bucket | $([ "$BUCKET_CREATED" = true ] && echo created || echo 'already present') |"
+              echo "| Custom domains | none |"
+              echo "| r2.dev public URL | off |"
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            if [ "$BUCKET_CREATED" = true ]; then echo "Converged: changes were made."; else echo "Nothing changed."; fi
+            exit 0
+          fi
           changed=false
           { [ "$BUCKET_CREATED" = true ] || [ "$DOMAIN_ATTACHED" = true ] || [ "$MANAGED_CHANGED" = true ]; } && changed=true
           dom=$(tr '[:upper:]' '[:lower:]' <<<"$DOMAIN")

@@ -324,6 +324,35 @@ jobs:
       - name: Run concurrency-group tests
         run: make concurrency-groups
 
+  # The slow half of the step-body tests, beside `step-bodies` so that neither job nears its limit:
+  # in one job they hit the 10 minutes (run 50008015054). About 4 minutes, most of it waits.
+  step-bodies-ops:
+    name: step bodies, ops workflows (stubbed commands)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # same reason as step-bodies
+          persist-credentials: false
+
+      # run_deploy_split_tests.py lints the example workflow of docs/deploy-cloud-run.md.
+      - name: install pinned actionlint  # same pin as the lint job
+        shell: bash
+        env:
+          AL_VERSION: 1.7.12
+          AL_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/al.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${AL_VERSION}/actionlint_${AL_VERSION}_linux_amd64.tar.gz"
+          echo "${AL_SHA256}  $RUNNER_TEMP/al.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/actionlint-${AL_VERSION}"
+          tar -xzf "$RUNNER_TEMP/al.tar.gz" -C "$RUNNER_TEMP/actionlint-${AL_VERSION}" actionlint
+          echo "$RUNNER_TEMP/actionlint-${AL_VERSION}" >> "$GITHUB_PATH"
+
+      - name: Run the ops workflows' step-body tests
+        run: make step-bodies-ops
+
   step-bodies:
     name: step bodies (stubbed commands)
     runs-on: ubuntu-latest
@@ -810,6 +839,7 @@ jobs:
     needs:
       [lint, catalog, docs-coverage, version-sweep, v1-alias-frozen, doc-examples, plan-fixtures,
        secret-plan-fixtures, repos-plan-fixtures, concurrency-groups, step-bodies,
+       step-bodies-ops,
        image-identity-record-classic, image-identity-verify-containerd,
        image-identity-record-containerd, image-identity-verify-classic, alertgen,
        ci-gate, preflight-suite, secrets-selftest, k8s-live, buildx-live]

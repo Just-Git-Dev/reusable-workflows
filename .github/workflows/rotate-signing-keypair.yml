@@ -42,6 +42,20 @@ on:
         description: 'Service account email to impersonate via WIF.'
         type: string
         required: true
+      run_service_account:
+        description: >-
+          Added in v8.2.0. A second service account, same wif_provider, that makes every Cloud Run
+          call; service_account then only touches Secret Manager. Empty = one account, as before.
+        type: string
+        required: false
+        default: ''
+      environment:
+        description: >-
+          Added in v8.2.0. GitHub environment of the calling repo that the job runs in, so an account
+          that may be used only from an environment can log in. Empty = no environment, as before.
+        type: string
+        required: false
+        default: ''
       bundle_secret:
         description: 'Secret Manager bundle secret name (dotenv blob mounted into Cloud Run).'
         type: string
@@ -153,6 +167,7 @@ jobs:
       id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment: ${{ inputs.environment != '' && inputs.environment || null }}
     defaults:
       run:
         shell: bash
@@ -179,9 +194,207 @@ jobs:
         with:
           workload_identity_provider: ${{ inputs.wif_provider }}
           service_account:            ${{ inputs.service_account }}
+          # Without it the action takes the project from the account's e-mail and exports it as
+          # GCP_PROJECT, which beats the job-level value: the rotation would run in the account's project.
+          project_id:                 ${{ inputs.gcp_project }}
 
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Authenticate the run service account
+        # v8.2.0. A second login of the same auth action. It exports nothing, so the first login stays
+        # the job's default; it only returns the path of a second credentials file, which the Cloud Run
+        # calls use (run_gcloud). The last step deletes that file.
+        id: runlogin
+        if: inputs.run_service_account != ''
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ inputs.wif_provider }}
+          service_account:            ${{ inputs.run_service_account }}
+          export_environment_variables: false
+
+      - name: Check the run service account
+        # v8.2.0. Before a key is generated or anything is written, a dry run too: the run account must
+        # hold every Cloud Run permission the roll and the keep-set scan need. The body is the sync
+        # action's check-run-account.sh, byte for byte (tests/run_two_logins_tests.py).
+        if: inputs.run_service_account != ''
+        env:
+          RUN_SERVICE_ACCOUNT: ${{ inputs.run_service_account }}
+          RUN_CREDENTIALS_FILE: ${{ steps.runlogin.outputs.credentials_file_path }}
+          # The first login's file, which the auth action exports: the second must be another file.
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ env.GOOGLE_APPLICATION_CREDENTIALS }}
+        run: |
+          # Every Cloud Run call goes through this function. With run_service_account set (RUN_SERVICE_ACCOUNT)
+          # it runs under the second login's credentials file for that one command and never falls back to the
+          # first login. Empty = plain gcloud, as before v8.2.0. docs/sync-bundle-key.md "Two logins".
+          # 0 when run_service_account is not in use or its credentials file is there. Otherwise prints the error
+          # on stdout and returns 1. Called first by roll, keep-set and undo, because their gcloud calls send
+          # stderr to files and would hide the message.
+          run_login_ready() {
+            [ -n "${RUN_SERVICE_ACCOUNT:-}" ] || return 0
+            if [ -z "${RUN_CREDENTIALS_FILE:-}" ] || [ ! -s "$RUN_CREDENTIALS_FILE" ]; then
+              echo "::error::run_service_account is set but its credentials file is missing. Refusing to use service_account for a Cloud Run call."
+              return 1
+            fi
+          }
+          run_gcloud() {
+            if [ -z "${RUN_SERVICE_ACCOUNT:-}" ]; then
+              gcloud "$@"
+              return
+            fi
+            run_login_ready >&2 || return 1
+            CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$RUN_CREDENTIALS_FILE" gcloud "$@"
+          }
+
+          # The two logins must not share one credentials file: the second would overwrite the first.
+          if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ] && [ "${RUN_CREDENTIALS_FILE:-}" = "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
+            echo "::error::run_service_account's credentials file is the same file as service_account's. Refusing: the two logins must not share one. Nothing was written."
+            exit 1
+          fi
+
+          # The token comes from the run account's file and goes to curl through its config on stdin, never
+          # through argv, and is never printed.
+          TOKEN=$(run_gcloud auth print-access-token) || exit 1
+          if [ -z "$TOKEN" ]; then
+            echo "::error::could not get an access token for run_service_account ${RUN_SERVICE_ACCOUNT}. Nothing was written."
+            exit 1
+          fi
+          RESP=$(mktemp)
+          trap 'rm -f "$RESP"' EXIT
+          API_CODE=""
+          # api METHOD URL [JSON]: the HTTP status lands in API_CODE, the body in $RESP.
+          api() {
+            : > "$RESP"
+            if [ -n "${3:-}" ]; then
+              API_CODE=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
+                | curl -sS --max-time 30 --retry 2 -K - -X "$1" -H 'Content-Type: application/json' --data "$3" \
+                    -o "$RESP" -w '%{http_code}' "$2") || API_CODE=000
+            else
+              API_CODE=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
+                | curl -sS --max-time 30 --retry 2 -K - -X "$1" -o "$RESP" -w '%{http_code}' "$2") || API_CODE=000
+            fi
+            # A 200 whose body is not a JSON object (empty, text, a list, null) is a failed read, never "nothing
+            # missing": the code is changed so the callers' "not 200" branch stops the run and prints it.
+            if [ "$API_CODE" = "200" ] && ! jq -e 'type == "object"' "$RESP" > /dev/null 2>&1; then
+              API_CODE="200, answer not readable"
+            fi
+          }
+
+          ERRORS=0
+          EXAMINED=0
+          # check_perms URL LABEL PERMISSION...: one testIamPermissions call; prints each gap, counts it.
+          check_perms() {
+            local url="$1" label="$2" want body missing
+            shift 2
+            want=$(printf '%s\n' "$@" | jq -R . | jq -sc .)
+            body=$(jq -nc --argjson p "$want" '{permissions: $p}')
+            api POST "${url}:testIamPermissions" "$body"
+            EXAMINED=$((EXAMINED + 1))
+            if [ "$API_CODE" != "200" ]; then
+              echo "::error::could not check run_service_account ${RUN_SERVICE_ACCOUNT} on ${label} (HTTP ${API_CODE}). Nothing was written."
+              ERRORS=$((ERRORS + 1))
+              return 0
+            fi
+            missing=$(jq -r --argjson p "$want" '($p - (.permissions // [])) | join(", ")' "$RESP")
+            if [ -n "$missing" ]; then
+              echo "::error::run_service_account ${RUN_SERVICE_ACCOUNT} lacks ${missing} on ${label}. Nothing was written."
+              ERRORS=$((ERRORS + 1))
+            fi
+          }
+
+          CRM="https://cloudresourcemanager.googleapis.com/v1/projects/${GCP_PROJECT}"
+          # The keep-set scan lists and reads services, jobs and revisions across the whole project.
+          check_perms "$CRM" "projects/${GCP_PROJECT}" \
+            run.services.list run.services.get run.jobs.list run.jobs.get run.revisions.list run.revisions.get
+
+          PROJECT_NUMBER=""
+          SEEN_REPOS=" "
+          IFS=',' read -ra SERVICES <<< "$SERVICES_CSV"
+          NAMED=0
+          for svc in "${SERVICES[@]}"; do
+            svc="${svc#"${svc%%[![:space:]]*}"}"   # ltrim
+            svc="${svc%"${svc##*[![:space:]]}"}"   # rtrim
+            [ -z "$svc" ] && continue
+            NAMED=$((NAMED + 1))
+            SVC_URL="https://run.googleapis.com/v2/projects/${GCP_PROJECT}/locations/${GCP_REGION}/services/${svc}"
+            SVC_LABEL="projects/${GCP_PROJECT}/locations/${GCP_REGION}/services/${svc}"
+            api GET "$SVC_URL"
+            EXAMINED=$((EXAMINED + 1))
+            if [ "$API_CODE" = "404" ]; then
+              if [ "${BOOTSTRAP:-false}" = "true" ]; then
+                echo "::warning::service ${svc} not found in ${GCP_PROJECT}/${GCP_REGION}; skipped during bootstrap."
+              else
+                echo "::error::service ${svc} not found in ${GCP_PROJECT}/${GCP_REGION}. Nothing was written."
+                ERRORS=$((ERRORS + 1))
+              fi
+              continue
+            fi
+            if [ "$API_CODE" != "200" ]; then
+              echo "::error::could not check run_service_account ${RUN_SERVICE_ACCOUNT} on ${SVC_LABEL} (HTTP ${API_CODE}). Nothing was written."
+              ERRORS=$((ERRORS + 1))
+              continue
+            fi
+            SVC_SA=$(jq -r '.template.serviceAccount // ""' "$RESP")
+            IMAGES=$(jq -r '[.template.containers[]?.image // empty] | unique | .[]' "$RESP")
+            # The roll makes a new revision, and Cloud Run then checks the account that asked for it.
+            check_perms "$SVC_URL" "$SVC_LABEL" run.services.update
+            if [ -z "$SVC_SA" ]; then
+              # No account named on the service: Cloud Run runs it as the project's default compute account.
+              if [ -z "$PROJECT_NUMBER" ]; then
+                api GET "$CRM"
+                EXAMINED=$((EXAMINED + 1))
+                if [ "$API_CODE" != "200" ]; then
+                  echo "::error::could not check run_service_account ${RUN_SERVICE_ACCOUNT} on projects/${GCP_PROJECT} (HTTP ${API_CODE}). Nothing was written."
+                  ERRORS=$((ERRORS + 1))
+                else
+                  PROJECT_NUMBER=$(jq -r '.projectNumber // ""' "$RESP")
+                  if [ -z "$PROJECT_NUMBER" ]; then
+                    echo "::error::could not check run_service_account ${RUN_SERVICE_ACCOUNT} on projects/${GCP_PROJECT} (HTTP 200, answer not readable). Nothing was written."
+                    ERRORS=$((ERRORS + 1))
+                  fi
+                fi
+              fi
+              [ -n "$PROJECT_NUMBER" ] && SVC_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+            fi
+            if [ -n "$SVC_SA" ]; then
+              check_perms "https://iam.googleapis.com/v1/projects/-/serviceAccounts/${SVC_SA}" \
+                "projects/-/serviceAccounts/${SVC_SA}" iam.serviceAccounts.actAs
+            fi
+            # Reading the image again: only Artifact Registry images, and not Google's public samples.
+            while IFS= read -r img; do
+              [ -n "$img" ] || continue
+              if [[ "$img" =~ ^([a-z0-9-]+)-docker\.pkg\.dev/([^/]+)/([^/]+)/ ]]; then
+                loc="${BASH_REMATCH[1]}"; proj="${BASH_REMATCH[2]}"; repo="${BASH_REMATCH[3]}"
+                [ "$loc" = "us" ] && [ "$proj" = "cloudrun" ] && continue
+                key="${proj}/${loc}/${repo}"
+                case "$SEEN_REPOS" in *" $key "*) continue ;; esac
+                SEEN_REPOS="${SEEN_REPOS}${key} "
+                res="projects/${proj}/locations/${loc}/repositories/${repo}"
+                check_perms "https://artifactregistry.googleapis.com/v1/${res}" "$res" \
+                  artifactregistry.repositories.downloadArtifacts
+              else
+                # gcr.io hosts can be Artifact Registry repositories, but the check does not map them: say so.
+                echo "::notice::image ${img} of service ${svc} is not checked: not an Artifact Registry host the check reads."
+              fi
+            done <<< "$IMAGES"
+          done
+
+          # The roll refuses an empty list after the write: stop here, before it. Bootstrap mode lets the roll
+          # continue with a warning, so the check does the same.
+          if [ "$NAMED" -eq 0 ]; then
+            if [ "${BOOTSTRAP:-false}" = "true" ]; then
+              echo "::warning::services_csv holds no service name."
+            else
+              echo "::error::services_csv holds no service name. Nothing was written."
+              ERRORS=$((ERRORS + 1))
+            fi
+          fi
+
+          if [ "$ERRORS" -gt 0 ]; then
+            echo "run_service_account ${RUN_SERVICE_ACCOUNT}: ${ERRORS} gap(s) in ${EXAMINED} resource(s) examined. Stopping before any write."
+            exit 1
+          fi
+          echo "run_service_account ${RUN_SERVICE_ACCOUNT} passed: examined ${EXAMINED} resource(s)."
 
       - name: Generate RSA keypair + key id
         id: gen
@@ -268,7 +481,33 @@ jobs:
         env:
           NEW_VERSION: ${{ steps.new_version.outputs.new_version }}
           PIN_VERSIONS: ${{ inputs.pin_versions }}
+          RUN_SERVICE_ACCOUNT: ${{ inputs.run_service_account }}
+          RUN_CREDENTIALS_FILE: ${{ steps.runlogin.outputs.credentials_file_path }}
         run: |
+          # Every Cloud Run call goes through this function. With run_service_account set (RUN_SERVICE_ACCOUNT)
+          # it runs under the second login's credentials file for that one command and never falls back to the
+          # first login. Empty = plain gcloud, as before v8.2.0. docs/sync-bundle-key.md "Two logins".
+          # 0 when run_service_account is not in use or its credentials file is there. Otherwise prints the error
+          # on stdout and returns 1. Called first by roll, keep-set and undo, because their gcloud calls send
+          # stderr to files and would hide the message.
+          run_login_ready() {
+            [ -n "${RUN_SERVICE_ACCOUNT:-}" ] || return 0
+            if [ -z "${RUN_CREDENTIALS_FILE:-}" ] || [ ! -s "$RUN_CREDENTIALS_FILE" ]; then
+              echo "::error::run_service_account is set but its credentials file is missing. Refusing to use service_account for a Cloud Run call."
+              return 1
+            fi
+          }
+          run_gcloud() {
+            if [ -z "${RUN_SERVICE_ACCOUNT:-}" ]; then
+              gcloud "$@"
+              return
+            fi
+            run_login_ready >&2 || return 1
+            CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$RUN_CREDENTIALS_FILE" gcloud "$@"
+          }
+
+          run_login_ready || exit 1
+
           # `value(name)` may return a full resource path; the mount wants the number.
           NEW_VERSION="${NEW_VERSION##*/}"
           if [ "$PIN_VERSIONS" = "true" ]; then
@@ -289,7 +528,7 @@ jobs:
             svc="${svc#"${svc%%[![:space:]]*}"}"   # ltrim
             svc="${svc%"${svc##*[![:space:]]}"}"   # rtrim
             [ -z "$svc" ] && continue
-            if gcloud run services update "$svc" \
+            if run_gcloud run services update "$svc" \
                  --region="$GCP_REGION" \
                  --project="$GCP_PROJECT" \
                  --update-secrets="${MOUNT_PATH}=${SECRET_REF}" \
@@ -337,7 +576,31 @@ jobs:
         env:
           NEW_VERSION: ${{ steps.new_version.outputs.new_version }}
           CUR_VERSION: ${{ steps.cur.outputs.current_version }}
+          RUN_SERVICE_ACCOUNT: ${{ inputs.run_service_account }}
+          RUN_CREDENTIALS_FILE: ${{ steps.runlogin.outputs.credentials_file_path }}
         run: |
+          # Every Cloud Run call goes through this function. With run_service_account set (RUN_SERVICE_ACCOUNT)
+          # it runs under the second login's credentials file for that one command and never falls back to the
+          # first login. Empty = plain gcloud, as before v8.2.0. docs/sync-bundle-key.md "Two logins".
+          # 0 when run_service_account is not in use or its credentials file is there. Otherwise prints the error
+          # on stdout and returns 1. Called first by roll, keep-set and undo, because their gcloud calls send
+          # stderr to files and would hide the message.
+          run_login_ready() {
+            [ -n "${RUN_SERVICE_ACCOUNT:-}" ] || return 0
+            if [ -z "${RUN_CREDENTIALS_FILE:-}" ] || [ ! -s "$RUN_CREDENTIALS_FILE" ]; then
+              echo "::error::run_service_account is set but its credentials file is missing. Refusing to use service_account for a Cloud Run call."
+              return 1
+            fi
+          }
+          run_gcloud() {
+            if [ -z "${RUN_SERVICE_ACCOUNT:-}" ]; then
+              gcloud "$@"
+              return
+            fi
+            run_login_ready >&2 || return 1
+            CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$RUN_CREDENTIALS_FILE" gcloud "$@"
+          }
+
           NEW_VERSION="${NEW_VERSION##*/}"
           CUR_VERSION="${CUR_VERSION##*/}"
           echo "::warning::Rotation failed before the signer moved over — restoring ${BUNDLE_SECRET} latest to version ${CUR_VERSION}."
@@ -374,9 +637,9 @@ jobs:
             svc="${svc#"${svc%%[![:space:]]*}"}"   # ltrim
             svc="${svc%"${svc##*[![:space:]]}"}"   # rtrim
             [ -z "$svc" ] && continue
-            if ! gcloud --project="$GCP_PROJECT" run services describe "$svc" \
+            if ! run_gcloud --project="$GCP_PROJECT" run services describe "$svc" \
                   --region="$GCP_REGION" --format=json </dev/null > /tmp/service.json \
-               || ! gcloud --project="$GCP_PROJECT" run revisions list --service="$svc" \
+               || ! run_gcloud --project="$GCP_PROJECT" run revisions list --service="$svc" \
                   --region="$GCP_REGION" --sort-by=~metadata.creationTimestamp --limit=50 \
                   --format=json </dev/null > /tmp/revisions.json; then
               echo "::error::Could not read ${svc}'s revisions — leaving version ${NEW_VERSION} ENABLED (cannot prove nothing pins it). Manual intervention needed."
@@ -401,7 +664,7 @@ jobs:
                     | (.revisionName // $ready))' /tmp/service.json | grep -v '^$' | sort -u > /tmp/live.txt || true
             while read -r rev; do
               [ -n "$rev" ] || continue
-              if ! gcloud --project="$GCP_PROJECT" run revisions describe "$rev" \
+              if ! run_gcloud --project="$GCP_PROJECT" run revisions describe "$rev" \
                     --region="$GCP_REGION" --format=json </dev/null > /tmp/rev.json; then
                 echo "::error::Could not read revision ${rev} of ${svc} — leaving version ${NEW_VERSION} ENABLED (cannot prove nothing pins it). Manual intervention needed."
                 exit 1
@@ -444,7 +707,33 @@ jobs:
         env:
           KEEP_ENABLED_COUNT: ${{ inputs.keep_enabled_count }}
           NEW_VERSION: ${{ steps.new_version.outputs.new_version }}
+          RUN_SERVICE_ACCOUNT: ${{ inputs.run_service_account }}
+          RUN_CREDENTIALS_FILE: ${{ steps.runlogin.outputs.credentials_file_path }}
         run: |
+          # Every Cloud Run call goes through this function. With run_service_account set (RUN_SERVICE_ACCOUNT)
+          # it runs under the second login's credentials file for that one command and never falls back to the
+          # first login. Empty = plain gcloud, as before v8.2.0. docs/sync-bundle-key.md "Two logins".
+          # 0 when run_service_account is not in use or its credentials file is there. Otherwise prints the error
+          # on stdout and returns 1. Called first by roll, keep-set and undo, because their gcloud calls send
+          # stderr to files and would hide the message.
+          run_login_ready() {
+            [ -n "${RUN_SERVICE_ACCOUNT:-}" ] || return 0
+            if [ -z "${RUN_CREDENTIALS_FILE:-}" ] || [ ! -s "$RUN_CREDENTIALS_FILE" ]; then
+              echo "::error::run_service_account is set but its credentials file is missing. Refusing to use service_account for a Cloud Run call."
+              return 1
+            fi
+          }
+          run_gcloud() {
+            if [ -z "${RUN_SERVICE_ACCOUNT:-}" ]; then
+              gcloud "$@"
+              return
+            fi
+            run_login_ready >&2 || return 1
+            CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$RUN_CREDENTIALS_FILE" gcloud "$@"
+          }
+
+          run_login_ready || exit 1
+
           case "$KEEP_ENABLED_COUNT" in
             ''|*[!0-9]*)
               echo "::error::keep_enabled_count must be a non-negative integer (got '$KEEP_ENABLED_COUNT')."
@@ -490,7 +779,7 @@ jobs:
                          | select(.name == $s) | .key | tostring | sub("^.*/"; "")] );'
           # No --region: list every region the project uses; the label carries each one's region.
           LOC='metadata.labels."cloud.googleapis.com/location"'
-          gcloud --project="$GCP_PROJECT" run services list \
+          run_gcloud --project="$GCP_PROJECT" run services list \
             --format="value(metadata.name,${LOC})" </dev/null > /tmp/consumers.raw 2> /tmp/consumers.err
           # An all-region list that skipped a region ("did not respond ... may be incomplete") would
           # hide that region's consumers from the keep-set: refuse, disable nothing.
@@ -510,10 +799,10 @@ jobs:
             /tmp/consumers.raw | sort -u > /tmp/consumers.txt
           while IFS=$'\t' read -r svc reg; do
             [ -n "$svc" ] || continue
-            gcloud --project="$GCP_PROJECT" run services describe "$svc" \
+            run_gcloud --project="$GCP_PROJECT" run services describe "$svc" \
               --region="$reg" --format=json </dev/null > /tmp/service.json
             [ -s /tmp/service.json ] || echo '{}' > /tmp/service.json
-            gcloud --project="$GCP_PROJECT" run revisions list --service="$svc" \
+            run_gcloud --project="$GCP_PROJECT" run revisions list --service="$svc" \
               --region="$reg" \
               --sort-by=~metadata.creationTimestamp --limit=50 --format=json \
               </dev/null > /tmp/revisions.json
@@ -533,7 +822,7 @@ jobs:
                    | select(. != "")' /tmp/service.json | sort -u > /tmp/live.txt
             while read -r rev; do
               [ -n "$rev" ] || continue
-              gcloud --project="$GCP_PROJECT" run revisions describe "$rev" \
+              run_gcloud --project="$GCP_PROJECT" run revisions describe "$rev" \
                 --region="$reg" --format=json </dev/null > /tmp/rev.json
               [ -s /tmp/rev.json ] || echo '{}' > /tmp/rev.json
               jq -r --arg s "$BUNDLE_SECRET" "
@@ -541,7 +830,7 @@ jobs:
                 pins(\$s)[] | select(test(\"^[0-9]+\$\"))" /tmp/rev.json >> /tmp/keep.txt
             done < /tmp/live.txt
           done < /tmp/consumers.txt
-          gcloud --project="$GCP_PROJECT" run jobs list \
+          run_gcloud --project="$GCP_PROJECT" run jobs list \
             --format="value(metadata.name,${LOC})" </dev/null > /tmp/jobs.raw 2> /tmp/jobs.err
           cat /tmp/jobs.err >&2
           if grep -qiE 'did not respond|may be incomplete' /tmp/jobs.err; then
@@ -552,7 +841,7 @@ jobs:
             /tmp/jobs.raw | sort -u > /tmp/jobs.txt
           while IFS=$'\t' read -r job reg; do
             [ -n "$job" ] || continue
-            gcloud --project="$GCP_PROJECT" run jobs describe "$job" \
+            run_gcloud --project="$GCP_PROJECT" run jobs describe "$job" \
               --region="$reg" --format=json </dev/null > /tmp/job.json
             [ -s /tmp/job.json ] || echo '{}' > /tmp/job.json
             jq -r --arg s "$BUNDLE_SECRET" "
@@ -600,3 +889,22 @@ jobs:
               echo "- Cloud Run rolled: \`${SERVICES_CSV}\`"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the run service account credentials file
+        # v8.2.0. The last step. The auth action cleans up only a file it exported, and the second login
+        # exports none, so this file is ours to delete, on failure too. The body is the sync action's
+        # cleanup-run-credentials.sh, byte for byte.
+        if: always() && inputs.run_service_account != ''
+        env:
+          RUN_SERVICE_ACCOUNT: ${{ inputs.run_service_account }}
+          RUN_CREDENTIALS_FILE: ${{ steps.runlogin.outputs.credentials_file_path }}
+        run: |
+          [ -n "${RUN_CREDENTIALS_FILE:-}" ] || exit 0
+          case "${RUN_CREDENTIALS_FILE##*/}" in
+            gha-creds-*.json) ;;
+            *)
+              echo "::warning::not removing '${RUN_CREDENTIALS_FILE##*/}': it is not a gha-creds-*.json file."
+              exit 0 ;;
+          esac
+          rm -f -- "$RUN_CREDENTIALS_FILE"
+          echo "Removed the run_service_account credentials file."

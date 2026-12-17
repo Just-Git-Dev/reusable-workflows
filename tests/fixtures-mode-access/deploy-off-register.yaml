@@ -1,0 +1,19 @@
+defaults:
+  mode: enforce
+org: Example-Org
+repos:
+- deploys:
+  - cloud_run: payments-api
+    image_repository: europe-west1/example-repo
+    public: true
+    region: europe-west1
+  gcp:
+    service_accounts:
+    - payments-api-deployer
+  name: payments-api
+- deploys:
+  - cloud_run: ledger-worker
+    region: europe-west1
+  mode: report
+  name: ledger-worker
+version: 1

@@ -2,8 +2,9 @@
 
 ## Index
 
-209 entries total — 75 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+210 entries total — 76 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-17` — [v8.2.0: project-owned accounts, new ops workflows, login to the named project, strict sweep](#2026-12-17--v820-project-owned-accounts-new-ops-workflows-login-to-the-named-project-strict-sweep)
 - `2026-12-16` — [image-key: the content key follows Docker's own file walk, judged against real builds in CI](#2026-12-16--image-key-the-content-key-follows-dockers-own-file-walk-judged-against-real-builds-in-ci)
 - `2026-12-15` — [roll-k8s-workload: the ten findings of the second v8.0.0 review (patch, v8.0.1)](#2026-12-15--roll-k8s-workload-the-ten-findings-of-the-second-v800-review-patch-v801)
 - `2026-12-15` — [X3: deploy-gke-service and promote-image refuse reserved tag names](#2026-12-15--x3-deploy-gke-service-and-promote-image-refuse-reserved-tag-names)
@@ -213,6 +214,83 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-17 — v8.2.0: project-owned accounts, new ops workflows, login to the named project, strict sweep
+
+- **What.** v8.2.0 adds `bootstrap-pubsub` and `ensure-firebase-auth` (both new, so the stamp test now counts 50
+  reusables, not 48), the register mode `defaults.accounts: project-owned`, a private mode for `bootstrap-r2-bucket`, a
+  job Environment for `deploy-cloud-run` and `run-db-job`, image reuse in `deploy-cloud-run`, and the new inputs of `sync-bundle-key` and
+  `rotate-signing-keypair`. Everything is off until a caller sets a new input or the register key.
+- **`rotate-signing-keypair` got an `environment` input** (review finding B25; it is not in the plan's unit list). Why: an
+  account that may log in only from an Environment could otherwise never use that workflow.
+- **Changes that reach a caller who sets nothing new.** (1) The image sweep (`cleanup-gar-images`) is strict: it stops,
+  deleting nothing, when it cannot read everything that runs. Before, it could go on with a part of the list. (2) The job
+  limit of `repos-deploy-scope` is 60 minutes, not 30; it is only an upper bound for a hung job. (3) A register that holds
+  `also_deployed_by` or `invokers`, or a value other than `project-owned` in `defaults.accounts`, without turning the mode
+  on is refused (rules 1 and 2 of `validate_accounts_mode`; dispatcher ruling 2026-12-17, option A). The two live registers on
+  GitHub were read: neither uses any of the three names. v8.1.0 ignored these keys. (4) `repos-deploy-scope` no longer
+  deploys its placeholder when the read of a service was empty or unclear; v8.1.0 would have put the placeholder over a live
+  service in that case. In the project-owned mode only, `repos-secrets` refuses an account that `repos-service-accounts` did
+  not create.
+- **One wait everywhere.** The register chain, env-up's verdict and Pub/Sub wait 22 tries, 20 seconds apart, for a new
+  account or grant to be visible (the plan said 6 tries). The Pub/Sub job limit is 60 minutes, so six
+  different new accounts fit with 25 topics and 25 subscriptions.
+- **The wrong-project fix.** 12 workflows (`bootstrap-alerts`, `bootstrap-dashboards`, `cleanup-cloud-run-revisions`,
+  `cleanup-gar-images`, `cleanup-secret-versions`, `manage-config-secrets`, `neon-backup`, `retire-gar-packages`,
+  `rotate-signing-keypair`, `service-alerts`, `validate-alerts`, `verify-metrics-arrival`) now log in to the project the
+  caller names in `gcp_project` (`manage-config-secrets` falls back to `cluster_project`). Why: the login action writes
+  `GCP_PROJECT` and four sibling names to `GITHUB_ENV` from the login account's own project when no `project_id` is given,
+  and a `GITHUB_ENV` value beats a job-level `env:` in every later step. A caller whose login account lived in another
+  project than `gcp_project` silently read, listed and (in the sweeps) deleted in the wrong project; nothing failed. If the
+  account lives in the project named, nothing changes. Guard: `tests/run_login_project_tests.py` reads every workflow and
+  composite action, counts the logins, and fails when a login that exports its variables does not name the project the job
+  `env:` gives (under `step-bodies`).
+- **The wrapper's refusal step.** `sync-bundle-key.yml` pins its action by SHA, still to v8.1.0 until the release rounds
+  move the pin. A caller that sets a new input while the pin is v8.1.0 would have it ignored. A step now refuses that,
+  before any login. The stamp switches the step off, so stamp and action pin must both be v8.2.0 in the tagged commit.
+- **A live read caught what the stubs had not.** The Cloud Run Admin API answers `JobList` for jobs, not `JobsList`. The
+  sweep's first strict reading used the wrong name and every stub agreed with it; a read against a real project (3 services,
+  1 job) showed it. The code and the test answers now use the real shape; the follow-up page (`metadata.continue`) was also
+  seen to work. Not seen live: paging of jobs, the last page, a filled `unreachable`.
+- **Proof run (Environment secrets for a called workflow).** The second proof passed on 2026-12-17: a called workflow in the
+  same repository (a consumer's private repository) ran with an Environment and read its secret.
+  The first, on 2026-12-16, showed that a private repository on the GitHub Free plan can use Environment secrets and branch
+  rules, so the line "Free: only public repositories" on `docs/deploy-cloud-run.md` is wrong in practice and is corrected
+  with this release.
+- **Cross-organisation proof: passed on 2026-12-17.** A private repository of another organisation, on the GitHub Free plan,
+  called a probe workflow of this repository at a pinned commit (reported by the caller; its run links stay private).
+  With an Environment name, the called job read that Environment's secret and its login subject named the Environment.
+  With an empty name, GitHub accepted the job, ran it without an Environment, gave it no secret and created none. With
+  `deployment: false`, the secret was readable and no deployment record was written; without it, one was. So the planned
+  form was kept and no fallback was needed. Not covered: a `v*` tag rule on an Environment, and a real cloud login.
+- **The sweep protects everything that runs (owner, 2026-12-17).** It keeps the image of every container of a service or
+  job, and of every revision a service sends traffic to or tags, and of its latest ready revision. Before, it saw only the
+  first container of the newest version. Why: after a rollback, traffic stays on an older revision, and the sweep could
+  delete the image that was serving. For such a revision it keeps the union of every digest Google reports and of the
+  image its spec names; nothing replaces anything else. The final review found why: with one source preferred, an answer
+  that carried the digest in another field lost the serving image. So a moved tag is followed for these revisions. A job's
+  template is read as written, so deploy jobs by digest. A revision that a service names and the list does not hold stops the run after one second look. The account
+  needs `run.revisions.list`, which `roles/run.viewer` has. Read live: revisions with one container, all on the newest
+  one. Only simulated: several containers, traffic on an older revision, a tagged target, a second page of revisions.
+- **The test data for the sweep was renamed, not re-recorded.** A digest must now be `sha256:` plus 64 hex characters, so the
+  11 short made-up digests in `tests/fixtures-cleanup-live` became the hash of their old name. The saved v8.1.0 result is
+  otherwise the same, apart from its sort order.
+- **An access policy without an `etag` is a failed read** in `bootstrap-pubsub`, and in the register chain in the
+  project-owned mode. A policy nobody has written still has one: a new Pub/Sub topic answered `{"etag": "ACAB"}` on
+  2026-12-17. New subscriptions, Cloud Run services and secrets were not read in that state.
+- **A missing service account can answer "denied".** For an account that does not exist, `gcloud iam service-accounts
+  describe` and `get-iam-policy` answer NOT_FOUND or `PERMISSION_DENIED ... (or it may not exist)` at random, about half
+  each (measured 2026-12-17, read-only, also for the project's owner). The register steps and `env-up` stopped on the
+  second, so a first run on a new project stopped at random. Those reads now go through
+  `repos_wait.read_account`, except where the account is already known to be in the list and the wait below applies: a denied answer is settled by the project's account list (`docs/repos-register.md`
+  12.5a). "Denied" is still never a general word for "missing". The wait for a new account stays: such an account is in the
+  list before its reads work. Not caught before: the test stubs only ever answered NOT_FOUND.
+- **CI: `step-bodies` split in two (run 50008015054).** The job was cancelled at its 10-minute limit; no test had failed. The
+  new test files add about 7 minutes, and the laptop runs had never timed the whole target. The slow ones now run as
+  `step-bodies-ops`, with a limit of 20 minutes. Its first full run (50022167281) then failed because
+  `run_deploy_split_tests.py` runs `actionlint` and the job had none: the laptop has it, and the cancelled run never
+  reached that file. The job now installs the pinned one.
+- **Not in this release.** Two v8.1.0 bugs are in `TODO.md`, not fixed here.
 
 ## 2026-12-16 — image-key: the content key follows Docker's own file walk, judged against real builds in CI
 

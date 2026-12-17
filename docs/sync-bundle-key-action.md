@@ -74,6 +74,9 @@ jobs:
           mount_path: /secrets/app.env
           environment: stage            # same name as above; only the S0 guard reads it
           payload_source: environment   # keys named in deploy/secret-keys.txt, read from the environment
+          # Added in v8.2.0, both optional:
+          # run_service_account: releaser@my-gcp-project.iam.gserviceaccount.com   # makes every Cloud Run call
+          # secret_name_prefix: STAGE_   # DB_PASSWORD in the list is read from the secret STAGE_DB_PASSWORD
           dry_run: ${{ inputs.dry_run }}
 ```
 
@@ -108,6 +111,24 @@ here, with two differences:
   names. **Caller hygiene is therefore required:** define every listed key in the environment,
   and delete any repo- or org-level secret that shares a name with a listed key, or a stale copy
   will ship the day the environment copy is removed.
+- **`secret_name_prefix` (added in v8.2.0) makes that silent read impossible for an unprefixed name.**
+  With `STAGE_`, the listed key `DB_PASSWORD` is read from the secret `STAGE_DB_PASSWORD` only; a missing
+  one fails by name even when `DB_PASSWORD` exists at repo level. Rules and messages:
+  [Prefixed secret names](sync-bundle-key.md#prefixed-secret-names-secret_name_prefix). A repo- or
+  org-level secret that carries the prefix itself is still read, so the hygiene rule above still holds.
+- **The first login names the project (v8.2.0).** It passes `project_id: <gcp_project>`. Without it the login
+  action writes `GCP_PROJECT` into the job's environment from the account's own project, and every later step
+  of the caller's job would act on that project, not on `gcp_project`. `tests/run_login_project_tests.py`
+  checks every composite action for this.
+- **`run_service_account` (added in v8.2.0)** is a second account, logged in by the action itself with the
+  same `wif_provider`, that makes every Cloud Run call. The caller adds no login step. See
+  [Two logins](sync-bundle-key.md#two-logins-run_service_account). Both accounts must accept a login from
+  the calling job's environment. While the action runs, a second `gha-creds-*.json` file sits in the
+  workspace; the action deletes it in its last step, on failure too.
+- **Trial the two new inputs on the action by its commit SHA, not through the wrapper workflow.** The wrapper
+  pins the action of the last release until the next release moves the pin; the wrapper therefore stops a run
+  that sets either input while it still carries the older stamp. See
+  [Trying the new inputs before the release](sync-bundle-key.md#trying-the-new-inputs-before-the-release).
 - **A key that only a rotator writes needs no listing.** `secret_keys_file` only names the keys to
   read from the job's secrets, and the sync keeps every bundle key it was not given, so a
   rotator-owned key stays. See

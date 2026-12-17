@@ -82,6 +82,11 @@ def main(argv=None):
     ap.add_argument("--feature", required=True)
     ap.add_argument("--register", required=True)
     ap.add_argument("--state", required=True)
+    ap.add_argument("--report-only", action="store_true",
+                    help="plan every entry as `report`, whatever the register says (never a write verb)")
+    ap.add_argument("--owned", action="store_true",
+                    help="print the second check before writing (owned.json) instead of the plan: `{}` without "
+                         "the mode accounts: project-owned, else the links the register asks for")
     args = ap.parse_args(argv)
     if args.feature != FEATURE:
         print("error: register: unknown feature %r" % args.feature, file=sys.stderr)
@@ -99,16 +104,32 @@ def main(argv=None):
     except repos_plan.PlanError as e:
         print("\n".join(e.errors), file=sys.stderr)
         return 1
+    # the shared rules of `accounts: project-owned` (docs/repos-register.md section 12.2)
+    try:
+        repos_plan.validate_accounts_mode(reg)
+    except repos_plan.PlanError as e:
+        print("\n".join(e.errors), file=sys.stderr)
+        return 1
+    on = repos_plan.accounts_mode(reg)
     errors = []
     repos = validate(reg, errors)
     number, pool = state.get("project_number"), state.get("pool")
     if not number or not pool:
         errors.append(("register", "state needs project_number and pool"))
     live = state.get("service_accounts") or {}
-    for name, _mode, sas in repos:
-        for s in sas:
-            if not (live.get(s) or {}).get("exists"):
-                errors.append((s, "service account does not exist (F5 never creates one; use F6)"))
+    # in the mode every `<d>-deployer` of every cloud_run is examined, linked by a repo or not: the access
+    # side no longer audits these accounts
+    own = {r["name"]: [d["cloud_run"] + "-deployer" for d in r.get("deploys") or []
+                       if isinstance(d, dict) and isinstance(d.get("cloud_run"), str)]
+           for r in reg["repos"] if isinstance(r, dict) and isinstance(r.get("name"), str)}
+    examined = [s for _n, _m, sas in repos for s in sas]
+    if on:
+        examined += [s for ds in own.values() for s in ds]
+    for s in dict.fromkeys(examined):
+        if not (live.get(s) or {}).get("exists"):
+            errors.append((s, "service account does not exist (F5 never creates one; use F6)"))
+        elif on and not repos_protected.is_marked((live.get(s) or {}).get("description")):
+            errors.append((s, "not marked [project-owned]: F5 links only accounts that F6 created"))
     if errors:
         for who, why in dict.fromkeys(errors):
             print("error: %s: %s" % (who, why), file=sys.stderr)
@@ -126,8 +147,23 @@ def main(argv=None):
         for s in sas:
             listed.setdefault(s, set()).add(member(name))
 
+    if args.owned:
+        # the second check before writing, from the register and the live state, never from the plan
+        links = {}
+        for name, _mode, sas in repos:
+            for s in sas:
+                e = links.setdefault(s, {"marked": repos_protected.is_marked(live[s].get("description")),
+                                         "members": []})
+                e["members"].append(member(name))
+        print(json.dumps({"links": links} if on else {}))
+        return 0
+
+    by_name = {name: (mode, sas) for name, mode, sas in repos}
     out, reported = [], set()
-    for name, mode, sas in repos:
+    for name in (own if on else [n for n, _m, _s in repos]):
+        mode, sas = by_name.get(name, ("report", []))
+        if args.report_only:
+            mode = "report"
         mine = []
         for s in sas:
             bindings = (live[s].get("policy") or {}).get("bindings") or []
@@ -147,7 +183,17 @@ def main(argv=None):
                         continue
                     mine.append(act(name, "unregistered-binding",
                                     {"service_account": s, "role": b.get("role"), "member": m}))
-        out.extend(mine or [act(name, "in-sync", {})])
+        for s in (own[name] if on else []):
+            # a deployer that no repo links: every line on it is extra (`repo` is the repo that deploys it)
+            if s in listed or s in reported:
+                continue
+            reported.add(s)
+            for b in (live[s].get("policy") or {}).get("bindings") or []:
+                for m in b.get("members") or []:
+                    mine.append(act(name, "unregistered-binding",
+                                    {"service_account": s, "role": b.get("role"), "member": m}))
+        if mine or name in by_name:
+            out.extend(mine or [act(name, "in-sync", {})])
     print(json.dumps(out))
     return 0
 

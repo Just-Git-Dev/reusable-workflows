@@ -187,6 +187,14 @@ on:
         type: string
         required: false
         default: ''
+      live_image_projects:
+        description: >-
+          JSON list of up to 3 more projects to read running images from, each its own login:
+          [{"project": "...", "region": "...", "wif_provider": "...", "service_account": "...", "allow_empty": false}].
+          region defaults to gcp_region. Empty = gcp_project only. See docs/cleanup-gar-images.md.
+        type: string
+        required: false
+        default: ''
       environment:
         description: "The calling repo's environment the job runs in; needed when the caller's GCP service account is WIF-trusted to an environment subject. Empty = no environment."
         type: string
@@ -250,65 +258,560 @@ jobs:
       skipped: ${{ steps.exec.outputs.skipped }}
 
     steps:
+      # Checked before any login. Every problem is printed, then the run stops. A slot's
+      # values become plain step outputs; slot n's login below runs only if project_n is set.
+      - name: Validate live_image_projects
+        id: lip
+        env:
+          LIVE_IMAGE_PROJECTS: ${{ inputs.live_image_projects }}
+        run: |
+          python3 <<'PY'
+          import json, os, sys
+
+          raw = os.environ.get("LIVE_IMAGE_PROJECTS", "")
+          main_project, main_region = os.environ["GCP_PROJECT"], os.environ["GCP_REGION"]
+          PFX = "::error::live_image_projects: "
+          problems = []
+          slots = []
+          REQUIRED = ("project", "wif_provider", "service_account")
+          ALLOWED = set(REQUIRED) | {"region", "allow_empty"}
+
+          def text(v):
+              return isinstance(v, str) and v.strip() != "" and not any(ord(c) < 32 or ord(c) == 127 for c in v)
+
+          class Entry(dict):
+              """An object as parsed, with the keys it wrote twice (json would keep the last value, silently)."""
+              dups = ()
+
+          def entry(pairs):
+              e = Entry(pairs)
+              e.dups = sorted({k for k, _ in pairs if sum(1 for q, _ in pairs if q == k) > 1})
+              return e
+
+          if raw.strip() == "":
+              entries = []
+          else:
+              try:
+                  entries = json.loads(raw, object_pairs_hook=entry)
+              except ValueError:
+                  entries = None
+              if not isinstance(entries, list):
+                  problems.append("not a JSON list")
+                  entries = []
+          if len(entries) > 3:
+              problems.append(f"{len(entries)} entries, at most 3")
+          seen = set()
+          for i, e in enumerate(entries, 1):
+              if not isinstance(e, dict):
+                  problems.append(f"entry {i} is not an object")
+                  continue
+              ok = True
+              for k in e.dups:
+                  problems.append(f"entry {i}: repeated key '{k}'")
+                  ok = False
+              for k in sorted(e):
+                  if k not in ALLOWED:
+                      problems.append(f"entry {i}: unknown key '{k}'")
+                      ok = False
+              for k in REQUIRED:
+                  if not text(e.get(k)):
+                      problems.append(f"entry {i}: {k} must be a non-empty string")
+                      ok = False
+              if "region" in e and not text(e["region"]):
+                  problems.append(f"entry {i}: region must be a non-empty string")
+                  ok = False
+              if "allow_empty" in e and not isinstance(e["allow_empty"], bool):
+                  problems.append(f"entry {i}: allow_empty must be true or false")
+                  ok = False
+              if not ok:
+                  continue
+              region = e.get("region", main_region)
+              pr = f"{e['project']}/{region}"
+              if pr in seen:
+                  problems.append(f"entry {i}: {pr} is listed twice")
+                  continue
+              seen.add(pr)
+              if (e["project"], region) == (main_project, main_region):
+                  problems.append(f"entry {i}: {pr} is already read as gcp_project")
+                  continue
+              slots.append((e, region))
+          if problems:
+              for p in problems:
+                  print(PFX + p)
+              sys.exit(1)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"count={len(slots)}\n")
+              for n, (e, region) in enumerate(slots, 1):
+                  out.write(f"project_{n}={e['project']}\nregion_{n}={region}\n")
+                  out.write(f"provider_{n}={e['wif_provider']}\nsa_{n}={e['service_account']}\n")
+                  out.write(f"allow_empty_{n}={'true' if e.get('allow_empty') else 'false'}\n")
+          PY
+
       - name: Authenticate to GCP via WIF
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ inputs.wif_provider }}
           service_account:            ${{ inputs.service_account }}
+          # Without it the action sets GCP_PROJECT to the project of the account's e-mail, which
+          # replaces the job's value for every later step.
+          project_id:                 ${{ inputs.gcp_project }}
 
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
+      # One login per listed project, after the main one. export_environment_variables: false
+      # keeps the main login the default for every other step; the collecting step reads each
+      # slot's credentials file for that one command only.
+      - name: Authenticate to GCP for live_image_projects entry 1
+        id: login_1
+        if: ${{ steps.lip.outputs.project_1 != '' }}
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ steps.lip.outputs.provider_1 }}
+          service_account:            ${{ steps.lip.outputs.sa_1 }}
+          export_environment_variables: false
+
+      - name: Authenticate to GCP for live_image_projects entry 2
+        id: login_2
+        if: ${{ steps.lip.outputs.project_2 != '' }}
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ steps.lip.outputs.provider_2 }}
+          service_account:            ${{ steps.lip.outputs.sa_2 }}
+          export_environment_variables: false
+
+      - name: Authenticate to GCP for live_image_projects entry 3
+        id: login_3
+        if: ${{ steps.lip.outputs.project_3 != '' }}
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ steps.lip.outputs.provider_3 }}
+          service_account:            ${{ steps.lip.outputs.sa_3 }}
+          export_environment_variables: false
+
+      # Strict: if anything that runs cannot be read, in gcp_project or in a listed project, the
+      # run deletes NOTHING and fails. It reads all it can first, then prints one line per problem.
+      # The lists are read from the regional Cloud Run v1 API with `continue=<token>` paging,
+      # because `gcloud run ... list` makes one request and drops the "there is more" token.
       - name: Collect live image digests (all Services + Jobs)
+        env:
+          # Set here as well: a value exported by the login action cannot override a step's own env.
+          GCP_PROJECT: ${{ inputs.gcp_project }}
+          SERVICE_ACCOUNT: ${{ inputs.service_account }}
+          SLOT_1_PROJECT: ${{ steps.lip.outputs.project_1 }}
+          SLOT_1_REGION: ${{ steps.lip.outputs.region_1 }}
+          SLOT_1_SA: ${{ steps.lip.outputs.sa_1 }}
+          SLOT_1_ALLOW_EMPTY: ${{ steps.lip.outputs.allow_empty_1 }}
+          SLOT_1_CRED: ${{ steps.login_1.outputs.credentials_file_path }}
+          SLOT_2_PROJECT: ${{ steps.lip.outputs.project_2 }}
+          SLOT_2_REGION: ${{ steps.lip.outputs.region_2 }}
+          SLOT_2_SA: ${{ steps.lip.outputs.sa_2 }}
+          SLOT_2_ALLOW_EMPTY: ${{ steps.lip.outputs.allow_empty_2 }}
+          SLOT_2_CRED: ${{ steps.login_2.outputs.credentials_file_path }}
+          SLOT_3_PROJECT: ${{ steps.lip.outputs.project_3 }}
+          SLOT_3_REGION: ${{ steps.lip.outputs.region_3 }}
+          SLOT_3_SA: ${{ steps.lip.outputs.sa_3 }}
+          SLOT_3_ALLOW_EMPTY: ${{ steps.lip.outputs.allow_empty_3 }}
+          SLOT_3_CRED: ${{ steps.login_3.outputs.credentials_file_path }}
         run: |
           set -euo pipefail
-          : > /tmp/live-digests.txt
+          DIGESTS="${LIVE_DIGESTS_FILE:-/tmp/live-digests.txt}"
+          : > "$DIGESTS"
+          WORK=$(mktemp -d)
+          trap 'rm -rf "$WORK"' EXIT
+          : > "$WORK/main-digests.txt"
+          : > "$WORK/summary.txt"
+          PROBLEMS=0
+          SLOTS_IN_USE=0
 
+          # One problem: our line, then Google's own error between stop-commands and its resume line,
+          # so a text that starts with `::` cannot act as a workflow command.
+          problem() {
+            local where="$1" what="$2" who="$3" detail="${4:-}" stop
+            echo "::error::could not read running images in ${where}: ${what} (as ${who}). Nothing was deleted."
+            if [ -n "$detail" ]; then
+              stop=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+              echo "::stop-commands::${stop}"
+              printf '%s\n' "$detail" | head -c 2000
+              echo
+              echo "::${stop}::"
+            fi
+            PROBLEMS=$((PROBLEMS + 1))
+          }
+
+          # Tags become digests with the MAIN login, which can already read the repository.
+          # A digest is `sha256:` and 64 lower-case hex digits, from the reference or from the registry.
           resolve() {
-            local ref="$1"
+            local ref="$1" dig
+            : > "$WORK/resolve-err"
             if [[ "$ref" == *@sha256:* ]]; then
-              echo "${ref#*@}"
+              dig="${ref#*@}"
             else
-              gcloud artifacts docker images describe "$ref" \
-                --format='value(image_summary.digest)' 2>/dev/null || echo ""
+              if ! dig=$(gcloud artifacts docker images describe "$ref" \
+                           --format='value(image_summary.digest)' 2>"$WORK/err" </dev/null); then
+                cat "$WORK/err" > "$WORK/resolve-err"
+                return 1
+              fi
+              if [ -z "$dig" ]; then
+                echo "the registry answered without a digest" > "$WORK/resolve-err"
+                return 1
+              fi
+            fi
+            if ! [[ "$dig" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              printf 'not a digest (sha256: and 64 lower-case hex digits): %s\n' "$dig" | head -c 300 > "$WORK/resolve-err"
+              return 1
+            fi
+            echo "$dig"
+          }
+
+          # One list, every page. Items are collected into $out. Returns 1 after printing the problem.
+          read_list() {
+            local proj="$1" region="$2" kind="$3" tok="$4" sa="$5" out="$6"
+            local api what want cont="" seen=" " code url detail n_unr
+            case "$kind" in
+              services) api="serving.knative.dev/v1"; what="the list of services"; want=ServiceList ;;
+              revisions) api="serving.knative.dev/v1"; what="the list of revisions"; want=RevisionList ;;
+              *) api="run.googleapis.com/v1"; what="the list of jobs"; want=JobList ;;
+            esac
+            echo '[]' > "$out"
+            while :; do
+              url="https://${region}-run.googleapis.com/apis/${api}/namespaces/${proj}/${kind}"
+              if [ -n "$cont" ]; then
+                url="${url}?continue=$(jq -rn --arg c "$cont" '$c|@uri')"
+              fi
+              : > "$WORK/page.json"
+              code=$(printf 'header = "Authorization: Bearer %s"\n' "$tok" \
+                       | curl -sS --max-time 120 -K - -o "$WORK/page.json" -w '%{http_code}' "$url" 2>"$WORK/err") || code=000
+              if [ "$code" != 200 ]; then
+                detail=$(jq -r '.error.message // empty' "$WORK/page.json" 2>/dev/null || true)
+                [ -n "$detail" ] || detail="HTTP ${code} $(head -c 500 "$WORK/page.json") $(cat "$WORK/err")"
+                problem "${proj}/${region}" "$what" "$sa" "$detail"
+                return 1
+              fi
+              # Exactly the list that was asked for, with no error in it, and every field the loop reads
+              # of the right type.
+              if ! jq -e --arg want "$want" 'type == "object" and .kind == $want and (has("error") | not)
+                          and ((if has("items") then .items else [] end) | type == "array" and all(type == "object"))
+                          and ((if has("metadata") then .metadata else {} end) | type == "object"
+                               and ((if has("continue") then .continue else "" end) | type == "string"))' \
+                     "$WORK/page.json" >/dev/null 2>&1; then
+                problem "${proj}/${region}" "$what" "$sa" "the answer is not the ${want} that was asked for: $(head -c 300 "$WORK/page.json")"
+                return 1
+              fi
+              # `unreachable` is a list, empty when every place answered. Any other type, or a jq error on
+              # it, is not "nothing unreachable".
+              if ! n_unr=$(jq -r 'if has("unreachable") then .unreachable else [] end
+                                  | if type == "array" then length else error("unreachable is not a list") end' \
+                             "$WORK/page.json" 2>/dev/null) || [ "$n_unr" != 0 ]; then
+                problem "${proj}/${region}" "$what" "$sa" "unreachable: $(jq -c '.unreachable' "$WORK/page.json" 2>/dev/null || head -c 300 "$WORK/page.json")"
+                return 1
+              fi
+              if ! jq -s '.[0] + (.[1].items // [])' "$out" "$WORK/page.json" > "$WORK/merged.json" \
+                 || ! cont=$(jq -r '.metadata.continue // ""' "$WORK/page.json"); then
+                problem "${proj}/${region}" "$what" "$sa" "the answer could not be merged: $(head -c 300 "$WORK/page.json")"
+                return 1
+              fi
+              mv "$WORK/merged.json" "$out"
+              [ -n "$cont" ] || return 0
+              case "$seen" in
+                *" ${cont} "*)
+                  problem "${proj}/${region}" "$what" "$sa" "the same continue token came back twice"
+                  return 1 ;;
+              esac
+              seen="${seen}${cont} "
+            done
+          }
+
+          # One container of a service, a job or a revision: its image must exist, and a tag of this
+          # repository must resolve. $6 is "bad" when the image text has a control character or a space
+          # (the row reader cannot show those). $7 is "soft" for a revision's container that has a status
+          # digest of its own: its spec reference is recorded when it resolves, and is no problem when it
+          # does not (the tag may be long gone), or when it is missing.
+          record() {
+            local kind="$1" name="$2" ref="$3" where="$4" sa="$5" flag="${6:-}" soft="${7:-}" dig host
+            if [ -z "$ref" ]; then
+              [ "$soft" = soft ] || problem "$where" "$kind $name" "$sa"
+              return 0
+            fi
+            # A host is the part before the first slash, when that part looks like one (a dot, a port,
+            # `localhost`). `redis:7-Alpine` has no host, and a capital in its tag is fine.
+            host="${ref%%/*}"
+            if [ "$host" = "$ref" ] || { [[ "$host" != *.* ]] && [[ "$host" != *:* ]] && [ "$host" != localhost ]; }; then
+              host=""
+            fi
+            if [ "$flag" = bad ] || [[ "$host" =~ [[:upper:]] ]]; then
+              problem "$where" "$kind $name, image $ref" "$sa" "the image text has a control character, a space, or a capital letter in the host"
+              return 0
+            fi
+            case "$ref" in
+              "$REPO_PATH"/*) ;;
+              *) echo "skip (other repo): $kind/$name -> $ref"; return 0 ;;
+            esac
+            if ! dig=$(resolve "$ref"); then
+              if [ "$soft" = soft ]; then
+                echo "note: $kind/$name -> $ref does not resolve; its status digest is recorded"
+              else
+                problem "$where" "$kind $name, image $ref" "$sa" "$(cat "$WORK/resolve-err")"
+              fi
+              return 0
+            fi
+            keep_digest "$dig" "$where"
+            [ "$kind" = revision ] || IMAGES=$((IMAGES + 1))
+            echo "live: $kind/$name -> $ref ($dig)"
+          }
+
+          keep_digest() {
+            echo "$1" >> "$DIGESTS"
+            [ "$2" != "$GCP_PROJECT/$GCP_REGION" ] || echo "$1" >> "$WORK/main-digests.txt"
+          }
+
+          # A digest Google says a revision runs: `path@sha256:...` (judged by its own path) or a bare
+          # `sha256:...` (this repository). Any other form stops the run.
+          record_status() {
+            local name="$1" ref="$2" flag="$3" where="$4" sa="$5" fg="${6:-}"
+            if [ "$flag" = bad ] || [ -z "$ref" ]; then
+              problem "$where" "revision $name, image $ref" "$sa" "the status digest is not text, or has a control character or a space"
+            elif [[ "$ref" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              # A bare digest of a container whose spec names another repository is kept, but is not
+              # counted as a live image of this repository for the "No live digests resolved" stop.
+              if [ "$fg" = 1 ]; then
+                echo "$ref" >> "$DIGESTS"
+              else
+                keep_digest "$ref" "$where"
+              fi
+              echo "live: revision/$name -> $ref"
+            elif [[ "$ref" == *@sha256:* ]]; then
+              record revision "$name" "$ref" "$where" "$sa" ""
+            else
+              problem "$where" "revision $name, image $ref" "$sa" "the status digest is in a form that is not known: not path@sha256:... and not sha256:..."
             fi
           }
 
-          record() {
-            local kind="$1" name="$2" img="$3"
-            [ -z "$img" ] && return 0
-            case "$img" in
-              "$REPO_PATH"/*) ;;
-              *) echo "skip (other repo): $kind/$name -> $img"; return 0 ;;
-            esac
-            local dig
-            dig=$(resolve "$img")
-            if [ -z "$dig" ]; then
-              echo "::error::Could not resolve live image for $kind/$name ($img). Aborting for safety."
+          # The revisions the services of a project name: in status.traffic and in spec.traffic, whatever the
+          # percent, and status.latestReadyRevisionName. An entry with no revisionName is `latestRevision`,
+          # which is that last one. Rows: revision, service. A field of the wrong type fails the read.
+          named_revisions() {
+            local where="$1" sa="$2"
+            if ! jq -r '
+                  def okname: if type == "string" and test("^[^\u0000-\u001f\u007f]+$") then . else error("bad name") end;
+                  def traffic: if type == "null" then [] elif type == "array" then . else error("traffic is not a list") end;
+                  def tnames: .[] | if type == "object" then
+                                      (if has("revisionName") and .revisionName != null then .revisionName else empty end
+                                       | if . == "" then empty else okname end)
+                                    else error("a traffic entry is not an object") end;
+                  .[] | (try .metadata.name catch null) as $svc
+                  | [ ((try .status.traffic catch null) | traffic | tnames),
+                      ((try .spec.traffic catch null) | traffic | tnames),
+                      ((try .status.latestReadyRevisionName catch null) | if . == null or . == "" then empty else okname end) ]
+                  | .[] | [., ($svc | if type == "string" then gsub("[\u0000-\u001f\u007f]"; "?") else "?" end)]
+                  | join("\u001f")' "$WORK/items-services.json" > "$WORK/named.raw" 2>"$WORK/err"; then
+              problem "$where" "the revisions named by the services" "$sa" "$(cat "$WORK/err")"
+              return 1
+            fi
+            sort -u -t $'\037' -k1,1 "$WORK/named.raw" > "$WORK/named.tsv"
+            cut -d $'\037' -f1 "$WORK/named.tsv" > "$WORK/names.txt"
+          }
+
+          # Everything that can name the images of the named revisions, as rows: revision, kind, container
+          # name, reference, own, flag. Kind S is a digest from the status (every
+          # status.containerStatuses[].imageDigest and status.imageDigest). Kind C is a container's spec
+          # reference; `own` is 1 when that container has a status digest of its own (matched by name, or
+          # any status digest when it is the only container). Nothing replaces anything else.
+          revision_rows() {
+            jq -r --rawfile names "$WORK/names.txt" --arg repo "$REPO_PATH" '
+              def san: if type == "string" then gsub("[\u0000-\u001f\u007f]"; "?") else "" end;
+              def badtext: type == "string" and test("[\u0000- \u007f]");
+              def arr: if type == "array" then . else [] end;
+              def nm: (try .name catch null) | if type == "string" then . else "" end;
+              def has_d: . != null and . != "";
+              def ours: type == "string" and (startswith("sha256:") or startswith($repo + "/"));
+              def bare: type == "string" and startswith("sha256:");
+              def foreign($ms): ($ms | length) > 0
+                and all($ms[]; ((try .image catch null) // "") as $i | $i != "" and ($i | type == "string") and ($i | startswith($repo + "/") | not));
+              ($names | split("\n") | map(select(length > 0))) as $w
+              | .[] | select((try .metadata.name catch null) as $n | $n != null and ($w | index($n)))
+              | .metadata.name as $rev
+              | ((try .spec.containers catch null) | arr) as $cs
+              | ((try .status.containerStatuses catch null)
+                 | if . == null then [] elif type == "array" then map(select(type == "object"))
+                   else error("status.containerStatuses is not a list") end) as $st
+              | (try .status.imageDigest catch null) as $top
+              | ($cs | length) as $nc
+              | (([$st[] | select(.imageDigest | ours)] | length) > 0 or ($top | ours)) as $anyours
+              | ( ( $st[] | select(.imageDigest | has_d) | nm as $n
+                    | [$rev, "S", $n, .imageDigest, "",
+                       (if (.imageDigest | bare)
+                           and foreign(if $n != "" then [$cs[] | select(nm == $n)] elif $nc == 1 then $cs else [] end)
+                        then "1" else "" end)] ),
+                  ( if $top | has_d then [$rev, "S", "", $top, "",
+                       (if ($top | bare) and foreign(if $nc == 1 then $cs else [] end) then "1" else "" end)]
+                    else empty end ),
+                  ( ($cs | if length == 0 then [null] else . end)[]
+                    | . as $c | ($c | nm) as $cn | ((try $c.image catch null) // "") as $img
+                    | (if ($cn != "" and ([$st[] | select(nm == $cn and (.imageDigest | ours))] | length) > 0)
+                          or ($nc == 1 and $anyours) then "1" else "" end) as $own
+                    | [$rev, "C", $cn, $img, $own, ""] ) )
+              | . as $r | $r[3] as $ref
+              | (if $r[1] == "S" then ($ref | type != "string" or badtext) else ($ref | badtext) end) as $b
+              | [($r[0] | san), $r[1], ($r[2] | san), ($ref | san), $r[4], (if $b then "bad" else "" end), $r[5]]
+              | join("\u001f")' "$WORK/items-revisions.json"
+          }
+
+          # The named revisions are in the list, and every container of them is recorded. A named revision that
+          # is not in the list may be a deploy between the two reads: read the services and the revisions once
+          # more, and fail only if it is still missing.
+          revisions_pass() {
+            local proj="$1" region="$2" tok="$3" sa="$4" where="${1}/${2}" attempt missing rv svc im fl got want
+            for attempt in 1 2; do
+              named_revisions "$where" "$sa" || return 1
+              [ -s "$WORK/names.txt" ] || return 0
+              read_list "$proj" "$region" revisions "$tok" "$sa" "$WORK/items-revisions.json" || return 1
+              if ! missing=$(jq -r --rawfile names "$WORK/names.txt" '
+                               ([.[] | (try .metadata.name catch null)]) as $have
+                               | ($names | split("\n") | map(select(length > 0)))[]
+                               | select(. as $n | $have | index($n) | not)' "$WORK/items-revisions.json" 2>"$WORK/err"); then
+                problem "$where" "the list of revisions" "$sa" "$(cat "$WORK/err")"
+                return 1
+              fi
+              [ -n "$missing" ] || break
+              if [ "$attempt" = 1 ]; then
+                read_list "$proj" "$region" services "$tok" "$sa" "$WORK/items-services.json" || return 1
+              else
+                while IFS= read -r rv; do
+                  svc=$(awk -F $'\037' -v r="$rv" '$1 == r { print $2; exit }' "$WORK/named.tsv")
+                  problem "$where" "revision ${rv} of service ${svc}" "$sa" "it is named by the service and is not in the list of revisions"
+                done <<< "$missing"
+                return 1
+              fi
+            done
+            if ! revision_rows > "$WORK/rev-rows.tsv" 2>"$WORK/err"; then
+              problem "$where" "the list of revisions" "$sa" "$(cat "$WORK/err")"
+              return 1
+            fi
+            want=$(wc -l < "$WORK/names.txt" | tr -d ' ')
+            got=$(cut -d $'\037' -f1 "$WORK/rev-rows.tsv" | sort -u | wc -l | tr -d ' ')
+            if [ "$want" != "$got" ]; then
+              problem "$where" "the list of revisions" "$sa" "${got} of ${want} named revisions could be read"
+              return 1
+            fi
+            while IFS=$'\037' read -r rv kd _ im own fl fg; do
+              svc=$(awk -F $'\037' -v r="$rv" '$1 == r { print $2; exit }' "$WORK/named.tsv")
+              if [ "$kd" = S ]; then
+                record_status "${rv} of service ${svc}" "$im" "$fl" "$where" "$sa" "$fg"
+              elif [ "$own" = 1 ]; then
+                record revision "${rv} of service ${svc}" "$im" "$where" "$sa" "$fl" soft
+              else
+                record revision "${rv} of service ${svc}" "$im" "$where" "$sa" "$fl"
+              fi
+            done < "$WORK/rev-rows.tsv"
+          }
+
+          # Read one project: services, then jobs. $4 is the credentials file ('' = the main login).
+          read_project() {
+            local proj="$1" region="$2" sa="$3" cred="$4" allow_empty="$5" is_main="$6"
+            local where="${proj}/${region}" before="$PROBLEMS" tok kind name img flag n_svc=0 n_job=0
+            IMAGES=0
+            if [ -n "$cred" ]; then
+              tok=$(CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$cred" gcloud auth print-access-token 2>"$WORK/err") || tok=""
+            else
+              tok=$(gcloud auth print-access-token 2>"$WORK/err") || tok=""
+            fi
+            if [ -z "$tok" ]; then
+              problem "$where" "the list of services" "$sa" "$(cat "$WORK/err")"
+              problem "$where" "the list of jobs" "$sa" "$(cat "$WORK/err")"
+              return 0
+            fi
+            for kind in services jobs; do
+              if read_list "$proj" "$region" "$kind" "$tok" "$sa" "$WORK/items-$kind.json"; then
+                local one=${kind%s} rows="$WORK/rows-$kind.tsv" want_rows got_rows entries
+                # The revisions services name come before the services' own rows: a read that fails
+                # there is already counted, and the services are still read for their own problems.
+                if [ "$kind" = services ]; then
+                  revisions_pass "$proj" "$region" "$tok" "$sa" || true
+                fi
+                # Rows go to a file first, so jq's own status is seen and a gcloud call cannot read them.
+                rm -f "$rows.failed"
+                # One row per container; an entry with no container is one row with no image, which is a
+                # problem below. Fields are joined with the unit separator, a character `read` does not
+                # treat as blank, so an empty name cannot slide the image into its place.
+                jq -r --arg kind "$kind" --arg k "$kind" '
+                  def s: if type == "string" then gsub("[\u0000-\u001f\u007f]"; "?") else "" end;
+                  def bad: type == "string" and test("[\u0000- \u007f]");
+                  def cs: (try (if $k == "services" then .spec.template.spec.containers
+                                else .spec.template.spec.template.spec.containers end) catch null)
+                          | if type == "array" and length > 0 then . else [null] end;
+                  .[] | ((try .metadata.name catch "") // "" | s) as $n
+                  | cs[] | ((try .image catch null) // "") as $i
+                  | [$n, ($i | s), (if ($i | bad) then "bad" else "" end)]
+                  | join("\u001f")' "$WORK/items-$kind.json" > "$rows" || : > "$rows.failed"
+                want_rows=$(jq --arg k "$kind" '
+                  def cs: (try (if $k == "services" then .spec.template.spec.containers
+                                else .spec.template.spec.template.spec.containers end) catch null)
+                          | if type == "array" and length > 0 then . else [null] end;
+                  [.[] | cs | length] | add // 0' "$WORK/items-$kind.json") || want_rows=-1
+                entries=$(jq 'length' "$WORK/items-$kind.json") || entries=-1
+                got_rows=$(wc -l < "$rows" | tr -d ' ')
+                if [ -e "$rows.failed" ] || [ "$want_rows" != "$got_rows" ]; then
+                  problem "$where" "the list of ${kind}" "$sa" "${got_rows} of ${want_rows} entries could be read"
+                  continue
+                fi
+                while IFS=$'\037' read -r name img flag; do
+                  record "$one" "$name" "$img" "$where" "$sa" "$flag"
+                done < "$rows"
+                if [ "$kind" = services ]; then n_svc=$entries; else n_job=$entries; fi
+              fi
+            done
+            echo "- \`${proj}\` (${region}): ${n_svc} service(s), ${n_job} job(s), ${IMAGES} image(s) from this repository" >> "$WORK/summary.txt"
+            if [ "$is_main" = false ] && [ "$PROBLEMS" -eq "$before" ] && [ $((n_svc + n_job)) -eq 0 ]; then
+              if [ "$allow_empty" = true ]; then
+                echo "::warning::${where} has 0 services and 0 jobs (allow_empty)."
+              else
+                echo "::error::${where} was read and has 0 services and 0 jobs. Check the region. If nothing is deployed there yet, set \"allow_empty\": true on its entry. Nothing was deleted."
+                PROBLEMS=$((PROBLEMS + 1))
+              fi
+            elif [ "$is_main" = false ] && [ "$allow_empty" = true ] && [ "$PROBLEMS" -eq "$before" ]; then
+              echo "::notice::${where} is no longer empty: remove allow_empty."
+            fi
+          }
+
+          # A slot in use needs its credentials file. Never fall back to the main login.
+          for n in 1 2 3; do
+            p="SLOT_${n}_PROJECT"; c="SLOT_${n}_CRED"
+            [ -n "${!p:-}" ] || continue
+            SLOTS_IN_USE=$((SLOTS_IN_USE + 1))
+            if [ ! -s "${!c:-}" ]; then
+              r="SLOT_${n}_REGION"
+              echo "::error::live_image_projects: the login for ${!p}/${!r} left no credentials file. Nothing was deleted."
               exit 1
             fi
-            echo "$dig" >> /tmp/live-digests.txt
-            echo "live: $kind/$name -> $img ($dig)"
-          }
-
-          for svc in $(gcloud run services list --region="$GCP_REGION" --project="$GCP_PROJECT" \
-                         --format='value(metadata.name)'); do
-            IMG=$(gcloud run services describe "$svc" --region="$GCP_REGION" --project="$GCP_PROJECT" \
-                    --format='value(spec.template.spec.containers[0].image)' 2>/dev/null || echo "")
-            record service "$svc" "$IMG"
           done
 
-          for job in $(gcloud run jobs list --region="$GCP_REGION" --project="$GCP_PROJECT" \
-                         --format='value(metadata.name)'); do
-            IMG=$(gcloud run jobs describe "$job" --region="$GCP_REGION" --project="$GCP_PROJECT" \
-                    --format='value(spec.template.spec.template.spec.containers[0].image)' 2>/dev/null || echo "")
-            record job "$job" "$IMG"
+          read_project "$GCP_PROJECT" "$GCP_REGION" "$SERVICE_ACCOUNT" "" false true
+          for n in 1 2 3; do
+            p="SLOT_${n}_PROJECT"; r="SLOT_${n}_REGION"; s="SLOT_${n}_SA"; a="SLOT_${n}_ALLOW_EMPTY"; c="SLOT_${n}_CRED"
+            [ -n "${!p:-}" ] || continue
+            read_project "${!p}" "${!r}" "${!s}" "${!c}" "${!a:-false}" false
           done
 
-          sort -u -o /tmp/live-digests.txt /tmp/live-digests.txt
-          COUNT=$(wc -l < /tmp/live-digests.txt | tr -d ' ')
+          if [ "$SLOTS_IN_USE" -gt 0 ]; then
+            {
+              echo "### Projects read for running images"
+              echo
+              cat "$WORK/summary.txt"
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$PROBLEMS" -gt 0 ]; then
+            echo "::error::${PROBLEMS} problem(s) reading what runs. Nothing was deleted."
+            exit 1
+          fi
+
+          sort -u -o "$DIGESTS" "$DIGESTS"
+          COUNT=$(wc -l < "$DIGESTS" | tr -d ' ')
           echo "Collected $COUNT live digest(s)."
-          if [ "$COUNT" -eq 0 ]; then
+          # The stop still looks at gcp_project alone: a listed project cannot hide an empty production.
+          MAIN_COUNT=$(sort -u "$WORK/main-digests.txt" | wc -l | tr -d ' ')
+          if [ "$MAIN_COUNT" -eq 0 ]; then
             echo "::error::No live digests resolved for $REPO_PATH. Aborting for safety."
             exit 1
           fi
@@ -1138,6 +1641,19 @@ jobs:
             echo "::error::  ${fix_cmd}"
           } >&2
           exit 1
+
+      # The slot logins wrote credentials files to the runner. Remove them whatever happened before.
+      # Last but one: tests/run_step_tests.py pins "Fail on inert images" as the very last step.
+      - name: Remove extra-project credentials
+        if: ${{ always() }}
+        env:
+          SLOT_1_CRED: ${{ steps.login_1.outputs.credentials_file_path }}
+          SLOT_2_CRED: ${{ steps.login_2.outputs.credentials_file_path }}
+          SLOT_3_CRED: ${{ steps.login_3.outputs.credentials_file_path }}
+        run: |
+          for f in "${SLOT_1_CRED:-}" "${SLOT_2_CRED:-}" "${SLOT_3_CRED:-}"; do
+            [ -z "$f" ] || rm -f -- "$f"
+          done
 
       # Last on purpose: healthy images are still cleaned and the repository is
       # re-locked before this turns the run red. Runs on dry runs too, so a scheduled

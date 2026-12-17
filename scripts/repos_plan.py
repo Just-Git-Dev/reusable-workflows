@@ -187,6 +187,143 @@ def schema_error_who(reg, error):
     return "register"
 
 
+# ------------------------------------------------------------------ accounts: project-owned (§12)
+
+PROJECT_OWNED = "project-owned"
+ACCOUNT_RE = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")    # the saName pattern; fullmatch, `$` takes a newline
+ACCOUNT_KEYS = ("also_deployed_by", "invokers")
+PUBLIC_WORDS = ("allUsers", "allAuthenticatedUsers")
+DESCRIPTION_LIMIT_BYTES = 240                               # Google allows 256; the 16-byte marker takes the rest
+MARKER = "[project-owned]"                                  # F6 adds the trailing space (repos_protected)
+
+
+def accounts_mode(reg):
+    """True when `defaults.accounts` is exactly the string `project-owned`. Never raises: the fetch steps
+    call it before anything is validated, on whatever shape the register has."""
+    defaults = reg.get("defaults") if isinstance(reg, dict) else None
+    value = defaults.get("accounts") if isinstance(defaults, dict) else None
+    return isinstance(value, str) and value == PROJECT_OWNED
+
+
+def _json(value):
+    """The value as JSON for an error line; a value JSON cannot hold (a date as a key) is shown by repr."""
+    try:
+        return json.dumps(value, default=str)
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+def _nbytes(text):
+    """Length in UTF-8 bytes; a lone surrogate (a YAML escape can make one) counts as the 3 bytes it would take."""
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
+def _deploy_entries(reg):
+    """(repo name, index, entry) of every well-formed deploys entry, in register order; the rest is skipped."""
+    repos = reg.get("repos") if isinstance(reg, dict) else None
+    for r in repos if isinstance(repos, list) else []:
+        if not isinstance(r, dict) or not isinstance(r.get("name"), str) or not isinstance(r.get("deploys"), list):
+            continue
+        for i, dep in enumerate(r["deploys"]):
+            if isinstance(dep, dict):
+                yield r["name"], i, dep
+
+
+def _bad_account_list(value):
+    """(False, None) when `value` is a non-empty list of unique account names, else (True, the thing to print).
+    The pair keeps "nothing wrong" apart from a bad value that is itself null (`invokers:` left empty, `[null]`)."""
+    if not isinstance(value, list) or not value:
+        return True, value
+    seen = set()
+    for item in value:
+        if not isinstance(item, str) or not ACCOUNT_RE.fullmatch(item) or item in seen:
+            return True, item
+        seen.add(item)
+    return False, None
+
+
+def validate_accounts_mode(reg):
+    """Rules 1-11 of docs/repos-register.md section 12.2. Raises PlanError listing every broken rule, in the
+    table's order and, within a rule, in register order. A part with the wrong shape is skipped here."""
+    if not isinstance(reg, dict):
+        return
+    defaults = reg.get("defaults")
+    errs = []
+    rule1 = isinstance(defaults, dict) and "accounts" in defaults and not accounts_mode(reg)
+    if rule1:
+        errs.append(err("register", "defaults.accounts must be project-owned (omit the key for the default layout)"))
+    on = accounts_mode(reg)
+    entries = list(_deploy_entries(reg))
+    if not on and not rule1:                                                    # rule 2
+        for who, i, dep in entries:
+            for key in dep:
+                if key in ACCOUNT_KEYS:
+                    errs.append(err(who, f"deploys[{i}].{key} needs defaults.accounts: project-owned"))
+    if not on:
+        if errs:
+            raise PlanError(errs)
+        return
+    sas = reg.get("service_accounts")
+    sas = [s for s in sas if isinstance(s, dict) and isinstance(s.get("name"), str)] if isinstance(sas, list) else []
+    sa_names = {s["name"] for s in sas}
+    keyed = [(who, i, dep, [k for k in dep if k in ACCOUNT_KEYS]) for who, i, dep in entries]
+    for who, i, dep, keys in keyed:                                             # rule 3
+        if not isinstance(dep.get("cloud_run"), str):
+            errs.extend(err(who, f"deploys[{i}].{k} belongs to a cloud_run entry") for k in keys)
+    passed = set()                                                              # rule 4
+    for who, i, dep, keys in keyed:
+        for k in keys:
+            broken, bad = _bad_account_list(dep[k])
+            if not broken:
+                passed.add((who, i, k))
+                continue
+            text = f"deploys[{i}].{k} holds {_json(bad)}: want a non-empty list of unique short service account names"
+            if isinstance(bad, str) and bad in PUBLIC_WORDS:
+                text += " (public: true is the only way to let anyone call a service)"
+            errs.append(err(who, text))
+    for who, i, dep, keys in keyed:                                             # rule 5
+        if (who, i, "also_deployed_by") in passed:
+            for name in dep["also_deployed_by"]:
+                if name == "repo-admin" or name.endswith(("-run", "-deployer")):
+                    errs.append(err(who, f"deploys[{i}].also_deployed_by holds {name}: name only a shared "
+                                         "deploy account the access-provisioning side declares"))
+    for who, i, dep, keys in keyed:                                             # rule 6
+        if dep.get("public") is True and "invokers" in dep:
+            errs.append(err(who, f"deploys[{i}] has both public: true and invokers: anyone may already "
+                                 "call a public service, drop one"))
+    deployables = []
+    for _who, _i, dep in entries:
+        d = dep.get("cloud_run")
+        if isinstance(d, str) and d not in deployables:
+            deployables.append(d)
+    for d in deployables:                                                       # rule 7
+        for suffix in ("run", "deployer"):
+            if f"{d}-{suffix}" not in sa_names:
+                errs.append(err(f"{d}-{suffix}", "missing from service_accounts: in accounts: project-owned the "
+                                                 "register declares <d>-run and <d>-deployer for every cloud_run"))
+    owned = {f"{d}-{suffix}" for d in deployables for suffix in ("run", "deployer")}
+    for s in sas:                                                               # rule 8
+        if s["name"] not in owned:
+            errs.append(err(s["name"], "not the runtime or deploy account of a cloud_run in the register"))
+    for s in sas:                                                               # rule 9
+        desc = s.get("description")
+        if isinstance(desc, str) and _nbytes(desc) > DESCRIPTION_LIMIT_BYTES:
+            errs.append(err(s["name"], f"description is {_nbytes(desc)} bytes, the limit is "
+                                       f"{DESCRIPTION_LIMIT_BYTES} in accounts: project-owned (Google allows 256 "
+                                       "and the marker takes 16)"))
+    for s in sas:                                                               # rule 10
+        desc = s.get("description")
+        if isinstance(desc, str) and desc.startswith(MARKER):
+            errs.append(err(s["name"], "description must not start with [project-owned]: F6 adds the marker"))
+    for who, i, dep, keys in keyed:                                             # rule 11
+        if (who, i, "invokers") in passed:
+            for name in dep["invokers"]:
+                if name.endswith(("-run", "-deployer")) and name not in sa_names:
+                    errs.append(err(who, f"deploys[{i}].invokers holds {name}, which is not in service_accounts"))
+    if errs:
+        raise PlanError(errs)
+
+
 def validate_register_feature(reg):
     """F1: the whole file against the JSON schema, plus cross-entry rules."""
     import jsonschema
@@ -207,6 +344,7 @@ def validate_register_feature(reg):
                                     f"deploys[{i}].{key} must be true ({why})"))
     if errs:
         raise PlanError(errs)
+    validate_accounts_mode(reg)         # before the schema, so an error names the key (§12.2)
     for e in sorted(jsonschema.Draft202012Validator(schema).iter_errors(reg),
                     key=lambda e: [str(p) for p in e.absolute_path]):
         where = ".".join(str(p) for p in e.absolute_path) or "(top level)"
@@ -378,10 +516,41 @@ PLANNERS = {"register": plan_register, "create": plan_create,
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--feature", required=True)
+    ap.add_argument("--feature")
     ap.add_argument("--register", required=True)
     ap.add_argument("--state")
+    # two options for the shell steps of the mode `accounts: project-owned` (docs/repos-register.md 12.2); they
+    # replace inline `python3 -c`, which would put the caller's checkout on sys.path
+    ap.add_argument("--accounts-mode", action="store_true",
+                    help="print project-owned or an empty line; exit 0 whatever the register is")
+    ap.add_argument("--owned-names", action="store_true",
+                    help='print {"names": [...]} in the mode, {} without it (the second check before writing)')
     args = ap.parse_args(argv)
+    if args.accounts_mode:
+        try:
+            on = accounts_mode(load_register(args.register))
+        except Exception:                                       # unreadable counts as "without the key"
+            on = False
+        print(PROJECT_OWNED if on else "")
+        return 0
+    if args.owned_names:
+        try:
+            reg = load_register(args.register)
+            owned = {}
+            if accounts_mode(reg):
+                validate_core(reg)
+                validate_accounts_mode(reg)
+                names = {f"{d}-{s}" for _, _, dep in _deploy_entries(reg)
+                         for d in [dep.get("cloud_run")] if isinstance(d, str) for s in ("run", "deployer")}
+                owned = {"names": sorted(names)}
+        except PlanError as e:
+            for line in e.errors:
+                print(line, file=sys.stderr)
+            return 1
+        print(json.dumps(owned))
+        return 0
+    if not args.feature:
+        ap.error("the following arguments are required: --feature")
     try:
         if args.feature not in FEATURES:
             raise PlanError([err("register", f"unknown feature {args.feature!r}")])

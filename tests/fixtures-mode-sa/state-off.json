@@ -1,0 +1,4 @@
+{"service_accounts": [
+  {"name": "payments-api-deployer", "description": "old text", "display_name": "Payments deployer"},
+  {"name": "stray-aaaa-run", "description": "[project-owned] left behind", "display_name": ""}
+]}

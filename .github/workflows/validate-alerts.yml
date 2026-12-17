@@ -374,6 +374,7 @@ jobs:
         with:
           workload_identity_provider: ${{ inputs.wif_provider }}
           service_account:            ${{ inputs.service_account }}
+          project_id:                 ${{ inputs.gcp_project }}
           token_format:               access_token
 
       - name: Validate MQL queries against the Monitoring API

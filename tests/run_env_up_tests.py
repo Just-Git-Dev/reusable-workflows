@@ -51,6 +51,12 @@ line = tool + " " + " ".join(shown)
 for e in json.load(open(os.environ["STUB_TABLE"])):
     if e["m"] in line or (e["m"] == "testIamPermissions" and "testIamPermissions" in " ".join(args)):
         out = e.get("out", "")
+        if "seq" in e:
+            # the n-th match answers seq[n] (the last one from then on): a state that changes per round
+            cf = os.environ["STUB_LOG"] + ".cnt" + "".join(c for c in e["m"] if c.isalnum())
+            n = int(open(cf).read()) if os.path.exists(cf) else 0
+            open(cf, "w").write(str(n + 1))
+            out = e["seq"][min(n, len(e["seq"]) - 1)]
         if out.startswith("@ALLOW"):
             asked = json.loads(body)["permissions"]
             drop = out.split("-MINUS:")[1].split(",") if "-MINUS:" in out else []
@@ -284,6 +290,20 @@ def doctor_cases():
     fails("7 B5 denied", r, "B5", "")
     check("7 B5 denied is CANNOT-VERIFY, never 'does not exist'",
           "CANNOT-VERIFY" in " ".join(errors(r)) and "does not exist" not in " ".join(errors(r)), errors(r))
+    # 12.5a: a denied read of one account is settled by the project's account list
+    den = {"m": "service-accounts describe issuer-run", "rc": 1,
+           "err": "ERROR: PERMISSION_DENIED: Permission 'iam.serviceAccounts.get' denied on resource (or it may not exist)."}
+    fails("12.5a B5 denied, the list lacks the account: missing", gcp([den, {"m": "service-accounts list", "out": json.dumps(
+        [{"email": SA}])}]), "B5", "declare `issuer-run`")
+    r = gcp([den, {"m": "service-accounts list", "out": json.dumps([{"email": SA}, {"email": "issuer-run@proj.iam.gserviceaccount.com"}])}])
+    check("12.5a B5 denied, the list holds the account: CANNOT-VERIFY with the original text",
+          "CANNOT-VERIFY" in " ".join(errors(r)) and "PERMISSION_DENIED" in " ".join(errors(r)) and "does not exist" not in " ".join(errors(r)), errors(r))
+    r = gcp([den, {"m": "service-accounts list", "rc": 1, "err": "ERROR: NOT_FOUND: the project was not found"}])
+    check("12.5a B5 denied, the list fails with a not-found text: CANNOT-VERIFY, never 'does not exist'",
+          "CANNOT-VERIFY" in " ".join(errors(r)) and "does not exist in" not in " ".join(errors(r)), errors(r))
+    r = gcp([den, {"m": "service-accounts list", "rc": 1, "err": "ERROR: list denied"}])
+    check("12.5a B5 denied, the list cannot be read: CANNOT-VERIFY with both errors",
+          "CANNOT-VERIFY" in " ".join(errors(r)) and "PERMISSION_DENIED" in " ".join(errors(r)) and "list denied" in " ".join(errors(r)), errors(r))
     nf_svc = {"m": "run services describe issuer", "rc": 1, "err": "NOT_FOUND"}
     lacking = {"m": "get-iam-policy issuer-run", "out": '{"bindings":[]}'}
     fails("2/8 B6 service missing, policy lacks SA", gcp([nf_svc, lacking]), "B6", "act_as: repo-admin")
@@ -638,6 +658,369 @@ def structure_cases():
           all("${{" not in s["run"] for s in runs), [s["run"] for s in runs if "${{" in s["run"]])
 
 
+# ---- mode `accounts: project-owned` (docs/env-up.md D10, cases 21 to 28) ----
+
+MARK = "[project-owned] runtime account"
+DOM = "iam.gserviceaccount.com"
+CREATOR_FIX = "roles/iam.serviceAccountCreator"
+# what the unchanged scripts print for the default layout (saved before the mode was added)
+GOLDEN_GCP_OUT = "".join(f"ok   B{i}\n" for i in range(1, 12)) + "doctor: 11 checks passed\n"
+GOLDEN_VERDICT_OUT = (
+    "verdict: every deployer, deployed_by line, service and secret is present in proj\n"
+    "Next (the runbook): the owner's hand steps (the sign-in client, whose id goes into Environment `stage` as a "
+    "variable; third-party secret values into Environment `stage`), then the app's sync, provision and deploy.\n")
+GOLDEN_B4 = ("::error::B4 SA lacks: iam.serviceAccounts.create. Fix: access-provisioning repo: the `repoAdmin` role "
+             "lacks iam.serviceAccounts.create: change its role file (`bootstrap/roles/org/repoAdmin.yaml`, plus the "
+             "matching `exemptPermissions_repoAdmin` list in `bootstrap/roles/roles.yaml` and that repo's "
+             "role-definition test), then the org owner applies it with `bootstrap/manage-roles.sh`\n")
+GOLDEN_V2 = ("::error::V2 `issuer-deployer` may not act as `issuer-run` (no deployed_by line). Fix: access-provisioning "
+             "repo: re-run its Provision for `proj` now that F6 created `issuer-deployer`, then re-run env-up\n")
+
+
+def po_register(also=("shared-releaser",), invokers=("shared-caller", "issuer-run")):
+    reg = register(defaults={"mode": "enforce", "accounts": "project-owned"})
+    if also:
+        reg["repos"][1]["deploys"][0]["also_deployed_by"] = list(also)
+    if invokers:
+        reg["repos"][2]["deploys"][0]["invokers"] = list(invokers)
+    return reg
+
+
+def acct(name, desc=MARK):
+    return {"email": f"{name}@proj.{DOM}", "displayName": name, "description": desc}
+
+
+ALL_NAMES = ("api-run", "api-deployer", "issuer-run", "issuer-deployer", "shared-releaser", "shared-caller")
+
+
+def acct_list(names=ALL_NAMES, desc=None):
+    return json.dumps([acct("repo-admin", "")] + [acct(n, (desc or {}).get(n, MARK)) for n in names])
+
+
+def policy(*members):
+    return json.dumps({"bindings": [{"role": "roles/iam.serviceAccountUser",
+                                     "members": ["serviceAccount:" + m for m in members]}]})
+
+
+API_POLICY = policy(SA, f"api-deployer@proj.{DOM}", f"shared-releaser@proj.{DOM}")
+ISSUER_POLICY = policy(SA, f"issuer-deployer@proj.{DOM}")
+PO_ENV = {"SA": SA, "REPOS_RETRY_SLEEP_SECONDS": "0"}
+
+
+def po_gcp(overrides=(), reg=None, env=None, **kw):
+    table = list(overrides) + [{"m": "service-accounts list", "out": acct_list()}]
+    return gcp(table, env=dict(PO_ENV, **(env or {})), reg=reg or po_register(), **kw)
+
+
+def po_verdict(overrides=(), reg=None, env=None, **kw):
+    table = list(overrides) + [{"m": "service-accounts list", "out": acct_list()},
+                               {"m": "get-iam-policy api-run", "out": API_POLICY},
+                               {"m": "get-iam-policy issuer-run", "out": ISSUER_POLICY}]
+    return verdict(table, env=dict(PO_ENV, **(env or {})), reg=reg or po_register(), **kw)
+
+
+def in_order(text, *parts):
+    at = [text.find(p) for p in parts]
+    return -1 not in at and at == sorted(at)
+
+
+def count(log, fragment):
+    return sum(1 for l in log.splitlines() if fragment in l)
+
+
+def one_error(name, r, check_id, *fragments):
+    errs = errors(r)
+    ok = r["rc"] == 1 and len(errs) == 1 and f"{check_id} " in errs[0] and all(f in errs[0] for f in fragments)
+    check(name, ok, f"rc={r['rc']} errs={errs} err={r['err']}")
+    return errs
+
+
+def facts(cmd, reg, *extra):
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / "r.yaml"
+        f.write_text(json.dumps(reg))
+        p = subprocess.run([sys.executable, "-I", str(ACT / "register_facts.py"), cmd, str(f), *extra],
+                           capture_output=True, text=True)
+        return p.returncode, p.stdout
+
+
+def mode_off_cases():
+    print("project-owned: the key absent (case 21)")
+    r = gcp(env={"SA": SA})
+    check("21 doctor-gcp without the key: the exact output of today",
+          r["rc"] == 0 and r["out"] == GOLDEN_GCP_OUT and r["err"] == "", f"{r['out']!r} {r['err']!r}")
+    check("21 doctor-gcp without the key: no B12, no B13, no list read, no list permission asked",
+          not re.search(r"B1[23]", r["out"] + r["log"]) and not_called(r["log"], "service-accounts list")
+          and not_called(r["log"], "iam.serviceAccounts.list") and "skipped" not in r["out"], r["log"])
+    r = gcp([{"m": "testIamPermissions", "out": "@ALLOW-MINUS:iam.serviceAccounts.create"}], env={"SA": SA})
+    check("21 B4 without the key: the exact line of today", r["rc"] == 1 and r["out"].endswith(GOLDEN_B4), r["out"])
+    r = verdict(env={"SA": SA})
+    check("21 verdict without the key: the exact output of today, no list read",
+          r["rc"] == 0 and r["out"] == GOLDEN_VERDICT_OUT and not_called(r["log"], "service-accounts list"),
+          f"{r['out']!r} {r['log']}")
+    r = verdict([{"m": "get-iam-policy issuer-run", "out": '{"bindings":[]}'}], env={"SA": SA})
+    check("21 verdict V2 without the key: the exact line of today, one policy read per service",
+          r["rc"] == 1 and r["out"] == GOLDEN_V2 and count(r["log"], "get-iam-policy") == 2, f"{r['out']!r} {r['log']}")
+    reg = register(defaults={"mode": "enforce", "accounts": "Project-owned"})
+    check("21 a key that is not exactly project-owned does not turn the mode on",
+          facts("accounts", reg) == (0, ""), facts("accounts", reg))
+
+
+def facts_cases():
+    print("project-owned: register_facts.py (D10 'Register facts')")
+    check("accounts prints project-owned", facts("accounts", po_register()) == (0, "project-owned\n"),
+          facts("accounts", po_register()))
+    check("accounts prints nothing without the key", facts("accounts", register()) == (0, ""),
+          facts("accounts", register()))
+    reg = po_register(also=("shared-releaser", "other-releaser"))
+    check("act-as prints one `<d> <account>` line per also_deployed_by name",
+          facts("act-as", reg) == (0, "api shared-releaser\napi other-releaser\n"), facts("act-as", reg))
+    check("act-as prints nothing when no entry has also_deployed_by", facts("act-as", register()) == (0, ""),
+          facts("act-as", register()))
+    reg = po_register(also=("zz-releaser", "shared-releaser", "api-run"),
+                      invokers=("shared-releaser", "x-deployer", "aa-caller"))
+    check("outside-accounts: sorted, unique, none ending -run or -deployer",
+          facts("outside-accounts", reg) == (0, "aa-caller\nshared-releaser\nzz-releaser\n"),
+          facts("outside-accounts", reg))
+    check("outside-accounts prints nothing and exits 0 when there is none",
+          facts("outside-accounts", register()) == (0, ""), facts("outside-accounts", register()))
+    check("services is unchanged in the mode",
+          facts("services", po_register()) == (0, "api europe-west1 1 0\nissuer europe-west1 0 0\n"),
+          facts("services", po_register()))
+    rc, out = facts("accounts", {"defaults": "x"})
+    check("accounts on a register of the wrong shape never says project-owned", rc == 0 and out == "", (rc, out))
+
+
+def mode_doctor_cases():
+    print("project-owned: the doctor (cases 22 to 25)")
+    empty = [{"m": "service-accounts list", "out": acct_list(("shared-releaser", "shared-caller"))},
+             {"m": "service-accounts describe", "rc": 1, "err": "ERROR: NOT_FOUND: Unknown service account"},
+             {"m": "run services describe", "rc": 1, "err": "ERROR: Cannot find service [api]"},
+             {"m": "secrets describe", "rc": 1, "err": "ERROR: NOT_FOUND: Secret not found"}]
+    r = gcp(empty, env=PO_ENV, reg=po_register())
+    check("22 empty project: the doctor passes",
+          r["rc"] == 0 and "ok   B12" in r["out"] and "ok   B13" in r["out"], f"rc={r['rc']} {r['out']} {r['err']}")
+    check("22 prints `doctor: skipped (accounts: project-owned): B5 B6` and the two skip lines",
+          "doctor: skipped (accounts: project-owned): B5 B6" in r["out"]
+          and "skip B5 (accounts: project-owned)" in r["out"] and "skip B6 (accounts: project-owned)" in r["out"]
+          and "ok   B5" not in r["out"] and "ok   B6" not in r["out"], r["out"])
+    check("22 the stub log holds no get-iam-policy on a <d>-run", not_called(r["log"], "get-iam-policy"), r["log"])
+    check("22 the step summary carries the skipped line too",
+          "(accounts: project-owned): B5 B6" in r["summary"], r["summary"])
+    check("22 the doctor writes nothing", no_writes(r["log"])[0], no_writes(r["log"])[1])
+    r = po_gcp()
+    check("22 everything present: rc 0, B12 and B13 ok",
+          r["rc"] == 0 and "ok   B12" in r["out"] and "ok   B13" in r["out"], f"{r['out']} {r['err']}")
+
+    def unmarked(**d):
+        return [{"m": "service-accounts list", "out": acct_list(desc=d)}]
+
+    r = po_gcp(unmarked(**{"api-run": ""}))
+    one_error("23 B12: api-run without the marker fails naming it", r, "B12",
+              "`api-run` already exists in `proj` and is not marked `[project-owned]`", "F6 never adopts an account")
+    check("23 B12: one list read and no B12 describe", count(r["log"], "service-accounts list") == 1
+          and count(r["log"], "describe issuer") == 0 and count(r["log"], "describe api-deployer") == 0, r["log"])
+    r = po_gcp(unmarked(**{"issuer-deployer": ""}))
+    one_error("23 B12: issuer-deployer without the marker fails naming it", r, "B12", "`issuer-deployer` already exists")
+    r = po_gcp(unmarked(**{"api-run": "[project-owned]x"}))
+    one_error("23 B12: `[project-owned]x` (no space) fails", r, "B12", "`api-run`")
+    r = po_gcp(unmarked(**{"api-deployer": "[Project-owned] x"}))
+    one_error("23 B12: `[Project-owned] x` fails", r, "B12", "`api-deployer`")
+    r = po_gcp(unmarked(**{"api-run": "[project-owned] "}))
+    check("23 B12: the marker with its space alone is enough", r["rc"] == 0, f"{r['out']} {r['err']}")
+    r = po_gcp([{"m": "service-accounts list", "rc": 1, "err": "ERROR: PERMISSION_DENIED: no list"}])
+    one_error("23 B12: the list read is refused: CANNOT-VERIFY with the creator fix", r, "B12",
+              "CANNOT-VERIFY the accounts of proj", CREATOR_FIX)
+    r = po_gcp([{"m": "service-accounts list", "out": acct_list().replace("repo-admin@", "other@")}])
+    one_error("23 B12: the list does not hold SA: CANNOT-VERIFY with the creator fix", r, "B12",
+              "CANNOT-VERIFY the accounts of proj", CREATOR_FIX)
+    r = po_gcp([{"m": "service-accounts list", "out": "not json"}])
+    one_error("23 B12: an answer that is not a list: CANNOT-VERIFY", r, "B12", "CANNOT-VERIFY the accounts of proj")
+    r = po_gcp([{"m": "service-accounts list", "out": ""}])
+    one_error("23 B12: an empty answer is never 'no account taken'", r, "B12", "CANNOT-VERIFY the accounts of proj")
+    r = po_gcp([{"m": "service-accounts list", "out": acct_list(("shared-releaser", "shared-caller"))}])
+    check("23 B12: a new name (not in the list) passes", r["rc"] == 0 and "ok   B12" in r["out"], r["out"])
+    r = po_gcp([{"m": "service-accounts list", "out": acct_list(("shared-releaser", "shared-caller"))},
+                {"m": "service-accounts describe api-run", "rc": 1,
+                 "err": "ERROR: PERMISSION_DENIED: Permission denied (or it may not exist)"}])
+    check("23a a recently deleted <d>-run: not in the list, describe says PERMISSION_DENIED: B3 and B12 pass",
+          r["rc"] == 0 and "ok   B3" in r["out"] and "ok   B12" in r["out"], f"{r['out']} {r['err']}")
+
+    short = ("api-run", "api-deployer", "issuer-run", "issuer-deployer")
+    r = po_gcp([{"m": "service-accounts list", "out": acct_list(short + ("shared-caller",))}])
+    one_error("24 B13: an also_deployed_by name not in the list fails naming it", r, "B13",
+              "`shared-releaser` does not exist in `proj`", "`also_deployed_by` or `invokers`", "start env-up again")
+    check("24 B13: no wait, no second read", count(r["log"], "service-accounts list") == 1, r["log"])
+    r = po_gcp([{"m": "service-accounts list", "out": acct_list(short + ("shared-releaser",))}])
+    one_error("24 B13: an invokers name not in the list fails naming it", r, "B13", "`shared-caller`")
+    r = po_gcp(reg=po_register(also=(), invokers=("issuer-run",)),
+               overrides=[{"m": "service-accounts list", "out": acct_list(("api-run", "api-deployer", "issuer-deployer"))}])
+    check("24 an invokers name ending -run is not asked; no outside name: `skip B13 (no input)`",
+          r["rc"] == 0 and "skip B13 (no input)" in r["out"] and "skip B5 (accounts: project-owned)" in r["out"]
+          and "doctor: skipped (no input): B13" in r["out"], f"{r['out']} {r['err']}")
+
+    r = po_gcp()
+    check("25 B4 in the mode asks iam.serviceAccounts.list", "iam.serviceAccounts.list" in r["log"], r["log"])
+    for perm in ("iam.serviceAccounts.list", "iam.serviceAccounts.create", "iam.serviceAccounts.get"):
+        r = po_gcp([{"m": "testIamPermissions", "out": "@ALLOW-MINUS:" + perm}])
+        one_error(f"25 B4: {perm} missing: the creator fix", r, "B4", "SA lacks: " + perm, CREATOR_FIX)
+        check(f"25 B4: {perm} missing: no repoAdmin role text", "manage-roles.sh" not in r["out"], r["out"])
+    r = po_gcp([{"m": "testIamPermissions", "out": "@ALLOW-MINUS:run.services.create"}])
+    errs = one_error("25 B4: run.services.create missing: today's fix naming only it", r, "B4",
+                     "the `repoAdmin` role lacks run.services.create", "manage-roles.sh")
+    check("25 B4: ... and no creator fix", errs and CREATOR_FIX not in errs[0], errs)
+    r = po_gcp([{"m": "testIamPermissions", "out": "@ALLOW-MINUS:run.services.create,iam.serviceAccounts.list"}])
+    errs = one_error("25 B4: both missing: one error line with both fixes", r, "B4",
+                     CREATOR_FIX, "; and ", "the `repoAdmin` role lacks run.services.create")
+    check("25 B4: the creator fix first; the other fix names only run.services.create",
+          bool(errs) and in_order(errs[0], CREATOR_FIX, "; and ", "the `repoAdmin` role lacks")
+          and "lacks run.services.create:" in errs[0], errs)
+
+    print("project-owned: two registers (case 27)")
+    r = gcp([{"m": "service-accounts list", "out": acct_list()}], env=PO_ENV, reg=register(), deploy_reg=po_register())
+    check("27 the key in the deploy register turns the mode on",
+          r["rc"] == 0 and "ok   B12" in r["out"] and "skipped (accounts: project-owned)" in r["out"],
+          f"{r['out']} {r['err']}")
+    r = gcp(env=PO_ENV, reg=po_register(), deploy_reg=register())
+    check("27 the key only in the environment register does not",
+          r["rc"] == 0 and r["out"] == GOLDEN_GCP_OUT and not_called(r["log"], "service-accounts list"),
+          f"{r['out']} {r['log']}")
+    r = gcp(env=PO_ENV, reg=po_register(), deploy_reg=False)
+    check("27 an unreadable deploy register is a failure, never 'the mode is off'",
+          r["rc"] != 0 and "B12" not in r["out"], r["out"] + r["err"])
+    r = verdict([{"m": "service-accounts list", "out": acct_list()}, {"m": "get-iam-policy api-run", "out": API_POLICY},
+                 {"m": "get-iam-policy issuer-run", "out": ISSUER_POLICY}],
+                env=PO_ENV, reg=register(), deploy_reg=po_register())
+    check("27 verdict: the key in the deploy register turns the mode on",
+          r["rc"] == 0 and "every account, act-as line" in r["out"], r["out"] + r["err"])
+    r = verdict(env=PO_ENV, reg=po_register(), deploy_reg=register())
+    check("27 verdict: the key only in the environment register does not",
+          r["rc"] == 0 and r["out"] == GOLDEN_VERDICT_OUT, r["out"])
+
+
+def mode_verdict_cases():
+    print("project-owned: the verdict (cases 26, 26a)")
+
+    def clean(r):
+        return "access-provisioning" not in r["out"] + r["err"] + r["summary"]
+
+    r = po_verdict()
+    check("26 all lines present: rc 0 and the closing line", r["rc"] == 0 and
+          "verdict: every account, act-as line, service and secret is present in proj" in r["out"],
+          f"{r['out']} {r['err']}")
+    check("26 one list read, one policy read per service, no writes",
+          count(r["log"], "service-accounts list") == 1 and count(r["log"], "get-iam-policy") == 2
+          and no_writes(r["log"])[0], r["log"])
+    check("26 no text holds access-provisioning", clean(r), r["out"])
+    for label, pol, who in (("SA", policy(f"api-deployer@proj.{DOM}", f"shared-releaser@proj.{DOM}"), SA),
+                            ("the deployer", policy(SA, f"shared-releaser@proj.{DOM}"), "api-deployer"),
+                            ("an also_deployed_by account", policy(SA, f"api-deployer@proj.{DOM}"), "shared-releaser")):
+        r = po_verdict([{"m": "get-iam-policy api-run", "out": pol}])
+        one_error(f"26 the line for {label} missing: V2 naming it", r, "V2", f"`{who}` may not act as `api-run`",
+                  "F7 did not write it: read the f7 job log, then re-run env-up")
+        check("26 ... after 22 rounds, no text holds access-provisioning",
+              count(r["log"], "get-iam-policy api-run") == 22 and clean(r), r["log"])
+    r = po_verdict([{"m": "service-accounts list",
+                     "out": acct_list(("api-run", "api-deployer", "issuer-deployer", "shared-releaser", "shared-caller"))}])
+    one_error("26 <d>-run missing from the list: V1", r, "V1", "`issuer-run` does not exist in `proj`",
+              "F6 did not create it: read the f6 job log")
+    check("26 ... 22 rounds, one list read each, then one error",
+          count(r["log"], "service-accounts list") == 22 and clean(r), r["log"])
+    r = po_verdict([{"m": "service-accounts list", "out": acct_list(desc={"issuer-run": ""})}])
+    one_error("26 unmarked: V1 with the marker text", r, "V1",
+              "`issuer-run` exists in `proj` but is not marked `[project-owned]`", "the marker went away after the f6 job")
+    check("26 ... and no wait: one list read", count(r["log"], "service-accounts list") == 1 and clean(r), r["log"])
+    r = po_verdict([{"m": "service-accounts list",
+                     "out": acct_list(("api-run", "api-deployer", "shared-releaser", "shared-caller"), desc={"api-run": ""})}])
+    one_error("26 unmarked with another account missing: still at once, no wait", r, "V1",
+              "`api-run` exists in `proj` but is not marked")
+    check("26 ... one list read", count(r["log"], "service-accounts list") == 1, r["log"])
+    r = po_verdict([{"m": "get-iam-policy api-run", "rc": 1, "err": "ERROR: PERMISSION_DENIED: no"}])
+    one_error("26 the policy read refused: V2 CANNOT-VERIFY at once", r, "V2", "CANNOT-VERIFY the policy of api-run",
+              "F7 did not write it: read the f7 job log, then re-run env-up")
+    check("26 ... one read of it, no wait", count(r["log"], "get-iam-policy api-run") == 1 and clean(r), r["log"])
+    r = po_verdict([{"m": "service-accounts list", "rc": 1, "err": "ERROR: PERMISSION_DENIED: no"}])
+    one_error("26 the list read refused: V1 CANNOT-VERIFY, no wait", r, "V1", "CANNOT-VERIFY the accounts of proj",
+              "read the f6 job log, then re-run env-up")
+    check("26 ... one list read", count(r["log"], "service-accounts list") == 1 and clean(r), r["log"])
+    r = po_verdict([{"m": "service-accounts list", "out": acct_list().replace("repo-admin@", "other@")}])
+    one_error("26 the list does not hold SA: V1 CANNOT-VERIFY", r, "V1", "CANNOT-VERIFY the accounts of proj")
+    r = po_verdict([{"m": "service-accounts list", "out": ""}])
+    one_error("26 an empty list answer is never 'nothing there'", r, "V1", "CANNOT-VERIFY the accounts of proj")
+    r = po_verdict(env={"SA": ""})
+    one_error("26 SA empty in the step env: V1 CANNOT-VERIFY, no read", r, "V1", "SA")
+    r = po_verdict([{"m": "run services describe issuer", "rc": 1, "err": "ERROR: Cannot find service [issuer]"}])
+    one_error("26 V3 in the mode: the f7 text", r, "V3", "`issuer`",
+              "F7 did not create `issuer`: read the f7 job log, then re-run env-up")
+    check("26 ... no access-provisioning", clean(r), r["out"])
+    r = po_verdict([{"m": "secrets describe api-env", "rc": 1, "err": "NOT_FOUND"}])
+    one_error("26 V4 in the mode: unchanged text", r, "V4", "api-env", "F8 did not create it: read the f8 job log")
+
+    def act(n):
+        return f"waiting for api-run: shared-releaser may not act as it yet (try {n} of 22, next in 20 s)"
+
+    def progress(r):
+        return [l for l in r["err"].splitlines() if l.startswith("waiting for")]
+
+    r = po_verdict([{"m": "get-iam-policy api-run", "seq": [policy(SA, f"api-deployer@proj.{DOM}")] * 4 + [API_POLICY]}])
+    check("26a the line appears in round 5: rc 0", r["rc"] == 0 and "every account, act-as line" in r["out"],
+          f"{r['out']} {r['err']}")
+    check("26a ... two progress lines (tries 1 and 4) with the act-as text and `20 s`",
+          progress(r) == [act(1), act(4)], progress(r))
+    check("26a ... five policy reads of api-run, one of issuer-run (it was complete in round 1)",
+          count(r["log"], "get-iam-policy api-run") == 5 and count(r["log"], "get-iam-policy issuer-run") == 1, r["log"])
+    r = po_verdict([{"m": "get-iam-policy api-run", "out": policy(SA, f"api-deployer@proj.{DOM}")}])
+    errs = errors(r)
+    check("26a never appears: 22 rounds, one V2 error, a progress line a minute (tries 1,4,...,19)",
+          r["rc"] == 1 and count(r["log"], "get-iam-policy api-run") == 22 and len(errs) == 1 and "V2 " in errs[0]
+          and progress(r) == [act(n) for n in range(1, 20, 3)], f"{errs} {progress(r)}")
+    late_list = acct_list(("api-run", "api-deployer", "issuer-run", "shared-releaser", "shared-caller"))
+    r = po_verdict([{"m": "service-accounts list", "out": late_list},
+                    {"m": "get-iam-policy api-run", "out": policy(SA, f"api-deployer@proj.{DOM}")}])
+    errs = errors(r)
+    gap = [f"waiting for issuer-deployer@proj.{DOM}: the account is not found (has F6 created it?) "
+           f"(try {n} of 22, next in 20 s)" for n in range(1, 20, 3)]
+    check("26a V1 and V2 both late: 22 rounds, one line a minute naming the V1 gap, the V1 error",
+          r["rc"] == 1 and count(r["log"], "service-accounts list") == 22 and progress(r) == gap
+          and len(errs) == 1 and "V1 " in errs[0] and "`issuer-deployer` does not exist" in errs[0], f"{errs} {progress(r)}")
+    r = po_verdict([{"m": "service-accounts list", "seq": [late_list] * 2 + [acct_list()]},
+                    {"m": "get-iam-policy api-run", "seq": [policy(SA)] * 3 + [API_POLICY]}])
+    check("26a the account comes in round 3, the line in round 4: ends as soon as both hold (rc 0, 4 list reads)",
+          r["rc"] == 0 and count(r["log"], "service-accounts list") == 4, f"{r['out']} {r['err']} {r['log']}")
+
+
+def mode_structure_cases():
+    print("project-owned: the workflow (case 28)")
+    text = WORKFLOW.read_text()
+    jobs = yaml.safe_load(text)["jobs"]
+    check("28 verdict has timeout-minutes: 30", jobs["verdict"].get("timeout-minutes") == 30,
+          jobs["verdict"].get("timeout-minutes"))
+    check("28 doctor-github (10) and doctor-gcp (15) keep their limits",
+          jobs["doctor-github"].get("timeout-minutes") == 10 and jobs["doctor-gcp"].get("timeout-minutes") == 15)
+    vstep = next(s for s in jobs["verdict"]["steps"] if s.get("name", "").startswith("Verdict"))
+    check("28 the verdict step has SA in its env, from inputs.service_account",
+          vstep["env"].get("SA") == "${{ inputs.service_account }}", vstep["env"])
+    check("28 no call passes report_only", "report_only" not in text)
+    order = ["doctor-github", "doctor-gcp", "f9-environments", "f6-service-accounts", "f5-wif-link", "f7-deploy-scope",
+            "f8-secrets", "domain-mappings", "turnstile", "verdict"]
+
+    def need(j):
+        n = jobs[j].get("needs")
+        return n if isinstance(n, list) else [n]
+
+    check("28 the order by needs: is the one of case 15", list(jobs) == order
+          and all(need(order[i]) == [order[i - 1]] for i in range(1, len(order) - 1))
+          and sorted(need("verdict")) == ["f9-environments", "turnstile"], {j: jobs[j].get("needs") for j in jobs})
+
+
+def project_owned_cases():
+    mode_off_cases()
+    facts_cases()
+    mode_doctor_cases()
+    mode_verdict_cases()
+    mode_structure_cases()
+
+
 def main():
     doctor_cases()
     two_register_cases()
@@ -645,6 +1028,7 @@ def main():
     changes_cases()
     f9_changes_cases()
     structure_cases()
+    project_owned_cases()
     print(f"\n{CASES} checks, {len(FAILURES)} failed")
     return 1 if FAILURES else 0
 

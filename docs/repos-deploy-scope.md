@@ -16,6 +16,20 @@ defined in [repos-register.md](repos-register.md) (sections 6, 7 and 8).
 | `cloud_run` without `public: true`, service already public | a `drift` (`would: "remove-public-invoker"`) and a warning, in every mode; F7 never removes the grant, a person does |
 | `cloud_run` with `image_repository` | `roles/artifactregistry.writer` ON that repository (`gcloud artifacts repositories add-iam-policy-binding`) |
 
+**When is a service missing?** Only when `gcloud run services describe` fails with the text
+`Cannot find service`. An answer with exit `0` and nothing in it, a non-object answer, or any other
+error (a proxy's `404: Not Found`, a permission error) is a failed read: the run stops and nothing is
+deployed. The apply step describes the service again right before EVERY try of the placeholder deploy (in the
+mode a try that Google refuses with the act-as text is tried again, up to 22 times) and stops, with
+nothing deployed, if the service exists by then (another run, or another account, may have created it
+since the fetch or since the last try). Only the act-as refusal is tried again, and Google checks that
+permission before it creates anything, so a refused try is not expected to leave a service behind (not
+proven live). If one ever did, the next look finds it and the run stops with `service <name> exists now`,
+the same message as for a service another run made; a re-run then treats it as existing. This holds in
+both modes, for every caller. Before v8.2.0 an empty
+answer or the words "not found" in any error counted as "no such service", and the placeholder
+could replace a live service's image.
+
 **No service-account policy is written here** (one writer per service-account policy). The runtime
 SA is derived as `<service>-run` (`runtime_service_account` is optional; when present it must equal
 it, else the run is refused) and belongs to the access-provisioning side. The workflow only reads
@@ -29,6 +43,105 @@ on a later run. The apply step's allow-list has no
 Order per deployable: the service, then the other bindings, then the `needs-jgd` reports. The
 workflow never grants a project-level role, never deletes anything and never creates a
 service-account key.
+
+## In the mode `accounts: project-owned`
+
+> Added in v8.2.0. Without the key everything above holds: no service-account policy is written,
+> `needs-jgd` is reported, nothing is retried, no new warning. Only the job limit is 60 minutes instead
+> of 30 for every caller: an upper bound for a hung job, so no run gets slower. Keys, rules and plan shapes:
+> [repos-register.md §12](repos-register.md#12-the-opt-in-mode-accounts-project-owned).
+
+F7 is the only writer of two more things: who may act as `<d>-run`, and which accounts may call the
+service. It never emits `needs-jgd` and never waits for an access-side change.
+
+**Checks before any plan** (exit `1`, no plan, nothing written, in both modes):
+
+| Found live | Error (`error: <repo>: ` then this text) |
+|---|---|
+| `<d>-run` or `<d>-deployer` without the marker. This is also how an account the access side declares is recognised: it never carries the marker | `<account> is not marked [project-owned]: F7 writes no policy for an account that F6 did not create` |
+| an account in `also_deployed_by` or `invokers` that is not `<d>-run` or `<d>-deployer` of the register, and does not exist | `<account> does not exist in <project>: the access-provisioning side declares it (<key> of <d>)` |
+| `<d>-run` or `<d>-deployer` is missing | `service account <account> does not exist: run F6 (repos-service-accounts) first` |
+
+A policy answer without an `etag` (`{}`) or an empty answer, for a `<d>-run` account or a service, is a failed read:
+exit `1`, nothing written ([repos-register.md §12.4](repos-register.md#124-live-state-and-plan-shapes-in-the-mode)).
+`{"etag":"ACAB"}` is "no lines".
+
+The planner gives these errors. In a normal run a missing account is met earlier: the fetch step waits
+for it as described below and stops with the propagation message. So the two "does not exist" errors
+are seen in `report_only` runs, which do not wait. An outside account is only a member here: F7 never
+writes its policy, so it needs no marker.
+
+The fetch step itself refuses a policy with an IAM condition on `<d>-run` or on the service, because
+the live state cannot show a condition to the planner. A condition on a registry's policy is only a
+warning. Texts:
+[§12.4](repos-register.md#124-live-state-and-plan-shapes-in-the-mode).
+
+**What F7 writes, per `cloud_run` entry, in this order.** Step 1 runs for all services first, then
+steps 2 to 5 service by service:
+
+1. `roles/iam.serviceAccountUser` **on `<d>-run`**, one line each for `repo-admin` (the workflow's
+   `service_account`), `<d>-deployer`, then each `also_deployed_by` name in register order.
+   `repo-admin` keeps its line after the service exists.
+2. The service, if missing: `create-service`, as above. It is planned in the same run, because step 1
+   gives the right it needs.
+3. `roles/run.developer` on the service for `<d>-deployer`. An `also_deployed_by` account does not get
+   it: it must already hold the right to deploy.
+4. `allUsers` as `roles/run.invoker` when the entry says `public: true`, as above; or
+   `roles/run.invoker` for each `invokers` account, in register order. An entry never has both.
+5. `roles/artifactregistry.writer` for `<d>-deployer`, only when the entry has `image_repository`.
+   Without it F7 reads and writes no registry.
+
+Only missing lines are planned. In `report` each becomes a `drift`. A repo gets `in-sync` only when the
+plan holds nothing else for it: an act-as line from step 1 or an extra member reported below counts as an
+entry.
+
+**`invokers` can never open a service to everyone.** The register check refuses `allUsers` and
+`allAuthenticatedUsers` there. The apply step checks again: a `roles/run.invoker` line must be either
+`allUsers` on a `public: true` service, or a service account that the register lists in that service's
+`invokers`.
+
+**Second check before writing.** As `public.json` does for `allUsers`, the Plan step writes
+`owned.json` from the register and the live state, never from the planner's output:
+
+```json
+{"act_as": {"ledger-worker-run": {"marked": true, "members": [
+     "serviceAccount:repo-admin@example-proj.iam.gserviceaccount.com",
+     "serviceAccount:ledger-worker-deployer@example-proj.iam.gserviceaccount.com",
+     "serviceAccount:shared-releaser@example-proj.iam.gserviceaccount.com"]}},
+ "invokers": {"ledger-worker": ["serviceAccount:payments-api-run@example-proj.iam.gserviceaccount.com"]}}
+```
+
+Without the key it writes `{}`. The apply step checks the whole plan before the first write. An
+`iam.serviceAccount` line must have the role `roles/iam.serviceAccountUser`, a resource
+`<d>-run@<project>...` whose `<d>-run` is in `act_as` and marked, and a member from its list. A
+`roles/run.invoker` line for a service account must have its member in that service's `invokers`. Else
+nothing is applied:
+`::error::refusing <n> act-as or caller line(s) that the register does not ask for, or on an account without the marker; nothing applied`.
+No file, `{}`, or a missing key means such a line is never allowed. All of today's checks stay.
+
+`marked` repeats the planner's own marker check: the planner stops on an unmarked account before it
+writes `owned.json`, so `marked` is never `false` in a file the Plan step wrote. It is kept as a guard
+against a later edit of the plan or the file. It is not a second, independent look at the live state.
+
+**Extra members are reported, never removed.** Every other line on `<d>-run`'s policy, and every other
+line on the service's policy, is an `unregistered-binding` (after that repo's own actions; account first,
+then service, in policy order) and a run warning: `<resource> has a line the register does not list: <role> <member>`. A
+public service without `public: true` keeps its own report (`remove-public-invoker`) and is not listed
+twice. The exit code stays `0` in a normal run; a weekly
+[`report_only`](repos-register.md#128-report_only-and-the-weekly-run) run fails on it. Taking a name out of `also_deployed_by` or `invokers` therefore does
+not take the right away: F7 reports it until a person removes the line. Registries are shared, so
+their extra lines are not reported.
+
+**It waits for new accounts and new grants.** Three refusals are tried 22 times, 20 seconds apart (7
+minutes), then the job fails with a message that names propagation: account not found, member not
+known yet, and, only when a new service is created, `repo-admin` may not act as `<d>-run` yet. The
+last one is expected on a first run, because Google typically takes 2 minutes to honour the line from
+step 1. The exact texts are in
+[§12.5](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation). Everything else fails
+at once. The job's `timeout-minutes` is 60 (30 before v8.2.0), with or without the mode.
+
+A second run on a finished project finds nothing missing and writes nothing. A run that failed halfway
+is run again: it plans only what is still missing.
 
 ## Modes
 
@@ -46,6 +159,7 @@ the first failure stops the job.
 | `project_id` | yes | | GCP project of the services, runtime SAs and GAR repositories |
 | `register_path` | no | `repos.yaml` | register file in the caller repo |
 | `placeholder_image` | no | `us-docker.pkg.dev/cloudrun/container/hello` | image of the first, placeholder revision |
+| `report_only` | no | `false` | added in v8.2.0: boolean; `true` reports only and fails on a finding ([§12.8](repos-register.md#128-report_only-and-the-weekly-run)) |
 | `environment` | no | `repo-admin` | GitHub environment holding the approval gate |
 
 ## GKE is deferred
@@ -67,6 +181,11 @@ engine grants every SA named in a `deployed_by` line a custom role with exactly 
 `run.services.get`, `run.jobs.list`, `run.jobs.get`, `run.revisions.list` and `run.revisions.get`, for
 [sync-bundle-key](sync-bundle-key.md#required-iam)'s keep-set (owner ruling 2026-12-04; designed,
 not yet released there). F7 neither grants nor reads it.
+
+In the mode `accounts: project-owned` (added in v8.2.0) it also reads
+`gcloud iam service-accounts list` once, to learn whether `<d>-run`, `<d>-deployer` and every account
+in `also_deployed_by` and `invokers` exist, and to see the marker. The permissions are in
+[§12.6](repos-register.md#126-permissions-each-step-needs).
 
 ## Validation before planning
 

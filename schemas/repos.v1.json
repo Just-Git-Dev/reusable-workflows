@@ -35,6 +35,7 @@
       }
     },
     "saName": {"type": "string", "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"},
+    "saNameList": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/saName"}},
     "settings": {
       "type": "object",
       "additionalProperties": true,
@@ -57,7 +58,8 @@
         "mode": {"$ref": "#/$defs/mode"},
         "visibility": {"$ref": "#/$defs/visibility"},
         "default_branch": {"$ref": "#/$defs/branchName"},
-        "settings": {"$ref": "#/$defs/settings"}
+        "settings": {"$ref": "#/$defs/settings"},
+        "accounts": {"const": "project-owned"}
       }
     },
     "serviceAccount": {
@@ -84,7 +86,9 @@
             "runtime_service_account": {"$ref": "#/$defs/saName"},
             "image_repository": {"$ref": "#/$defs/slashPair"},
             "env_secret": {"const": true},
-            "public": {"const": true}
+            "public": {"const": true},
+            "also_deployed_by": {"$ref": "#/$defs/saNameList"},
+            "invokers": {"$ref": "#/$defs/saNameList"}
           }
         },
         {

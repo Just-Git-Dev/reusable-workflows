@@ -24,6 +24,10 @@ here. Nothing on this page is implemented until that page exists.
 9. [The `repo-admin` environment](#9-the-repo-admin-environment)
 10. [Minimal caller](#10-minimal-caller)
 11. [Branch protection — not supported yet](#11-branch-protection--not-supported-yet)
+12. [The opt-in mode `accounts: project-owned`](#12-the-opt-in-mode-accounts-project-owned) (added in v8.2.0)
+
+Sections 1 to 11 describe the default layout. A register that sets `defaults.accounts: project-owned`
+follows section 12 wherever the two differ.
 
 ## 1. The design in five lines
 
@@ -92,6 +96,9 @@ repos:
 | `repos[].deploys` | F7 deploy scope | Cloud Run entries; a GKE entry is reported `unsupported` |
 | `repos[].deploys[].public` | F7 deploy scope | `true` = anyone may call this Cloud Run service (`allUsers` holds `roles/run.invoker` on it); absent = private; any other value is an error |
 | `repos[].deploys[].env_secret` | F8 secrets | `true` = this Cloud Run entry gets the secret `<cloud_run>-env`; any other value is an error (the name is derived, never chosen) |
+| `defaults.accounts` | F1, F5, F6, F7, F8, env-up | added in v8.2.0: `project-owned`, or absent (today's layout) ([§12](#12-the-opt-in-mode-accounts-project-owned)) |
+| `repos[].deploys[].also_deployed_by` | F7, env-up | added in v8.2.0, only in `accounts: project-owned`: shared deploy accounts that may also act as `<d>-run` |
+| `repos[].deploys[].invokers` | F7, env-up | added in v8.2.0, only in `accounts: project-owned`: service accounts that may call this service |
 | `repos[].environments` | F9 environments | GitHub deployment environments of this repo and their branch/tag policy ([§6](#6-features-f1-f9-each-works-alone)); no secrets, no reviewers |
 | `repos[].kind` | nobody yet | inventory only |
 
@@ -112,7 +119,9 @@ F1 validates against it; every planner validates the parts it reads before plann
   `^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`), `repos` (array, may be empty). Optional: `defaults`
   (object), `service_accounts` (array). Additional properties allowed (ignored).
 - **`defaults`** — optional keys `mode`, `visibility`, `default_branch`, `settings`, same types
-  as on a repo.
+  as on a repo. Added in v8.2.0: `accounts` (const `project-owned`; absent = today's layout). It has
+  no per-repo form. Its rules, and the two `deploys` keys that need it (`also_deployed_by`,
+  `invokers`), are in [§12.2](#122-keys-and-validator-rules).
 - **`repos[]`** — object; required: `name` (string, `^[A-Za-z0-9._-]{1,100}$`, unique across the
   array). Optional:
   - `kind` (string), `description` (string, ≤ 350 chars)
@@ -208,7 +217,10 @@ No feature, in any mode, ever:
    **removed** (owner ruling 2026-10-20: no release had shipped it). Why: linking `repo-admin` to a repo would hand its
    power to every branch and pull-request job of that repo, with no environment review in the way.
    This is a mistake-guard, not a barrier: `repo-admin` can still write project-wide, and the exact
-   audit on the access-provisioning side is what detects a breach;
+   audit on the access-provisioning side is what detects a breach. In `accounts: project-owned`
+   (added in v8.2.0) the project also owns `<d>-run`, and the marker, not the name alone, says who
+   owns an account ([§12](#12-the-opt-in-mode-accounts-project-owned)); there is still one writer per
+   policy;
 10. **changes the visibility of an existing repository, in either direction** (F3 reports a
     difference and never writes it, in `report` and `enforce` mode alike; a human flips it in
     GitHub). Making a public repository private cannot be undone: stars and watchers are lost.
@@ -315,7 +327,7 @@ description or display name differ (enforce updates them).
 
 **F7 — deploy scope.** First the same schema check as F1 (a refused register plans nothing, so
 a service name like `--ingress=all` never reaches `gcloud`). Then, per `deploys:` entry, so a repo can deploy only its own service:
-- **Cloud Run:** if the service does not exist, create it once with a placeholder image (resource
+- **Cloud Run:** if the service does not exist (only the text `Cannot find service` says so; an empty or other answer stops the run, and the apply step describes again just before the deploy and stops if the service exists by then), create it once with a placeholder image (resource
   IAM needs the service to exist), running as the derived runtime SA `<deployable>-run`; then bind
   the deployer SA (`<deployable>-deployer`, the repo's `gcp.service_accounts` entry) with
   `roles/run.developer` **on that service** and `roles/artifactregistry.writer` **on
@@ -429,6 +441,10 @@ line; six read-only permissions: `run.services.list`, `run.services.get`, `run.j
 `run.jobs.get`, `run.revisions.list`, `run.revisions.get`; designed, not yet released on the access side). So a new environment's first bring-up ends with "re-run the access-side Provision"; the next
 bring-up run finds everything `in-sync` and writes nothing.
 
+**In `accounts: project-owned`** (added in v8.2.0) the order is the same, but F6 creates `<d>-run`
+too and F7 writes its act-as lines, so the access side declares neither and the re-run above is not
+needed: the first bring-up ends green ([§12](#12-the-opt-in-mode-accounts-project-owned)).
+
 **Report vs enforce is not part of the order.** Each feature runs in the register's mode
 ([§4](#4-report-vs-enforce)). A project switches a repo to `enforce` once, by a reviewed register
 change after reading a report run; every environment brought up after that is born in `enforce`.
@@ -464,6 +480,8 @@ nothing to stdout, one `error: <repo|sa|register>: <reason>` line per error to s
 (JSON is valid YAML, so a fixture may be JSON in a `.yaml` file).
 F7 also needs `--repo-admin-sa-email`, the full email of the `repo-admin` service account (the
 workflow's `service_account` input, the identity it authenticates as); without it F7 exits `2`.
+F5, F6, F7 and F8 take the optional flag `--report-only` (added in v8.2.0): every entry is planned as
+`mode: report` ([§12.8](#128-report_only-and-the-weekly-run)).
 There is no `--protected-service-accounts` flag any more (owner ruling 2026-10-20; an unknown flag exits `2`).
 Which accounts a planner may manage is decided by the `-deployer` name suffix
 (`scripts/repos_protected.py`, `is_project_sa`), not by a list.
@@ -541,7 +559,7 @@ environment) before the first `add-branch-policy`; no extra verb is needed.
 ```
 
 A secret whose key is absent from `secrets` does not exist. `service_accounts` lists only the
-accounts that exist (keyed by account name; the value is ignored). F8 reads no secret version and
+accounts that exist (keyed by account name). The value is `{}`; in the mode `accounts: project-owned` it is `{"description": string}`, and the planner refuses an account without the marker. F8 reads no secret version and
 no project-level IAM.
 
 ### 7.2 Naming formats, ordering and modes
@@ -620,6 +638,7 @@ partial plan:** one error refuses the whole run.
 | `unregistered-binding` | `{"service_account": string, "role": string, "member": string}` — F5: a binding on a registered SA that the register does not list; reported, never removed |
 | `needs-jgd` | `{"resource_type": "iam.serviceAccount", "resource": string, "role": "roles/iam.serviceAccountUser", "member": string, "needs": string}` — F7: a line on the runtime SA `<d>-run`'s policy that the access-provisioning side must declare (`deployed_by: <d>-deployer`, or `act_as: repo-admin` while a service is still to be created); reported in both modes, never written. F8 uses the same verb for a missing runtime SA, with `{"resource_type": "iam.serviceAccount", "resource": "<d>-run@<project>...", "needs": "service account <d>-run"}` (no `role`/`member`) |
 | `unmanaged-environment` | `{"environment": string}` — F9: an environment exists on a registered repo and the register does not list it; reported in both modes, never changed or deleted |
+| `unregistered-account` | `{"service_account": string, "description": string}` (the short name; the live description, marker included) — F6, added in v8.2.0, only in `accounts: project-owned`: a live account carries the marker and the register does not list it; reported in both modes, never changed or deleted |
 | `adopt` | `{"secret": string}` — F8: the secret `<d>-env` already exists and lacks a wanted policy line; it is never recreated and its versions are never read. Emitted in both modes |
 
 **Write verbs** (emitted only for a repo or SA in `enforce` mode; one feature each; `update-repo` never carries `visibility`):
@@ -652,6 +671,10 @@ partial plan:** one error refuses the whole run.
 - `add-resource-binding.resource_type` is never a project;
 - a repo absent from the register yields no action at all;
 - the `environments` feature never emits a delete verb, nor a verb that writes a secret, a variable or a reviewer rule.
+
+In `accounts: project-owned` three verbs carry more (added in v8.2.0): `add-resource-binding` and
+`unregistered-binding` for F7, and the marker in F6's descriptions. The shapes are in
+[§12.4](#124-live-state-and-plan-shapes-in-the-mode). With the key absent no planner ever emits them.
 
 Example (F3, one repo enforced, one reported):
 
@@ -764,3 +787,611 @@ object read by one more feature; until then a `protection` key is ignored like a
 That feature will detect whether the org's plan supports protection for the repo (free-plan
 private repos answer HTTP 403 on the rulesets/protection API) and emit `unsupported` with the
 reason instead of failing — never an error, never a silent pass.
+
+## 12. The opt-in mode `accounts: project-owned`
+
+> **Added in v8.2.0.** In v8.1.0 and earlier the three keys below are unknown keys and are ignored.
+> "The mode" on this page means `defaults.accounts: project-owned`.
+
+**What it is for.** In the default layout the access-provisioning side declares every runtime account
+`<d>-run` and writes its policy. In the mode the project owns all accounts of its own services: it
+creates `<d>-run` and `<d>-deployer`, and it says who may act as them. The access side then sets up
+the project once and names no service.
+
+**Off is today's behaviour.** With the key absent and `report_only` unset, every plan, every `gcloud`
+call, every warning and every exit code is the same as in v8.1.0. Two small differences, neither of
+which changes what is written:
+
+- a register that carries `also_deployed_by` or `invokers` without the mode, or any other value in
+  `defaults.accounts`, is refused (rules 1 and 2 below), because ignoring a request for access in
+  silence is worse. v8.1.0 ignores the three keys like any unknown key;
+- F7's job limit is 60 minutes instead of 30, for every caller, because a job limit is a fixed value in
+  the workflow file. It is only an upper bound that stops a hung job: no run gets slower.
+
+### 12.1 One writer per policy
+
+| Policy | Writer, key absent | Writer in the mode |
+|---|---|---|
+| Project access list | access side | access side |
+| On an account the access side declares (`repo-admin`, a shared deploy account, ...) | access side | access side; F5 and F7 refuse it as a target |
+| On `<d>-deployer` | F5 (login link) | F5 (login link) |
+| On `<d>-run` | access side | F7 (who may act as it) |
+| On the Cloud Run service | F7; callers other than `allUsers`: access side | F7, callers included |
+| On the secret `<d>-env` | F8 | F8 |
+
+Ruling 21 ("one writer per service-account policy") stands. What changes is who the writer of
+`<d>-run` is, and the mode moves that for the whole register, never for one repo.
+
+### 12.2 Keys and validator rules
+
+```yaml
+defaults:
+  mode: enforce
+  accounts: project-owned           # the only allowed value; omit the key for today's layout
+
+service_accounts:                   # both accounts of every cloud_run below, with real descriptions
+  - name: payments-api-run
+    description: "Cloud Run runtime identity of payments-api (owner: payments team, 2026-12-16)"
+  - name: payments-api-deployer
+    description: "CI deployer for payments-api only (owner: payments team, 2026-12-16)"
+  - name: ledger-worker-run
+    description: "Cloud Run runtime identity of ledger-worker (owner: payments team, 2026-12-16)"
+  - name: ledger-worker-deployer
+    description: "CI deployer for ledger-worker only (owner: payments team, 2026-12-16)"
+
+repos:
+  - name: payments-api
+    gcp: {service_accounts: [payments-api-deployer]}
+    deploys:
+      - cloud_run: payments-api
+        region: europe-west1
+        public: true                            # anyone may call it
+        also_deployed_by: [shared-releaser]     # may also act as payments-api-run
+  - name: ledger-worker
+    gcp: {service_accounts: [ledger-worker-deployer]}
+    deploys:
+      - cloud_run: ledger-worker
+        region: europe-west1
+        invokers: [payments-api-run]            # only these accounts may call it
+        also_deployed_by: [shared-releaser]
+```
+
+| Key | Type | Default | Effect |
+|---|---|---|---|
+| `defaults.accounts` | the string `project-owned` | absent = off | turns the mode on for the whole register |
+| `deploys[].also_deployed_by` | non-empty list of short account names | absent = nobody extra | F7 lets each one act as `<d>-run` (`roles/iam.serviceAccountUser` on that account). Nothing else: no right on the service, the secret or the registry |
+| `deploys[].invokers` | non-empty list of short account names | absent = nobody | F7 gives each one `roles/run.invoker` on this service |
+
+Short names only (`shared-releaser`, not an email). Every account is in the same GCP project.
+
+**How the older keys behave in the mode.** `public: true`: unchanged. `env_secret`: unchanged.
+`image_repository`: unchanged, and still optional. When it is absent F7 reads no registry and writes
+no registry grant; the project must then get the image-pull and image-push rights somewhere else,
+for example because its images sit in another project's registry. `description` on a service account:
+still required; nothing fills it in, and the marker does not replace it. `runtime_service_account`:
+unchanged (derived).
+
+**The mode is per register, not per project.** One register used for two GCP projects puts both in
+the mode. A project that wants it for one environment only keeps that environment's deploy wiring in
+its own file ([env-up](env-up.md#design-decisions) D3, `deploy_register_path`). The key belongs in the
+file that holds `deploys` and `service_accounts`; in a file without them it has no effect.
+
+**One GCP project has one register with the key.** Two such registers for the same project would each
+report the other's accounts as not registered, every week. No check can see this: a run reads one
+register.
+
+**Validator rules.** `repos_plan.validate_accounts_mode(reg)` holds them and raises `PlanError`.
+`repos_plan.accounts_mode(reg)` returns `True` when `defaults.accounts` is exactly the string
+`project-owned`, else `False`; it never raises, whatever shape the register has, because the fetch
+steps call it before anything is validated. For a shell step, two options of `repos_plan.py` (they need no
+`--feature`): `repos_plan.py --accounts-mode --register <file>` prints `project-owned` or an empty line and
+always exits `0`, also for a register it cannot read or parse (the fetch step treats that as "without the key",
+as today); `repos_plan.py --owned-names --register <file>` prints the JSON of the second check
+([F6](repos-service-accounts.md)): `{"names": [...]}` in the mode, `{}` without it, exit `1` with the
+`error:` lines when the register is refused. Both are run by path, never through `python3 -c`.
+A value of `also_deployed_by` or `invokers` that is null, empty or holds a non-string is rule 4's
+refusal (`holds null: ...`), never a crash. `validate_register_feature` calls the
+first before its JSON Schema check, so F1, F7, F8 and the env-up doctor get it and an error names the
+key. F5 and F6 call it themselves right after `validate_core`. F2, F3, F4 and F9 read none of these
+keys and do not judge them. **The fetch steps of F5, F7 and F8 call `validate_core` and
+`validate_accounts_mode` themselves, in the mode, before the first read and before any wait** (v8.2.0):
+a mistake the register already shows (rule 4's `[null]`, `invokers: [allUsers]`, rule 7's missing
+account) gives its text at once, exit `1`, no `gcloud` call, no 7-minute wait and no traceback. The
+planner repeats the check. The schema states the types too. Names match the whole string (a trailing newline is refused).
+`<who>` is the repo name, or the account name, or `register`; `[i]` is the entry's index.
+
+| # | Refused | Error (`error: <who>: ` then this text) |
+|---|---|---|
+| 1 | `defaults.accounts` is present and is not exactly `project-owned` | `defaults.accounts must be project-owned (omit the key for the default layout)` |
+| 2 | `also_deployed_by` or `invokers` while the mode is off | `deploys[i].<key> needs defaults.accounts: project-owned` |
+| 3 | either key on an entry without `cloud_run` | `deploys[i].<key> belongs to a cloud_run entry` |
+| 4 | either key is not a non-empty list of unique names matching the account pattern. `allUsers`, `allAuthenticatedUsers`, an email and a `serviceAccount:` prefix all fail here | `deploys[i].<key> holds <value>: want a non-empty list of unique short service account names`; for `allUsers` and `allAuthenticatedUsers` add ` (public: true is the only way to let anyone call a service)` |
+| 5 | `also_deployed_by` holds `repo-admin`, or a name ending `-run` or `-deployer` | `deploys[i].also_deployed_by holds <name>: name only a shared deploy account the access-provisioning side declares` |
+| 6 | `public: true` and `invokers` on one entry | `deploys[i] has both public: true and invokers: anyone may already call a public service, drop one` |
+| 7 | a `cloud_run: <d>` whose `<d>-run` or `<d>-deployer` is not in `service_accounts` (`<who>` is the missing account) | `missing from service_accounts: in accounts: project-owned the register declares <d>-run and <d>-deployer for every cloud_run` |
+| 8 | a `service_accounts` name that is not `<d>-run` or `<d>-deployer` of a `cloud_run: <d>` in the register | `not the runtime or deploy account of a cloud_run in the register` |
+| 9 | a `service_accounts` description over 240 bytes in UTF-8 | `description is <n> bytes, the limit is 240 in accounts: project-owned (Google allows 256 and the marker takes 16)` |
+| 10 | a description that starts with `[project-owned]` | `description must not start with [project-owned]: F6 adds the marker` |
+| 11 | an `invokers` name ending `-run` or `-deployer` that is not in `service_accounts` | `deploys[i].invokers holds <name>, which is not in service_accounts` |
+
+Rules 3 to 11 are judged only in the mode. Every broken rule is listed, not only the first: in the
+table's order, and within one rule in register order. Four details:
+
+- **Rule 1 broken:** rule 2 is not judged then, so a mistyped value gives one line, not one per key.
+- **Rule 4's `<value>`** is JSON (`json.dumps`). It is the first bad item, for example `"allUsers"` with
+  its quotes; the repeated name for a repeat; and the whole value when it is not a list or is empty
+  (`[]`). One line per key. Rules 5 and 11 then judge only a key that passed rule 4, one line per name.
+  Their `<name>`, and every account name in `<who>`, is printed without quotes.
+- **The account pattern** is the one for `service_accounts[].name` in
+  [§3](#3-schema-schemasreposv1json-in-words). In rule 7's text `<d>-run` and `<d>-deployer` are printed
+  literally; `<who>` names the missing account, one line each.
+- **A part with the wrong shape** (a `deploys` that is not a list, an account without a name) is skipped
+  here. The checks that judge it today still do.
+
+Why rule 5: a service's own deployer must never be able to run code as another service, so only a
+shared account the access side declares may be added. An `invokers` name that does not end in `-run`
+or `-deployer` is such an outside account too; F7 checks that it exists.
+
+### 12.3 The marker
+
+F6 writes every account it creates with a description that starts with exactly these 16 bytes
+(shown in quotes, because the last one is a space):
+
+```
+"[project-owned] "
+```
+
+That is `[project-owned]` and one space, lower case, followed by the register's `description`. The
+access side's audit reads the same 16 bytes. An account is **marked** when its live description
+starts with them, and only then.
+
+In code, all in `scripts/repos_protected.py`:
+
+- `PROJECT_OWNED_MARKER`, the constant, and `is_marked(description)`, a plain "starts with" test
+  (`False` for anything that is not a string). In a shell pattern `[` opens a character class, so env-up's scripts must quote the marker.
+- `is_project_owned_name(name, deployables)`: true for `<d>-run` and `<d>-deployer` of a registered
+  `<d>`. Only F6 and the validator use it, and only in the mode.
+- **`is_project_sa` does not change.** It stays "ends in `-deployer`". F5 relies on it to refuse
+  `<d>-run`; widening it would remove that guard from every register, also those without the key.
+
+- The marker is how F5, F6 and F7 tell the project's account from one the access side declared.
+  Neither side reads the other's config, and the access side never writes the marker.
+- It is a mistake-guard, not a barrier. `repo-admin` can write any description and any account policy
+  in the project. What it cannot do unseen is add an account: an unmarked one is an orphan in the
+  access side's audit, and a marked one that is not in the register is in F6's report.
+- Google counts description length in bytes. The default layout checks 256 characters
+  ([§3](#3-schema-schemasreposv1json-in-words)); the mode checks 240 bytes.
+
+### 12.4 Live state and plan shapes in the mode
+
+Only these shapes change, and only in the mode.
+
+| Feature | Live state adds | Plan adds |
+|---|---|---|
+| F5 | `service_accounts.<name>.description`; the `<d>-deployer` of **every** `cloud_run`, linked by a repo or not | nothing new: `unregistered-binding` now also covers a deployer no repo links; its `repo` is then the repo that deploys `<d>` |
+| F6 | nothing | `create-service-account` and `update-service-account` carry the marked description; `unregistered-account` |
+| F7 | `service_accounts` holds every account the register names for a service, each as `{"exists": bool, "description": string, "iam": [...]}`; `iam` only for `<d>-run` | the two shapes below |
+| F8 | each account in `service_accounts` carries `{"description": string}` (it is `{}` without the key) | an error where the default layout says `needs-jgd`; an error for an account without the marker ([repos-secrets.md](repos-secrets.md#in-the-mode-accounts-project-owned)) |
+
+**Where "exists" and the description come from.** In the mode F5, F7 and F8 read
+`gcloud iam service-accounts list` once instead of one `describe` per account. F6 reads the same list
+in every layout; in the mode it does so through the same function, `list_accounts`
+([§12.5](#125-waiting-for-a-new-account-or-grant-propagation)). The list must hold the
+workflow's own `service_account`, else the fetch step fails:
+`error: register: the live account list of <project> does not hold <repo-admin email>: the read cannot be trusted`.
+A recently deleted account is simply not in the list, while `describe` answers `PERMISSION_DENIED`
+for it.
+
+**IAM conditions.** The state holds only role and member, so a planner cannot see a condition. The
+fetch step looks, in the mode, at the policy of each `<d>-deployer` (F5), each `<d>-run` and each
+service (F7). One condition there stops the run, exit `1`, nothing written, in both modes:
+`error: <resource>: the policy carries an IAM condition; <workflow> cannot manage conditional bindings, nothing was changed`
+(`<resource>` is the account's or the service's name, `<workflow>` is `repos-wif-link` or
+`repos-deploy-scope`). F8 already refuses, in every layout. A registry is shared, so in the mode F7's
+registry policies only get a warning, and the run goes on:
+`::warning::<resource>: the policy carries an IAM condition; repos-deploy-scope reads a conditional line as if it had no condition`
+(`<resource>` is the register's `image_repository` value).
+**Without the key** F5 and F7 look for no condition and print no warning, as today.
+
+**A policy answer must carry an `etag`.** In the mode, F5, F7 and F8 read each policy they use (an
+account's, a Cloud Run service's, a secret's). An answer that is empty, is not a JSON object, or has no
+`etag` key (`{}`) is a failed read: exit `1`, nothing written, naming the resource. It is never
+"no lines", because the planner would then add lines that may already be there and would not name the
+extra ones. A resource with no grant answers an object with an etag and no bindings, for example
+`{"etag":"ACAB"}`; that is "no lines". An empty answer from `secrets describe` is also a failed read.
+Read live on 2026-12-17: service accounts and Pub/Sub topics with no grant answer `{"etag":"ACAB"}`.
+Not read live: Cloud Run services and secrets; for those the rule is the same, taken from the shape
+of the other two. Without the key the reads are unchanged.
+
+**Order in F7's plan.** In the mode the act-as lines of **all** services come first, in register
+order; then each repo's other actions follow in register order, as in §8. So every act-as line is
+already ageing while the first service is created, and the waits below do not add up per service.
+
+F7's act-as line and caller line use the existing verb:
+
+```json
+{"action": "add-resource-binding", "details": {"resource_type": "iam.serviceAccount",
+  "resource": "payments-api-run@example-proj.iam.gserviceaccount.com",
+  "role": "roles/iam.serviceAccountUser", "member": "serviceAccount:shared-releaser@example-proj.iam.gserviceaccount.com"}}
+{"action": "add-resource-binding", "details": {"resource_type": "run.service", "resource": "ledger-worker",
+  "region": "europe-west1", "role": "roles/run.invoker", "member": "serviceAccount:payments-api-run@example-proj.iam.gserviceaccount.com"}}
+```
+
+F7's report of a line the register does not ask for (F5's shape is unchanged):
+
+```json
+{"action": "unregistered-binding", "details": {"resource_type": "iam.serviceAccount" or "run.service",
+  "resource": string, "role": string, "member": string}}
+```
+
+with `"region"` added for a `run.service`. In the mode F7 and F8 never emit `needs-jgd`.
+
+**`in-sync` in F7.** A repo gets `in-sync` only when the plan holds no other entry for it. An act-as line
+that was moved to the front counts, and so does an `unregistered-binding`, as in F5
+([§7.2](#72-naming-formats-ordering-and-modes)). A repo's `unregistered-binding` entries come after that
+repo's own actions.
+
+### 12.5 Waiting for a new account or grant (propagation)
+
+Google does not honour a change at once. Its page "Access change propagation" gives for an allow
+policy: "Typically 2 minutes, potentially 7 minutes or longer" (read 2026-12-17). So in the mode F5,
+F7 and F8 try again when, and only when, Google gives one of three refusals. The default layout has no
+retry, as today, and a `report_only` run never waits: nothing was just made.
+
+| # | Refusal | Where | Recognised by (stderr, ignoring case) |
+|---|---|---|---|
+| W1 | an account is not found | F5, F7, F8: a wanted name is not in the account list. F5, F7: `gcloud iam service-accounts get-iam-policy` and `add-iam-policy-binding` on a listed account | for the two commands: `NOT_FOUND`, `not found` or `may not exist` |
+| W2 | the account named as a **member** is not known yet | F7: `add-iam-policy-binding` on an account, on a service, and on a registry (with `image_repository`). F8: `gcloud secrets add-iam-policy-binding` | the member's email and `does not exist`, both in the text |
+| W3 | `repo-admin` may not act as `<d>-run` yet | F7: `gcloud run deploy` of a new service, only that command | `iam.serviceaccounts.actas` |
+
+The texts for W2 and W3 have not been seen live here; the first live run confirms them. A refusal with
+another text is not retried, so a wrong guess fails at once, with Google's text. A text that fits two
+rows is named by the first of W3, W2, W1.
+
+**`may not exist` has two causes.** Google also uses those words for a missing permission
+(`PERMISSION_DENIED ... (or it may not exist)`). So a real permission gap on one of the two W1 commands
+is waited for as well, and ends after 7 minutes. The text cannot tell the two apart, so the message names
+both causes (the third row of the `<reason>` table).
+
+- **22 tries, 20 seconds apart**: one first try and 21 more, so 7 minutes of waiting, plus the time
+  the commands take. It goes on at once when Google accepts.
+- **Reads wait once, together.** The fetch step reads the list again each round until every wanted
+  name is in it. It does not wait 7 minutes per account.
+- **Writes wait one by one.** Each write has its own 22 tries. The first that runs out stops the job.
+- **Any other error fails at once**, with Google's text, as today. The one exception is the permission
+  gap described above. A missing Cloud Run service is a normal answer, not a refusal.
+- Seven minutes is not a promise: Google says "or longer". A run that gives up is started again and
+  goes on where it stopped.
+
+**One progress line a minute**, printed before the sleep after tries 1, 4, 7, 10, 13, 16 and 19:
+`waiting for <email>: <reason> (try <n> of 22, next in 20 s)`. The final message is:
+
+```
+::error::<email>: still refused after 22 tries, 20 s apart (7 minutes): <reason>. A new account or grant can take minutes to be honoured by Google (propagation). Run this again: it continues where it stopped.
+```
+
+Google's last error text, if a command gave one, follows on the next line. `<reason>` is the same in both
+messages:
+
+| Refusal | `<email>` | `<reason>` |
+|---|---|---|
+| W1, the account's name ends in `-run` or `-deployer` | the account | `the account is not found (has F6 created it?)` |
+| W1, any other name | the account | `the account is not found (the access-provisioning side declares it)` |
+| W1, any name, when the command's last text holds `may not exist` | the account | `the account is not found (has F6 created it?), or repo-admin lacks the permission for this call` |
+| W2 | the member | `the member is not known yet` |
+| W3 | `<d>-run` | `repo-admin may not act as it yet` |
+
+The third row comes before the first two. It never applies to the account list, which gives no such text.
+
+When several accounts are missing, the fetch step prints one progress line a minute for each, and one
+final line for each, in the order they were asked for. In a normal run this is how a really missing
+account ends. The planners keep their own "does not exist" errors; a `report_only` run, which does not
+wait, gives those.
+
+**One helper for all of it:** `scripts/repos_wait.py`, used from the fetch steps (Python) and the
+apply steps (shell).
+
+- Constants `TRIES = 22` and `SLEEP_SECONDS = 20`. They are not workflow inputs. Tests set
+  `REPOS_RETRY_SLEEP_SECONDS=0` in the environment; it changes only how long the helper sleeps. The
+  messages always print the constants ("20 s", "7 minutes").
+- **Streams.** Every line the helper prints itself goes to stderr, the `::error::` line included (GitHub
+  reads it there too). stdout carries only the stdout of the accepted attempt. A refused attempt's text
+  is not shown until the final message. The fetch steps call it without capturing stderr.
+- `list_accounts(project, must_hold)` returns
+  `{short name: {"description": str, "display_name": str}}` for the accounts of this project
+  (`@<project>.iam.gserviceaccount.com`); a field Google leaves out is `""`. It exits `1` when the email
+  `must_hold` is absent (the text in [§12.4](#124-live-state-and-plan-shapes-in-the-mode)), and when the
+  `gcloud` call fails: `error: register: gcloud iam service-accounts list failed: <Google's text>`. It
+  never waits. F6's fetch step uses it in the mode.
+- `wait_for_accounts(project, must_hold, names, wait=True)` takes short names and returns the same map
+  once every name is in it, else prints the final message and exits `1`. With `wait=False` it reads once
+  and returns what it found. Each round is one `list_accounts` call.
+- `repos_wait.py run --for W1 --for W2 --email <email> [--member <email>] -- <command...>` runs a
+  command with the waits named by `--for` (`W1`, `W2` or `W3`, at least one). `--email` is the account the
+  command is about. `--member` is the member it adds, without the `serviceAccount:` prefix, and is
+  required with `--for W2`; a wrong command line exits `2`. How it ends:
+
+  | The command | stdout | stderr | Exit code |
+  |---|---|---|---|
+  | is accepted | its stdout | its stderr, after any progress lines | `0` |
+  | fails with another error | nothing | its stderr, after any progress lines | its own |
+  | is refused 22 times | nothing | the progress lines, the final message, Google's last text | `1` |
+
+- `repos_wait.py numbers` prints `22 20` on stdout (the second number follows the environment variable),
+  for env-up's verdict.
+- `repos_wait.py list-accounts --project <project> --must-hold <email>` is `list_accounts` for a shell
+  step: the map as one JSON object on stdout (`{"payments-api-run": {"description": "...", "display_name": "..."}}`),
+  every message on stderr, exit `0`; `1` for the two failures above; `2` for a wrong command line. It never waits.
+  A fetch step calls it by path, as `python3 .repos-src/scripts/repos_wait.py list-accounts ...`. **No step of
+  F5 to F8 runs inline `python3 -c` or `python3 -` without `-I`**, and their install step runs
+  `python3 -I -m venv` and `python -I -m pip`: otherwise the caller's checkout is on `sys.path`, where a root
+  file named `json.py`, `pathlib.py`, `venv.py` or `pip.py` is imported instead of the standard module.
+  Scripts run by path only. (The other `repos-*.yml` files still have the old install step.)
+- A command the helper cannot start (not installed) ends with one line, `error: register: cannot run <name>: <reason>`,
+  and exit `127`, never a traceback. `wait_for_accounts` takes any iterable of names.
+
+**Job limits.** One wait is 21 sleeps of 20 s, 7 minutes. F5 can wait three times (the account list, an
+account policy that is not readable yet, then the writes): 63 sleeps, 21 minutes, run and green on
+2026-12-17 in a stubbed run. F8 can wait twice (the account list, then a policy line): 42 sleeps, 14
+minutes. Both fit inside today's 30 with the commands' own time. F7 can wait five times (the account list,
+an account policy, the act-as lines, the first new service, then service and registry lines): 105
+sleeps, 35 minutes, so `repos-deploy-scope.yml` gets `timeout-minutes: 60`. F6 does not wait and keeps 30. env-up's own jobs: [D10](env-up.md#design-decisions).
+
+### 12.5a A denied read of one account (a missing account can look like a permission fault)
+
+Read live on 2026-12-17, as the project Owner and as a reader login: for a service account that does
+**not exist**, `gcloud iam service-accounts describe` and `get-iam-policy` answer, at random and about half
+each, either `NOT_FOUND: Unknown service account ...` or `PERMISSION_DENIED: Permission
+'iam.serviceAccounts.get' denied on resource ... (or it may not exist)`. Names that were never created do
+it too, not only the 30 days after a delete. A live account answered right every time, and
+`gcloud iam service-accounts list` was steady. So a "denied" on one account does not say whether the
+permission is missing or the account is. Treating it as a hard failure stopped a first run on a new
+project at random.
+
+A read of **one** service account (describe, or its policy) goes through one helper,
+`read_account` in `scripts/repos_wait.py` (shell: `repos_wait.py read-account`). Not through it: the
+policy reads of the project-owned mode, where the list has already shown the account (F5 and F7 use the
+W1 wait of §12.5; `env-up`'s verdict reads once and says CANNOT-VERIFY on a denial). The helper's rule:
+
+1. The read succeeds: the answer is used. `NOT_FOUND` or `not found`: the account is **missing**, as before.
+2. `PERMISSION_DENIED` on that read: the helper reads the account list of the project the account lives in
+   (`gcloud iam service-accounts list`), once for this decision (a list is never kept from an earlier
+   decision, so an account made by this run is seen).
+   - the account is in the list: a real permission fault. The run stops with the original error.
+   - the list is not empty and does not hold the account: **missing**.
+   - the list is empty (exit 0, nothing in it): that is no evidence by itself. The same read is asked
+     again, **10 times in all** (the first one counts). Any `NOT_FOUND`: missing. Any good answer: used.
+     All ten denied: stop with the original error. No pause between the asks: this is Google answering
+     at random, not a change that has not spread yet (that is §12.5).
+   - the list cannot be read (the call fails, or is not a JSON list): stop, and show both errors, the
+     original one and the list's.
+3. `PERMISSION_DENIED` on anything that is **not** a read of one service account (a secret, a service, a
+   registry, a pool, the account list itself) stays a hard stop. `PERMISSION_DENIED`, or `may not exist`,
+   is never added to a general list of "absent" texts.
+4. Any other error stays a hard stop, with its own text.
+5. A missing account is never taken as "exists with no grants" where the code told these apart before.
+
+The W1 wait of §12.5 is unchanged: it still retries an account that is in the list but whose policy is
+refused with `may not exist`, up to 22 tries, for a new account: a just-created account is listed before
+its reads work, so a "denied" there is the lag W1 exists for, while the rule above ("in the list: stop")
+applies to the reads that do not wait (the default layout and the env-up checks).
+
+`repos_wait.py read-account --project <project> --email <email> -- <read command...>` is the shell form:
+the accepted answer on stdout and exit `0`; exit `4` with `NOT_FOUND: <email> ...` on stderr when the
+account is missing; exit `1` with the text to show (both errors when the list could not be read) for every
+stop; `2` for a wrong command line.
+
+Which step reads one account, and what the helper changes there:
+
+| Step | Read | Uses the helper |
+|---|---|---|
+| F5 `repos-wif-link`, F7 `repos-deploy-scope`, F8 `repos-secrets`, default layout | one `describe` or `get-iam-policy` per account | yes |
+| F5, F7 in the mode | `get-iam-policy` of an account **the list holds** | no: the list already answered, and W1 waits for it |
+| env-up doctor B5, B6 and verdict V1, V2 (default layout) | `describe`, `get-iam-policy` | yes |
+| env-up doctor B3 | one `describe`, only to see `SERVICE_DISABLED` | no: it never reads a verdict from the answer |
+| `bootstrap-pubsub`, `rotate-signing-keypair`, `sync-bundle-key` | `testIamPermissions` over REST | no: not a read of the account, and a denied answer there already refuses |
+
+**Permission.** The list read needs `iam.serviceAccounts.list`. The login of every step above is
+`repo-admin`, which holds it through `roles/iam.serviceAccountCreator` (§12.6). The list is read only after a
+denied answer, so a login that lacks the permission stops exactly as it did before, with both errors
+shown.
+
+### 12.6 Permissions each step needs
+
+`repo-admin` holds two roles: the predefined `roles/iam.serviceAccountCreator` and the custom role
+`repoAdmin`. Read live on 2026-12-16, the first gives `iam.serviceAccounts.create`, `get` and `list`;
+the second gives the other 14 below. **No permission is missing for the mode, and neither role
+changes.**
+
+| Step | Permissions | Held through |
+|---|---|---|
+| F6 | `iam.serviceAccounts.create` | `roles/iam.serviceAccountCreator` |
+| F6 | `iam.serviceAccounts.update` | `repoAdmin` |
+| F5, F6, F7, F8, env-up: list the accounts | `iam.serviceAccounts.list` | `roles/iam.serviceAccountCreator` |
+| F5: login link; F7: act-as lines | `iam.serviceAccounts.getIamPolicy`, `setIamPolicy` | `repoAdmin` |
+| F7: create a service | `run.services.create`, `get`, `run.operations.get` | `repoAdmin` |
+| F7: create a service | `iam.serviceAccounts.actAs` on `<d>-run` | **neither role**: the act-as line F7 writes for `repo-admin` on that one account, just before (the reason for W3) |
+| F7: `run.developer`, `public`, `invokers` | `run.services.getIamPolicy`, `setIamPolicy` | `repoAdmin` |
+| F7: registry grant, only with `image_repository` | `artifactregistry.repositories.getIamPolicy`, `setIamPolicy` | `repoAdmin` |
+| F8 | `secretmanager.secrets.create`, `get`, `getIamPolicy`, `setIamPolicy` | `repoAdmin` |
+
+### 12.7 Turning it on or off
+
+- **On, for a project that starts empty:** set the key in the register before the first bring-up. The
+  access side sets its own opt-in for that project in the same change set, and declares no `<d>-run`.
+- **Start in `enforce`.** Here "report first" ([§4](#4-report-vs-enforce)) has nothing to compare
+  with: F6 in `report` creates no account, so F5, F7 and F8 cannot find any and fail after their wait.
+  Run alone, F5 waits the full 7 minutes for an account that F6 only reported, then fails. In
+  `report_only` they do not wait and fail at once. env-up's A5 check refuses such a register.
+  Set `defaults.mode: enforce` from the start. Review the register PR with F1 instead; nothing live
+  can be changed by mistake, because nothing unmarked is ever touched.
+- **On, for a project that already runs:** not supported in v8.2.0. Its accounts are unmarked, so F6
+  refuses the first one by name and changes nothing. Nothing here adds the marker to an existing
+  account, on purpose: that would be adopting an account another side may own.
+- **Off again:** not supported either. Without the key F6 refuses the `<d>-run` entries with today's
+  error, and changes nothing.
+- **An account that was deleted.** Google lets you create a new account with the name of a deleted
+  one, also within the 30 days in which the old one could be undeleted. So F6 simply creates it again.
+  It is a new identity: it holds none of the old roles, and the old one can no longer be undeleted
+  while the new one exists. Google keeps the old lines as `deleted:serviceAccount:<email>?uid=<id>`.
+  They give the new account nothing. F5, F7 and F8 add the lines again and report the old ones as
+  extra.
+
+### 12.8 `report_only`, and the weekly run
+
+> Added in v8.2.0, on F5, F6, F7 and F8. Unset or `false` = today's behaviour.
+
+In the mode the access side no longer reads the policies of `<d>-run`, `<d>-deployer` and `<d>-env`.
+A weekly `report_only` run of all four features takes over that check. Example: someone gives a person
+`roles/iam.serviceAccountTokenCreator` on `payments-api-run`; the next weekly run fails and names the
+line.
+
+`report_only` is a boolean input (default `false`); each planner takes `--report-only`.
+
+- **It never writes.** Every entry is planned as `mode: report`, whatever the register says, and the
+  apply step is skipped. It can only lower a run to a report; nothing can raise one, so moving to
+  `enforce` still takes a register change ([§4](#4-report-vs-enforce)).
+- **It does not wait** for propagation.
+- **It fails on a finding.** The summary is written first, then a last step, named
+  `Fail on a finding (report_only)`, ends the job. It runs only with `report_only: true`:
+
+| Exit code | When |
+|---|---|
+| `0` | nothing in the next row |
+| `1`, after the summary | at least one `drift`, in any layout; or, in the mode, one `unregistered-binding` (F5, F7) or `unregistered-account` (F6). F8's extra readers are `drift` already |
+| `1`, no plan | the register is refused, an account is missing or not marked, a policy carries a condition (as in a normal run), or the account list cannot be trusted |
+
+The error is `::error::report_only: <D> difference(s), <X> extra`. **D** counts plan entries with the verb
+`drift`, so one account whose description and display name both differ counts as 2. **X** counts
+entries with the verb `unregistered-binding` or `unregistered-account`.
+
+The summary's first line ends with the same two numbers, in a `report_only` run only. For F5, F7 and F8
+it is today's line with its last full stop replaced by
+`; report_only: **D** difference(s), **X** extra.`, for example
+`Examined **2** repo(s); **5** plan entr(ies); report_only: **1** difference(s), **0** extra.` F6's line is
+in [repos-service-accounts.md](repos-service-accounts.md#report_only). Without the mode, F5's `unregistered-binding` is listed and warned about as
+today and does not fail the run, and neither does `needs-jgd`: the access side still checks those.
+
+It fails where a normal run only warns, because nobody reads the summary of a green weekly run.
+
+**The weekly caller**, in the project's root repo. The four jobs do not depend on each other, so one
+finding does not hide another:
+
+```yaml
+name: access-weekly
+on:
+  schedule: [{cron: '17 4 * * 1'}]
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  service-accounts:
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-service-accounts.yml@vX.Y.Z
+    with:
+      workload_identity_provider: projects/123/locations/global/workloadIdentityPools/p/providers/github
+      service_account: repo-admin@example-proj.iam.gserviceaccount.com
+      project_id: example-proj
+      report_only: true
+  wif-link:
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-wif-link.yml@vX.Y.Z
+    with:
+      workload_identity_provider: projects/123/locations/global/workloadIdentityPools/p/providers/github
+      service_account: repo-admin@example-proj.iam.gserviceaccount.com
+      project_id: example-proj
+      project_number: '123456789'
+      pool: example-pool
+      report_only: true
+  deploy-scope:
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-deploy-scope.yml@vX.Y.Z
+    with:
+      workload_identity_provider: projects/123/locations/global/workloadIdentityPools/p/providers/github
+      service_account: repo-admin@example-proj.iam.gserviceaccount.com
+      project_id: example-proj
+      report_only: true
+  secrets:
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-secrets.yml@vX.Y.Z
+    with:
+      workload_identity_provider: projects/123/locations/global/workloadIdentityPools/p/providers/github
+      service_account: repo-admin@example-proj.iam.gserviceaccount.com
+      project_id: example-proj
+      report_only: true
+```
+
+A project with a second register adds `register_path` to all four. A scheduled run uses the default
+branch, so it passes the "`main` only" check. If the `repo-admin` environment has required reviewers,
+each job waits for one. What this run does not see:
+
+- A role held on the whole project, which the access side still audits.
+- A leftover with no register entry. If `env_secret: true` is taken out of the register while
+  `<d>-env` still exists with a reader that is not wanted, F8 no longer looks at that secret, so all four
+  runs stay green. The same holds for a service that is removed from the register. Remove those by
+  hand, or keep the entry until the secret and the service are gone.
+- A service that runs as another account than `<d>-run`. F7 reads and writes the policy of `<d>-run`
+  and of the service, not which account the service runs as, so `report_only` stays green.
+
+### 12.9 Test cases
+
+Numbered for the builders. "Off" cases run on the existing fixtures and expect today's output.
+
+**Shared (`repos_plan`, `repos_protected`, schema, `repos_wait`)**
+
+1. Off: every existing planner, fetch and apply case passes unchanged.
+2. Each rule 1 to 11 of [§12.2](#122-keys-and-validator-rules) alone gives its text and exit `1`, from
+   F1, F5, F6, F7 and F8. Two broken rules give two lines. The example register passes. Rule 1 broken
+   with an `invokers` key present: one line. Rule 4: `[]`, a string, a repeat and `allUsers` each print
+   the value as described there. `accounts_mode` of a register that is a list, or whose `defaults` is a
+   string, is `False`.
+3. Rule 9 counts bytes: 240 ASCII bytes pass, 241 fail, 200 characters that make 241 bytes fail.
+4. `is_marked`: the marker passes; no space, another case or a leading space fails. `is_project_sa`
+   still refuses `<d>-run`, in the mode too.
+5. `repos_wait`: accepted on try 1 = no line, no sleep; accepted on try 5 = two progress lines, exit
+   `0`; never accepted = 22 calls, 7 progress lines, the final message, exit `1`; another error = 1
+   call, that error and its exit code; a W3 text is not retried under `--for W1`. With
+   `REPOS_RETRY_SLEEP_SECONDS=0` the messages still say 20 s and 7 minutes. stdout is the accepted
+   attempt's and parses as JSON after a retry; every progress line is on stderr. A last text with
+   `PERMISSION_DENIED ... (or it may not exist)` gives the final message that names both causes; a plain
+   `NOT_FOUND` gives the one for its name. Two missing accounts: two progress lines a minute and two
+   final lines.
+6. `list_accounts` without `must_hold` in the answer, and an empty answer, fail with the text in §12.4.
+   A refused `gcloud` call fails with its own text. An account without a display name gives `""`; one of
+   another domain is left out.
+
+**F6** (details: [repos-service-accounts.md](repos-service-accounts.md))
+
+7. `<d>-run` of a registered service is created with the marker in the mode, refused off.
+8. A registered name held by an unmarked account: error, no plan, nothing written for the others.
+9. A marked account outside the register: `unregistered-account`, a warning, exit `0`.
+10. The apply step: with `plan.json` alone only `-deployer` writes pass; with `owned.json` a name
+    outside it, or a description without the marker, refuses the whole plan.
+
+**F5, F7, F8**
+
+11. F7 from empty: all act-as lines of two services come before the first `create-service`; the order
+    per service is that of [repos-deploy-scope.md](repos-deploy-scope.md#in-the-mode-accounts-project-owned);
+    with `also_deployed_by` there are three act-as lines. No `needs-jgd`.
+12. F7: no `image_repository` = no registry call; `invokers` gives one caller line per name and never
+    `allUsers`.
+13. F5 and F7 refuse an unmarked `<d>-deployer` or `<d>-run`; F7 refuses a missing outside account.
+14. An extra line on `<d>-deployer` (also when no repo links it), on `<d>-run` and on the service is
+    one `unregistered-binding` each, exit `0` in a normal run. F7: a repo whose only entry is an act-as
+    line, or an `unregistered-binding`, gets no `in-sync`.
+15. A condition on `<d>-deployer`, `<d>-run` or the service: in the mode exit `1` before the plan. On a
+    registry: a warning and the plan. Off, for all four: no warning, today's plan.
+16. F7's apply: an act-as or caller line not in `owned.json`, an unmarked target, and such a line with
+    no `owned.json` each refuse the whole plan. F5's apply: a link not in `owned.json`, or on an
+    unmarked account, refuses the plan; with no file today's checks decide.
+17. F7: `gcloud run deploy` refused twice with the act-as text, then accepted = one service, exit `0`.
+18. F8 in the mode: an account without the marker is the error `<repo>: <account> is not marked [project-owned]: F8 writes no policy for an account that F6 did not create`, before any write; a missing `<d>-run` is the "run F6" error; the summary counts N and M, and M
+    includes lines that `prune` removes in the same run.
+19. A second run on the finished state of cases 7 and 11 plans no write.
+
+**`report_only`, for each of F5 to F8**
+
+20. An `enforce` register with a difference: no write command in the log, exit `1`, the summary is
+    written and its first line ends with the two numbers. In sync: exit `0`. Without `report_only` the
+    first line is today's.
+21. In the mode an extra line or account alone gives exit `1`; off, F5's extra line gives exit `0`.
+22. No sleep when an account is missing: one read, exit `1`.
+23. F6, off, with a marked live account: the warning of
+    [repos-service-accounts.md](repos-service-accounts.md#report_only), exit unchanged.
