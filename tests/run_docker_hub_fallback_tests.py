@@ -5,7 +5,7 @@ deploy-cloud-run.yml, deploy-gke-service.yml, deploy-cluster-keyed.yml.
 
 T1 the input is declared            T4 the buildkitd config is valid TOML and narrow
 T2 the first Buildx setup may fail  T5 the warning step: one ::warning:: line, one summary line
-   softly, only when asked          T6 the three workflows agree
+   softly, only when asked          T6 the three workflows and ci.yml's job agree
 T3 the mirror setup follows and is
    conditional
 G1 one build, G2 no step reads the Buildx steps' outputs (guards: green before and after).
@@ -57,12 +57,13 @@ MISSING = _Missing()
 FAILURES = []
 
 
-def report(tid, ok, examined, detail):
+def report(tid, ok, examined, detail, want=None):
     """One line per test: id, verdict, how many workflows it examined, and the reason."""
-    ok = ok and examined == len(WORKFLOWS)
-    if examined != len(WORKFLOWS):
-        detail = f"examined {examined} of {len(WORKFLOWS)} workflows; {detail}"
-    print(f"{'ok  ' if ok else 'FAIL'} {tid}  (examined {examined} of {len(WORKFLOWS)} workflows)"
+    want = len(WORKFLOWS) if want is None else want
+    ok = ok and examined == want
+    if examined != want:
+        detail = f"examined {examined} of {want} workflows; {detail}"
+    print(f"{'ok  ' if ok else 'FAIL'} {tid}  (examined {examined} of {want} workflows)"
           + ("" if ok else f"\n       {str(detail)[:600]}"))
     if not ok:
         FAILURES.append(tid)
@@ -83,8 +84,8 @@ def inputs_of(doc):
     return on["workflow_call"]["inputs"]
 
 
-def steps_of(doc):
-    return doc["jobs"]["deploy"]["steps"]
+def steps_of(doc, job="deploy"):
+    return doc["jobs"][job]["steps"]
 
 
 def plain_buildx(steps):
@@ -93,17 +94,17 @@ def plain_buildx(steps):
             if str(s.get("uses", "")).startswith("docker/setup-buildx-action") and "with" not in s]
 
 
-def first_and_next(name):
+def first_and_next(name, job="deploy"):
     """(steps, index of the plain setup step or None, the step after it or None)."""
-    steps = steps_of(load(name)[0])
+    steps = steps_of(load(name)[0], job)
     idx = plain_buildx(steps)
     i = idx[0] if len(idx) == 1 else None
     nxt = steps[i + 1] if i is not None and i + 1 < len(steps) else None
     return steps, i, nxt
 
 
-def mirror_step(name):
-    steps, i, nxt = first_and_next(name)
+def mirror_step(name, job="deploy"):
+    steps, i, nxt = first_and_next(name, job)
     return nxt if nxt is not None and nxt.get("name") == MIRROR else None
 
 
@@ -251,19 +252,26 @@ def t5():
 def t6():
     keys = ("first uses", "mirror uses", "mirror with", "mirror if")
     found, rows = 0, {}
-    for name in WORKFLOWS:
-        steps, i, _ = first_and_next(name)
-        m = mirror_step(name)
+    # the three callers' job `deploy`, and ci.yml's job `hub-outage-live` (its literal continue-on-error and
+    # its missing warning step are differences on purpose and are not compared)
+    jobs = [(name, "deploy") for name in WORKFLOWS] + [("ci.yml", "hub-outage-live")]
+    for name, job in jobs:
+        try:
+            steps, i, _ = first_and_next(name, job)
+            m = mirror_step(name, job)
+        except (KeyError, TypeError):
+            continue
         if i is None or m is None:
             continue
         found += 1
         rows[name] = (steps[i].get("uses"), m.get("uses"), m.get("with"), m.get("if"))
-    if found != len(WORKFLOWS):
-        report("T6 the three workflows agree", False, len(WORKFLOWS), f"{found} of {len(WORKFLOWS)} found")
+    if found != len(jobs):
+        report("T6 the three workflows and ci.yml agree", False, found, f"{found} of {len(jobs)} found", len(jobs))
         return
     bad = [f"{k} differs: {[r[j] for r in rows.values()]}" for j, k in enumerate(keys)
            if len({repr(r[j]) for r in rows.values()}) != 1]
-    report("T6 the three workflows agree (both uses, the mirror's with and if)", not bad, found, "; ".join(bad))
+    report("T6 the three workflows and ci.yml agree (both uses, the mirror's with and if)", not bad, found,
+           "; ".join(bad), len(jobs))
 
 
 def g1():

@@ -827,6 +827,52 @@ jobs:
       - name: image key matcher against Docker
         run: make buildx-live
 
+  # The live proof of `docker_hub_fallback` against the real Docker Hub refusing (tests/live/hub_outage_live.sh).
+  # The two setup steps are the ones in the three deploy workflows, with a literal continue-on-error (tests/
+  # run_docker_hub_fallback_tests.py T6 compares their `uses`, the mirror step's `with:` and `if:`); the warning
+  # step is not copied here, since every run step of this file is `make <target>`. Leg `refused` writes a made-up
+  # Docker Hub login first, so Docker Hub refuses at once; `healthy` is the control, which touches nothing.
+  hub-outage-live:
+    name: Docker Hub fallback against a refusing Docker Hub (${{ matrix.leg }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [healthy, refused]
+    env:
+      HUB_LEG: ${{ matrix.leg }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: write the made-up Docker Hub login (refused leg)
+        run: make hub-refuse
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
+        continue-on-error: true
+
+      - name: Set up Buildx from mirror.gcr.io (Docker Hub failed)
+        id: buildx_mirror
+        if: ${{ steps.buildx.outcome == 'failure' }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        continue-on-error: true
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: the fallback, and the controls
+        env:
+          HUB_FIRST: ${{ steps.buildx.outcome }}
+          HUB_MIRROR: ${{ steps.buildx_mirror.outcome }}
+        run: make hub-outage-live
+
   # One required check for branch protection: it fails unless every job it needs succeeded (a
   # skipped or cancelled job counts as a failure). It needs every other job except the ones named in
   # `NON_GATING` in tests/run_ci_make_tests.py (today `preflight-suite-macos`). `if: always()` so it still runs, and fails,
@@ -842,7 +888,7 @@ jobs:
        step-bodies-ops,
        image-identity-record-classic, image-identity-verify-containerd,
        image-identity-record-containerd, image-identity-verify-classic, alertgen,
-       ci-gate, preflight-suite, secrets-selftest, k8s-live, buildx-live]
+       ci-gate, preflight-suite, secrets-selftest, k8s-live, buildx-live, hub-outage-live]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
