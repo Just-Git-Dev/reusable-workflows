@@ -114,7 +114,7 @@ permissions:
 
 jobs:
   promote:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/promote-image.yml@v8.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/promote-image.yml@v8.3.0
     with:
       gcp_region: asia-south1
       gar_project: zs-products
@@ -169,7 +169,7 @@ jobs:
         include:
           - { svc: api,             type: deployment }
           - { svc: payment-enquiry, type: cron }
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/promote-image.yml@v8.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/promote-image.yml@v8.3.0
     with:
       gcp_region: ${{ vars.CLUSTER_REGION }}
       image_registry: ${{ vars.IMAGE_REGISTRY }}   # exact host stage pushed to
