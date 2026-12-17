@@ -281,8 +281,8 @@
 - **A missing service account can answer "denied".** For an account that does not exist, `gcloud iam service-accounts
   describe` and `get-iam-policy` answer NOT_FOUND or `PERMISSION_DENIED ... (or it may not exist)` at random, about half
   each (measured 2026-12-17, read-only, also for the project's owner). The register steps and `env-up` stopped on the
-  second, so a first run on a new project stopped at random. Every read of one account in the plan and fetch steps now goes
-  through `repos_wait.read_account`: a denied answer is settled by the project's account list (`docs/repos-register.md`
+  second, so a first run on a new project stopped at random. Those reads now go through
+  `repos_wait.read_account`, except where the account is already known to be in the list and the wait below applies: a denied answer is settled by the project's account list (`docs/repos-register.md`
   12.5a). "Denied" is still never a general word for "missing". The wait for a new account stays: such an account is in the
   list before its reads work. Not caught before: the test stubs only ever answered NOT_FOUND.
 - **CI: `step-bodies` split in two (run 50008015054).** The job was cancelled at its 10-minute limit; no test had failed. The

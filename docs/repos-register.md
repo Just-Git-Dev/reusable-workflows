@@ -1148,8 +1148,10 @@ it too, not only the 30 days after a delete. A live account answered right every
 permission is missing or the account is. Treating it as a hard failure stopped a first run on a new
 project at random.
 
-Every read of **one** service account (describe, or its policy) goes through one helper,
-`read_account` in `scripts/repos_wait.py` (shell: `repos_wait.py read-account`). Its rule:
+A read of **one** service account (describe, or its policy) goes through one helper,
+`read_account` in `scripts/repos_wait.py` (shell: `repos_wait.py read-account`). Not through it: the
+policy reads of the project-owned mode, where the list has already shown the account (F5 and F7 use the
+W1 wait of §12.5; `env-up`'s verdict reads once and says CANNOT-VERIFY on a denial). The helper's rule:
 
 1. The read succeeds: the answer is used. `NOT_FOUND` or `not found`: the account is **missing**, as before.
 2. `PERMISSION_DENIED` on that read: the helper reads the account list of the project the account lives in

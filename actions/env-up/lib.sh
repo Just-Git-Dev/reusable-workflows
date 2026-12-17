@@ -35,10 +35,11 @@ skip() {
 }
 
 # probe <cmd...>: run it, keep stdout in PROBE_OUT, stderr in PROBE_ERR, status in PROBE_RC.
+PROBE_SA=""
 probe() {
   local o e
   o="$(mktemp)"; e="$(mktemp)"
-  PROBE_RC=0
+  PROBE_RC=0; PROBE_SA=""
   "$@" >"$o" 2>"$e" || PROBE_RC=$?
   PROBE_OUT="$(cat "$o")"; PROBE_ERR="$(cat "$e")"
   rm -f "$o" "$e"
@@ -46,7 +47,8 @@ probe() {
 
 # probe_sa <project> <email> <cmd...>: probe for a read of ONE service account (describe, or its policy). A
 # PERMISSION_DENIED is settled by the project's account list (docs/repos-register.md 12.5a): a missing account
-# leaves PROBE_ERR as a NOT_FOUND text (so `missing` is true); every stop keeps the text to show.
+# is the helper's exit 4 and nothing else (PROBE_SA, read by `missing`), because the text of a stop can hold "not
+# found" too, for example when the list itself fails. Every stop keeps the text to show.
 probe_sa() {
   local project="$1" email="$2" o e rc=0
   shift 2
@@ -54,13 +56,18 @@ probe_sa() {
   python3 -I "$HERE/../../scripts/repos_wait.py" read-account --project "$project" --email "$email" -- "$@" >"$o" 2>"$e" || rc=$?
   PROBE_RC=0
   [ "$rc" -eq 0 ] || PROBE_RC=1
+  PROBE_SA=stop
+  [ "$rc" -ne 4 ] || PROBE_SA=missing
   PROBE_OUT="$(cat "$o")"; PROBE_ERR="$(cat "$e")"
   rm -f "$o" "$e"
 }
 
 # missing: gcloud says the resource is absent. gcloud run words it "Cannot find service [x]",
 # never NOT_FOUND (docs/env-up.md, the paragraph above the B-check table).
-missing() { printf '%s' "$PROBE_ERR" | /usr/bin/grep -qiE 'NOT_FOUND|was not found|not found|Cannot find [a-z -]+ \['; }
+missing() {
+  if [ -n "$PROBE_SA" ]; then [ "$PROBE_SA" = missing ]; return; fi
+  printf '%s' "$PROBE_ERR" | /usr/bin/grep -qiE 'NOT_FOUND|was not found|not found|Cannot find [a-z -]+ \['
+}
 api_disabled() { printf '%s' "$1" | /usr/bin/grep -qE 'SERVICE_DISABLED|has not been used in project'; }
 
 # cannot_verify <id> <what> <fix>: a failed read that is not "missing" never says "missing".

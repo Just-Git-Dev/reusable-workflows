@@ -298,6 +298,9 @@ def doctor_cases():
     r = gcp([den, {"m": "service-accounts list", "out": json.dumps([{"email": SA}, {"email": "issuer-run@proj.iam.gserviceaccount.com"}])}])
     check("12.5a B5 denied, the list holds the account: CANNOT-VERIFY with the original text",
           "CANNOT-VERIFY" in " ".join(errors(r)) and "PERMISSION_DENIED" in " ".join(errors(r)) and "does not exist" not in " ".join(errors(r)), errors(r))
+    r = gcp([den, {"m": "service-accounts list", "rc": 1, "err": "ERROR: NOT_FOUND: the project was not found"}])
+    check("12.5a B5 denied, the list fails with a not-found text: CANNOT-VERIFY, never 'does not exist'",
+          "CANNOT-VERIFY" in " ".join(errors(r)) and "does not exist in" not in " ".join(errors(r)), errors(r))
     r = gcp([den, {"m": "service-accounts list", "rc": 1, "err": "ERROR: list denied"}])
     check("12.5a B5 denied, the list cannot be read: CANNOT-VERIFY with both errors",
           "CANNOT-VERIFY" in " ".join(errors(r)) and "PERMISSION_DENIED" in " ".join(errors(r)) and "list denied" in " ".join(errors(r)), errors(r))
