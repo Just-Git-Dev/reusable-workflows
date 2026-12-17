@@ -125,7 +125,7 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
 
 ## Ready — new capability
 
-- [ ] **This repo's own `ci.yml` Docker Hub pulls** (`ci.yml:420,468,795,803`, and `buildx-live` at `:823`) still fail in a Docker Hub outage; they are digest-pinned, so a mirror fallback would be exact. Size S.
+- [ ] **This repo's own `ci.yml` Docker Hub pulls** (`ci.yml:420,468,795,803`, and `buildx-live` at `:823`) still fail in a Docker Hub outage. Most are digest-pinned, so a mirror fallback would be exact there; `buildx-live` pulls `moby/buildkit:buildx-stable-1` by tag, and `hub-outage-live`'s healthy leg pulls three images by tag (`moby/buildkit:buildx-stable-1`, the `docker/dockerfile:1` frontend, `busybox:latest`), so a fallback is not exact for those. Size S.
 - [ ] **preconditions helper takes the token from the job's LAST login** (`actions/preconditions/check.sh`,
       `get_token`, `gcloud auth print-access-token`): env-up logs in twice in one job
       (`.github/workflows/env-up.yml`), so a `mode: requires` step for the first identity placed after both

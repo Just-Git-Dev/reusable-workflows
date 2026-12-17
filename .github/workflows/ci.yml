@@ -834,7 +834,7 @@ jobs:
   # Docker Hub login first, so Docker Hub refuses at once; `healthy` is the control, which touches nothing.
   hub-outage-live:
     name: Docker Hub fallback against a refusing Docker Hub (${{ matrix.leg }})
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read

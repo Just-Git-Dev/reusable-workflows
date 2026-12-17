@@ -660,7 +660,7 @@ jobs:
         if: ${{ steps.buildx.outcome == 'failure' }}
         shell: bash
         run: |
-          msg="Buildx was set up from mirror.gcr.io because Docker Hub failed. docker.io base images come from the mirror for this run; a tag may be older than Docker Hub's."
+          msg="Buildx was set up from mirror.gcr.io because the first Buildx setup failed (see its error above; usually Docker Hub refusing pulls). docker.io base images come from the mirror for this run; a tag may be older than Docker Hub's."
           echo "::warning::${msg}"
           echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
 

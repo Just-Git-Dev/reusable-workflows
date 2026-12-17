@@ -69,8 +69,10 @@ any `FROM` tag that is not pinned by digest, or it fails.**
   - It changes nothing on a run where Docker Hub answers.
   - The exposure is narrow: only runs that would otherwise have failed, announced by a warning, and exact for
     every `FROM` pinned by digest.
-  - The cost: in a fallback run the builder image is not checked by buildx the way the Docker Hub one is
-    (`review-src/bx-bkimage.go:8-13`), and a tag can lag. A caller who cannot accept that sets `false`.
+  - The cost: neither builder image is checked by buildx today, because that check is opt-in
+    (`BUILDX_DEFAULT_POLICY`, unset here; corrected 2026-12-17 after review: this line first said the Docker Hub
+    one is checked). If buildx turns the check on, a failed check would also start the fallback and boot the
+    unchecked mirror copy. A tag can also lag. A caller who cannot accept that sets `false`.
   - What that image is trusted with: the builder container runs privileged on the runner and handles the
     build's secrets and the registry login.
 - **Rejected: opt-in (`false`).** No behaviour change on repin at all. A deploy during an outage fails as on 2026-12-16
@@ -273,7 +275,7 @@ login makes Docker Hub itself answer "incorrect username or password" at once, f
 alike, needs no root, and leaves `mirror.gcr.io` untouched. (This machine's own tripwire: a stale Docker login
 fails even public pulls. That Docker Hub does the same from a hosted runner is the spike.)
 
-One job, `hub-outage-live`, `ubuntu-24.04`, shaped like `buildx-live` (`ci.yml:812-828`), in `all-green`'s needs.
+One job, `hub-outage-live`, `ubuntu-latest` (the runner the three workflows use; changed from `ubuntu-24.04` after review), shaped like `buildx-live` (`ci.yml:812-828`), in `all-green`'s needs.
 Two legs:
 
 | Leg | Setup | Must |
@@ -360,9 +362,13 @@ Two legs:
 > `deploy-cluster-keyed`, if Buildx cannot be set up from Docker Hub, it is set up from `mirror.gcr.io` instead and
 > the build takes its `docker.io` base images from there for that run, with a warning. A `FROM` pinned by digest
 > is unaffected; a `FROM` by tag gets the mirror's copy. New input `docker_hub_fallback` (default `true`; `false`
-> restores the old behaviour). Not covered: Docker Hub pulls in your own CI steps, service images in `ci-go` /
-> `ci-node`, a run where Buildx setup passes and Docker Hub then refuses the build's own pulls (an outage can
-> come and go within one job), pushes to Docker Hub.
+> restores the old behaviour). The fallback starts after any failure of the first Buildx setup, not only a Docker
+> Hub refusal: the warning says the first setup failed and points at its error, which stays on the run as a red
+> annotation on a green job. Neither builder image is checked by Buildx today (that check is opt-in), so a fallback
+> run loses no check. Not covered: Docker Hub pulls in your own CI steps, service images in
+> `ci-go` / `ci-node`, a run where Buildx setup passes and Docker Hub then refuses the build's own pulls (an outage
+> can come and go within one job), pushes to Docker Hub, and private Docker Hub images (they do not always fail in
+> a fallback run: BuildKit asks the mirror first, then Docker Hub with your login, so the image's name reaches Google).
 >
 > **New input `github_environment`** on `deploy-cloudflare-pages` and `deploy-cloudflare-worker` (default `''`,
 > nothing changes): the job runs in that GitHub Environment of your repository, so a Cloudflare token kept there

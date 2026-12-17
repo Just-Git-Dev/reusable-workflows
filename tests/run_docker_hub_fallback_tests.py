@@ -283,6 +283,16 @@ def g1():
             return f"want exactly one build-push-action step, found {len(builds)}"
         if "continue-on-error" in builds[0]:
             bad.append("the build step has continue-on-error")
+        steps = steps_of(doc)
+        setups = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("docker/setup-buildx-action")]
+        if len(setups) != 2:
+            bad.append(f"want exactly two setup-buildx steps, found {len(setups)}")
+        b = steps.index(builds[0])
+        if any(i > b for i in setups):
+            bad.append("a setup-buildx step comes after the build")
+        want_if = FIRST_IF.get(name, MISSING)  # the build runs on the same condition as v8.2.0, never on a Buildx outcome
+        if builds[0].get("if", MISSING) != want_if:
+            bad.append(f"the build step's if is {builds[0].get('if', MISSING)!r}, want {want_if!r}")
         if name == "deploy-cloud-run.yml":
             if builds[0].get("id") != "build":
                 bad.append(f"build id is {builds[0].get('id', MISSING)!r}")
@@ -290,7 +300,7 @@ def g1():
                 bad.append("the DIGEST expression is gone")
         return "; ".join(bad) or None
     n, r = each(f)
-    report("G1 guard: one build, no continue-on-error, deploy-cloud-run keeps id build and DIGEST", not r, n, "; ".join(r))
+    report("G1 guard: one build, no continue-on-error, its if as before, two setup steps before it, cloud-run keeps id build and DIGEST", not r, n, "; ".join(r))
 
 
 def g2():

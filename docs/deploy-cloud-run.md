@@ -124,16 +124,16 @@ The second step runs only when the first one failed. On a run where Docker Hub a
 Example of the warning line in a fallback run:
 
 ```
-::warning::Buildx was set up from mirror.gcr.io because Docker Hub failed. docker.io base images come from the mirror for this run; a tag may be older than Docker Hub's.
+::warning::Buildx was set up from mirror.gcr.io because the first Buildx setup failed (see its error above; usually Docker Hub refusing pulls). docker.io base images come from the mirror for this run; a tag may be older than Docker Hub's.
 ```
 
-The same text goes to the job summary.
+The same text goes to the job summary. The first setup step's red error annotation stays on the run even though the job is green; that annotation is the first step's own error, the one the warning points to.
 
 **What a fallback run means.** The builder image, the `# syntax=` frontend and every `docker.io` `FROM` come from Google's copy.
 
 - A `FROM` pinned by digest is the same image either way.
 - A `FROM` by tag gets whatever the mirror holds for that tag. Google says the cache is kept in sync and gives no number for how far it can lag, so the image may be older than the one on Docker Hub.
-- The builder image is not checked by Buildx the way the Docker Hub one is. That image runs privileged on the runner and handles the build's secrets and the registry login. If you cannot accept that, turn the fallback off.
+- Neither builder image is checked today: the check Buildx can make on the builder image is opt-in (`BUILDX_DEFAULT_POLICY`, unset here), so the Docker Hub one is not checked either. If Buildx turns that check on, a failed check would also start the fallback, and the job would boot the unchecked mirror copy. That image runs privileged on the runner and handles the build's secrets and the registry login. If you cannot accept that, turn the fallback off.
 
 **Turn it off.** Pass `docker_hub_fallback: false`. The first setup step then fails the job as it did before the input existed. The default is `true`.
 
@@ -142,8 +142,8 @@ The same text goes to the job summary.
 - Docker Hub pulls in your own CI steps. Nothing in this workflow runs there.
 - Service images in `ci-go` and `ci-node` (`postgres`, `mysql`, `redis`). The runner pulls them before any step.
 - Setup passes, then Docker Hub refuses the build's own pulls. An outage can come and go within one job. The `FROM` pulls then fail as before, with no mirror: the mirror config is only on the second step.
-- A push to Docker Hub, and private Docker Hub images.
-- A setup failure that has nothing to do with Docker Hub now costs one more attempt before the job fails.
+- A push to Docker Hub, and private Docker Hub images. A private image does not always fail in a fallback run: BuildKit asks the mirror first and then Docker Hub with your login, so the image's name reaches Google.
+- A setup failure that has nothing to do with Docker Hub now costs one more attempt. If the second setup works, the job goes on and the warning names the first setup's failure; if it fails too, the job fails.
 
 ## Outputs
 
