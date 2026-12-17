@@ -80,7 +80,7 @@ The same text goes to the job summary. The first setup step's red error annotati
 - Docker Hub pulls in your own CI steps. Nothing in this workflow runs there.
 - Service images in `ci-go` and `ci-node` (`postgres`, `mysql`, `redis`). The runner pulls them before any step.
 - Setup passes, then Docker Hub refuses the build's own pulls. An outage can come and go within one job. The `FROM` pulls then fail as before, with no mirror: the mirror config is only on the second step.
-- A push to Docker Hub, and private Docker Hub images. A private image does not always fail in a fallback run: BuildKit asks the mirror first and then Docker Hub with your login, so the image's name reaches Google.
+- A push to Docker Hub, and private Docker Hub images. This workflow has no Docker Hub login, so a private Docker Hub `FROM` fails here with or without the fallback; in a fallback run its name also reaches Google, because BuildKit asks the mirror first.
 - A setup failure that has nothing to do with Docker Hub now costs one more attempt. If the second setup works, the job goes on and the warning names the first setup's failure; if it fails too, the job fails.
 
 ## Example — kubectl (single-service GKE deploy)

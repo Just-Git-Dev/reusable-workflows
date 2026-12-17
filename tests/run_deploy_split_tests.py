@@ -55,7 +55,7 @@ DIGEST_EXPR = ("${{ steps.reuse.outputs.digest || steps.verify.outputs.digest ||
 NEW_INPUTS = {"github_environment", "reuse_existing_image", "release_tag", "docker_hub_fallback"}
 # v8.3.0: the two steps docker_hub_fallback adds (docs/deploy-cloud-run.md "When Docker Hub is failing"); both are skipped
 # unless the first Buildx setup failed. tests/run_docker_hub_fallback_tests.py pins their content.
-MIRROR, MIRROR_WARN = ("Set up Buildx from mirror.gcr.io (Docker Hub failed)",
+MIRROR, MIRROR_WARN = ("Set up Buildx from mirror.gcr.io (first setup failed)",
                        "Warn that the Docker Hub mirror was used")
 RESOLVE, REUSE, ADDTAG = "Resolve tag + image ref", "Read existing tags", "Add release tag"
 LOGIN = "Authenticate to GCP via WIF"

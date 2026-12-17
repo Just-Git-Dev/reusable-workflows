@@ -39,7 +39,7 @@ mirror holds for that tag; Google says the cache is "kept in sync" and gives no 
   today, with no mirror: the mirror config is only on the second step.
 - A push to Docker Hub (`deploy-cluster-keyed` with `registry_type: dockerhub`), and private Docker Hub images.
 - A fallback run can also go wrong in a new way: a setup failure that has nothing to do with Docker Hub now costs
-  one more attempt before the job fails, and a build may use an older tag than Docker Hub has.
+  one more attempt (the job fails only if the second setup fails too), and a build may use an older tag than Docker Hub has.
 
 **Scope.** `deploy-cloud-run`, `deploy-gke-service`, `deploy-cluster-keyed`. This repo's own `ci.yml` pulls
 become one TODO line. **v8.3.0 (minor):** one new optional input on three workflows.
@@ -167,8 +167,9 @@ Google's page (`.scratch/docker-hub-retry/gdoc.html`): "kept in sync with Docker
 that a particular image will remain cached"; deleted images "may remain available ... for up to several days".
 
 **Logins.** The config names only `registry."docker.io"`, so GAR, GHCR, ECR and ACR logins are untouched. A
-private Docker Hub image is not on the mirror, so BuildKit goes on to Docker Hub with the login and fails as
-today. Credentials are looked up per host (`review-src/bk-authprovider.go:39-40,304`), so a Docker Hub login is
+private Docker Hub image is not on the mirror, so BuildKit goes on to Docker Hub; with no Docker Hub login (the
+cloud-run and gke workflows have none) that fails with or without the fallback, and with a login (keyed,
+`registry_type: dockerhub`) it may succeed. Credentials are looked up per host (`review-src/bk-authprovider.go:39-40,304`), so a Docker Hub login is
 not offered to the mirror: read in source by the second review, not re-read by me.
 
 ---
@@ -186,7 +187,7 @@ docker_hub_fallback:
   id: buildx
   continue-on-error: ${{ inputs.docker_hub_fallback }}
 
-- name: Set up Buildx from mirror.gcr.io (Docker Hub failed)
+- name: Set up Buildx from mirror.gcr.io (first setup failed)
   id: buildx_mirror
   if: ${{ steps.buildx.outcome == 'failure' }}
   uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -368,7 +369,9 @@ Two legs:
 > run loses no check. Not covered: Docker Hub pulls in your own CI steps, service images in
 > `ci-go` / `ci-node`, a run where Buildx setup passes and Docker Hub then refuses the build's own pulls (an outage
 > can come and go within one job), pushes to Docker Hub, and private Docker Hub images (they do not always fail in
-> a fallback run: BuildKit asks the mirror first, then Docker Hub with your login, so the image's name reaches Google).
+> a fallback run, the image's name reaches Google because BuildKit asks the mirror first; `deploy-cloud-run` and
+> `deploy-gke-service` have no Docker Hub login, so a private `FROM` fails there with or without the fallback, and
+> only `deploy-cluster-keyed` with a Docker Hub login can go on to Docker Hub and succeed).
 >
 > **New input `github_environment`** on `deploy-cloudflare-pages` and `deploy-cloudflare-worker` (default `''`,
 > nothing changes): the job runs in that GitHub Environment of your repository, so a Cloudflare token kept there

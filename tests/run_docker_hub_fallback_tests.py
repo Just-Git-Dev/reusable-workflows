@@ -34,7 +34,7 @@ DOC = ROOT / "docs" / "deploy-cloud-run.md"
 WORKFLOWS = ["deploy-cloud-run.yml", "deploy-gke-service.yml", "deploy-cluster-keyed.yml"]
 
 BUILDX = "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069"
-MIRROR = "Set up Buildx from mirror.gcr.io (Docker Hub failed)"
+MIRROR = "Set up Buildx from mirror.gcr.io (first setup failed)"
 WARN = "Warn that the Docker Hub mirror was used"
 FAILED = "${{ steps.buildx.outcome == 'failure' }}"
 SOFT = "${{ inputs.docker_hub_fallback }}"
