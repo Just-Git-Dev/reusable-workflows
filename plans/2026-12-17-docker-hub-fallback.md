@@ -504,3 +504,14 @@ Environment is created with no rule. Still open:
 3. That a run waiting for approval holds its concurrency group; that pages' `wrangler-action` fails on an empty
    token; that GitHub "fails the job" for a custom protection-rule app (its docs say "not compatible").
 4. Consumer A's two reports (BRIEF), and the critic's review beyond the lines cited here.
+
+---
+
+## 9. Corrections found by the readiness check, 2026-12-17 (these win over the sections above)
+
+- A branch push starts no CI (ci.yml:12-21): open the PR for the red run; let it finish before the next push (a push cancels it).
+- B4 is green in the red run (docs go first): it is a guard.
+- B3 job-line comment: keep the null-not-'' reason; DROP cloud-run's "the only record is this workflow's own" (false for the Cloudflare workflows).
+- A2: input goes last in each inputs block (after release_tag / enforce_forward_only / dry_run), `required: false` + description; the warning body reads only GITHUB_* or its own variables; first push WITHOUT catalog.json (T7 red), second with it.
+- B3: input goes last (after smoke_interval_seconds / timeout_minutes); job line between runs-on and timeout-minutes; no version number in the description; first push without catalog.json.
+- A3: one .workflow-preflight.json entry `ci.yml:hub-outage-live`, waiver ci-only, reason names both make targets; both targets in CI_ONLY_CHECKS; tests/run_ci_make_tests.py needs no edit; matrix of two legs, fail-fast false, leg via env; busybox:latest; script mode 755, run with bash; hub-refuse must refuse unless GITHUB_ACTIONS=true.
