@@ -192,5 +192,6 @@ existing public-mode cases stay where they are and must pass unchanged, so a ste
 8. Private, `r2.dev` on: fails. With a domain as well: both messages are printed.
 9. Private, the answer has no `domains`, `domains` is `null`, or there is no `enabled`: exit 1 with `could not
    tell`. An empty `domains` list: passes.
-10. Private, either check answers 403 or 500, or `success: false`: exit 1.
+10. Private, either check answers 403 or 500, `success: false` (even with a clean-looking `result`), an empty
+    answer, or no answer at all: exit 1. A read that fails is never an empty result.
 11. No private case ever sends a `PUT`, a `DELETE`, or any call to an object or to a zone.

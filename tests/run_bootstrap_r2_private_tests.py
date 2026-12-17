@@ -164,8 +164,8 @@ def run_pipeline(given, responses):
         "changed": outputs.get("summary", {}).get("changed", ""),
         "public_url": outputs.get("summary", {}).get("public_url", ""),
         "bucket_created": outputs.get("bucket", {}).get("bucket_created", ""),
-        # the job output is `steps.domain.outputs.domain_attached || 'false'` (asserted in main)
-        "domain_attached": outputs.get("domain", {}).get("domain_attached", "") or "false",
+        # the job output is `inputs.mode == 'private' && 'false' || steps.domain...` (asserted in main)
+        "domain_attached": "false" if inputs["mode"] == "private" else outputs.get("domain", {}).get("domain_attached", ""),
     }
     return {"rc": steps[-1]["rc"] if steps else 0, "steps": steps, "calls": calls, "job": job,
             "text": "".join(x["stdout"] + x["stderr"] for x in steps)}
@@ -317,7 +317,10 @@ def main():
           r["job"] == {"changed": "true", "public_url": "", "bucket_created": "true", "domain_attached": "false"}, r["job"])
     check("5 the job's domain_attached output falls back to false when the domain step is skipped",
           DOC["jobs"]["bootstrap"]["outputs"]["domain_attached"].replace(" ", "")
-          == "${{steps.domain.outputs.domain_attached||'false'}}", DOC["jobs"]["bootstrap"]["outputs"])
+          == "${{inputs.mode=='private'&&'false'||steps.domain.outputs.domain_attached}}", DOC["jobs"]["bootstrap"]["outputs"])
+    rp = run_pipeline(PUB, {G_BUCKET: [[500, "oops"]]})
+    check("5 public, bucket step fails: run exits 1 and domain_attached stays empty (as in v8.1.0)",
+          rp["rc"] == 1 and rp["job"]["domain_attached"] == "", (rp["rc"], rp["job"]))
     summ = "".join(s["summary"] for s in r["steps"])
     check("5 private summary shows Bucket, Custom domains none, r2.dev off",
           "| Bucket | created |" in summ and "| Custom domains | none |" in summ
@@ -374,7 +377,10 @@ def main():
     bad = {"403": [[403, {"success": False, "errors": [{"code": 10000, "message": "forbidden"}]}]],
            "500": [[500, "oops"]],
            "success false": [[200, {"success": False, "errors": [{"code": 1, "message": "no"}]}]],
-           "transport": [[0, ""]]}
+           "transport": [[0, ""]],
+           # a 200 that says success false, or has no body, must not read as a clean answer
+           "success false, clean-looking result": [[200, {"success": False, "result": {"domains": [], "enabled": False}}]],
+           "200 with an empty body": [[200, ""]]}
     for which, key in (("custom", G_CUSTOM), ("managed", G_MANAGED)):
         for label, seq in bad.items():
             r = run_pipeline(PRIV, with_(CLEAN, **{key: seq}))

@@ -104,7 +104,8 @@ jobs:
       changed: ${{ steps.summary.outputs.changed }}
       bucket_created: ${{ steps.bucket.outputs.bucket_created }}
       # The domain step is skipped in private mode, so its output is empty there: that is "false".
-      domain_attached: ${{ steps.domain.outputs.domain_attached || 'false' }}
+      # In public mode it is the step's own output, so a failed bucket step leaves it empty, as in v8.1.0.
+      domain_attached: ${{ inputs.mode == 'private' && 'false' || steps.domain.outputs.domain_attached }}
       public_url: ${{ steps.summary.outputs.public_url }}
     steps:
       - name: Validate the inputs
