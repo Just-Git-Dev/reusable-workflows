@@ -324,6 +324,12 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
 - [ ] `.github/workflows/service-alerts.yml` — the data check fails a rule whose service had no
       traffic for a whole day only when EVERY service in it is empty; a per-service gap is only a
       warning. Revisit if quiet services turn out to hide real breakage.
+- [ ] `.github/workflows/repos-{create,environments,variables,settings,register-check}.yml` — the install
+      step lacks `-I` on `python3 -m venv` and `-m pip`, so a `venv.py` in the caller's repo root would run.
+      The four register workflows with accounts, login links, deploy scope and secrets have it since v8.2.0.
+- [ ] `.github/workflows/repos-deploy-scope.yml` — Apply re-checks only the act-as and caller lines of the
+      plan. A changed plan file could name a service the register does not have. `owned.json` could carry
+      the services, so that Apply refuses any other.
 - [ ] `.github/workflows/promote-image.yml` — (optional) **artifact quarantine**: let a bad
       digest/tag be marked quarantined so `promote-image` refuses to promote that specific
       artifact, without freezing all promotion. See the 2026-07-15 no-pin decision.

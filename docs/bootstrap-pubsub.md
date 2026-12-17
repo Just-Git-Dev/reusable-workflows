@@ -229,6 +229,8 @@ job of whoever owns the service's access, for example the register's `invokers` 
    error, an answer with no body, and a policy with no `etag` all stop the run
    (`could not read the access policy of <kind> <name> (HTTP <code>).`; code `0` means no answer arrived).
    Without the `etag`, Google lets a write overwrite the whole policy, so the workflow never sends one.
+   A new topic does carry one: on 2026-12-17 a topic made for this check, with no grant on it, answered
+   `{"etag": "ACAB"}`. A new subscription was not read.
    Names in these addresses are percent-encoded, so a `%` in an id reaches the topic it names.
 5. Refuse what cannot be converged (next section). Nothing has been written yet.
 6. Print the plan. A dry run ends here. A real run prints the same change lines too, with `will` in place of
