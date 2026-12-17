@@ -100,6 +100,7 @@ Two things this depends on, both worth confirming per repo before converting:
 | `github_environment` | input | `''` | **added in v8.2.0.** The GitHub Environment of the calling repo the job runs in. Empty = none, as today. **Not the same as `environment`**, which is only a label. See [Running in a GitHub Environment](#running-in-a-github-environment) |
 | `dry_run` | input | `false` | build only — **no push**, no Cloud Run mutation |
 | `build_cache` | input | `false` | restore/save the BuildKit `type=gha` layer cache. Off by default — see [Build cache](#build-cache) |
+| `docker_hub_fallback` | input | `true` | **added in v8.3.0.** If Buildx cannot be set up from Docker Hub, set it up from `mirror.gcr.io` instead, with a warning. `false` = fail as before. See [When Docker Hub is failing](#when-docker-hub-is-failing) |
 | `env_file`, `generated_env`, `env_secret`, `env_mount_path`, `secret_keys_file`, `pin_env`, `manifest_retention_days` | input | see [Runtime config (v4)](#runtime-config-v4) | env file, bundle pin, labels and manifest |
 
 No secrets: WIF is keyless. `id-token: write` is set by the reusable.
@@ -113,6 +114,36 @@ The Google credentials file is moved out of the workspace before the image is bu
 A GitHub Actions cache entry written by any run on the default branch (for example a dispatched rehearsal, or any other workflow that runs on the default branch or the release ref and writes the same cache key or scope, such as a test job or one triggered by `pull_request_target`, `issue_comment` or `workflow_run`) is restored by the next real deploy. That deploy holds deploy credentials (`id-token: write`) and ships what it builds, so a poisoned entry ends up in production (cache poisoning). The default is therefore off; the cost is slower builds. With it on, the buildx step uses `cache-from: type=gha` and `cache-to: type=gha,mode=max`; with it off, neither is passed. Set `build_cache: true` to restore it, only if you accept that risk, and after checking every workflow that writes to that cache key or scope on the ref the deploy reads.
 
 Example: `with: { build_cache: true }` on a release workflow whose default-branch cache is only written by trusted runs.
+
+## When Docker Hub is failing
+
+**What the workflow does.** It sets up Buildx from Docker Hub, as before. If that step fails, it sets Buildx up a second time from `mirror.gcr.io`, Google's public copy of Docker Hub. The second step takes the builder image from the mirror and tells BuildKit to ask the mirror first for `docker.io` images. A third step prints a warning. The build step is not touched: one build, one push, one digest.
+
+The second step runs only when the first one failed. On a run where Docker Hub answers, nothing changes.
+
+Example of the warning line in a fallback run:
+
+```
+::warning::Buildx was set up from mirror.gcr.io because the first Buildx setup failed (see its error above; usually Docker Hub refusing pulls). docker.io base images come from the mirror for this run; a tag may be older than Docker Hub's.
+```
+
+The same text goes to the job summary. The first setup step's red error annotation stays on the run even though the job is green; that annotation is the first step's own error, the one the warning points to.
+
+**What a fallback run means.** The builder image, the `# syntax=` frontend and every `docker.io` `FROM` come from Google's copy.
+
+- A `FROM` pinned by digest is the same image either way.
+- A `FROM` by tag gets whatever the mirror holds for that tag. Google says the cache is kept in sync and gives no number for how far it can lag, so the image may be older than the one on Docker Hub.
+- Neither builder image is checked today: the check Buildx can make on the builder image is opt-in (`BUILDX_DEFAULT_POLICY`, unset here), so the Docker Hub one is not checked either. If Buildx turns that check on, a failed check would also start the fallback, and the job would boot the unchecked mirror copy. That image runs privileged on the runner and handles the build's secrets and the registry login. If you cannot accept that, turn the fallback off.
+
+**Turn it off.** Pass `docker_hub_fallback: false`. The first setup step then fails the job as it did before the input existed. The default is `true`.
+
+**What is not covered.** This does not fix every Docker Hub outage. These cases still fail:
+
+- Docker Hub pulls in your own CI steps. Nothing in this workflow runs there.
+- Service images in `ci-go` and `ci-node` (`postgres`, `mysql`, `redis`). The runner pulls them before any step.
+- Setup passes, then Docker Hub refuses the build's own pulls. An outage can come and go within one job. The `FROM` pulls then fail as before, with no mirror: the mirror config is only on the second step.
+- A push to Docker Hub, and private Docker Hub images. This workflow has no Docker Hub login, so a private Docker Hub `FROM` fails here with or without the fallback; in a fallback run its name also reaches Google, because BuildKit asks the mirror first.
+- A setup failure that has nothing to do with Docker Hub now costs one more attempt. If the second setup works, the job goes on and the warning names the first setup's failure; if it fails too, the job fails.
 
 ## Outputs
 

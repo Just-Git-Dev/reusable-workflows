@@ -28,7 +28,7 @@ CI_ONLY_CHECKS := venv catalog docs-coverage doc-anchors version-sweep stamp-tes
   v1-selftest doc-examples plan-fixtures secret-plan-fixtures repos-plan-fixtures \
   concurrency-groups step-bodies step-bodies-ops release-gate refresh-api-spec release-flow image-identity \
   compile-actions tools-promtool alertgen alert-catalog ci-gate-tests preflight-suite \
-  needs-green secrets-selftest k8s-live buildx-live
+  needs-green secrets-selftest k8s-live buildx-live hub-refuse hub-outage-live
 # Everything ci.yml must call. Derived; no aggregate target runs it.
 CHECKS := $(PREPUSH_CHECKS) $(CI_ONLY_CHECKS)
 
@@ -235,6 +235,7 @@ step-bodies: venv
 	$(PY) tests/run_k8s_wait_coverage_tests.py
 	$(PY) tests/run_login_project_tests.py
 	$(PY) tests/test_image_key.py
+	$(PY) tests/run_docker_hub_fallback_tests.py
 
 # The slow step-body tests, a CI job of their own so that `step-bodies` stays inside its time limit.
 step-bodies-ops: venv
@@ -310,6 +311,17 @@ k8s-live:
 # ci.yml's job buildx-live sets up the pinned Buildx, and the script needs a Docker daemon with it.
 buildx-live: venv
 	$(PY) tests/dockerignore_parity.py
+
+# The live proof of `docker_hub_fallback` against the real Docker Hub refusing (plans/2026-12-17-docker-hub-fallback.md
+# section 5; tests/live/hub_outage_live.sh). CI only: ci.yml's job hub-outage-live runs both targets once per leg
+# (HUB_LEG=healthy|refused), the second after the two setup-buildx steps, with HUB_FIRST and HUB_MIRROR set to their
+# outcomes. hub-refuse writes a made-up Docker Hub login into the Docker config on the refused leg, so it REFUSES to
+# run unless GITHUB_ACTIONS=true: on a laptop it would overwrite the real login.
+hub-refuse:
+	bash tests/live/hub_outage_live.sh refuse
+
+hub-outage-live:
+	bash tests/live/hub_outage_live.sh check
 
 # The gate's own tests: ci.yml == the Makefile lists, and the pre-push hook guards.
 ci-gate-tests: venv

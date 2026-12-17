@@ -51,6 +51,8 @@ containers start (GitHub cannot attach a service conditionally); a suite connect
 to whichever it needs. `build`/`vet`/`lint` stay in the `go` job; tests move to
 the `go-db` job.
 
+**Service images and Docker Hub.** The runner pulls the service images (`postgres`, `mysql`, `redis`) before any step runs, so the Docker Hub fallback of the deploy workflows cannot reach them. If Docker Hub refuses pulls, the job fails before its first step. A caller may set `postgres_image: mirror.gcr.io/library/postgres:16`, and the same for `mysql_image` and `redis_image`, to pull Google's public copy of Docker Hub instead. The trade: a tag on the mirror may be older than the one on Docker Hub, and Google gives no bound for the lag. A digest-pinned image is the same either way. The default stays Docker Hub.
+
 ## Example caller
 
 ```yaml

@@ -2435,6 +2435,12 @@
           "required": false,
           "type": "string"
         },
+        "docker_hub_fallback": {
+          "default": true,
+          "description": "If Buildx cannot be set up from Docker Hub, set it up from mirror.gcr.io instead and warn. false = fail as before.",
+          "required": false,
+          "type": "boolean"
+        },
         "docker_target": {
           "default": "",
           "description": "Multi-stage Dockerfile stage to build (docker build --target). Empty \u21d2 the last stage, i.e. today''s behaviour. Use when one Dockerfile carries several leaves (e.g. a hermetic self-compiling stage for local work and a slimmer CI stage).",
@@ -3019,6 +3025,12 @@
           "required": false,
           "type": "string"
         },
+        "docker_hub_fallback": {
+          "default": true,
+          "description": "If Buildx cannot be set up from Docker Hub, set it up from mirror.gcr.io instead and warn. false = fail as before.",
+          "required": false,
+          "type": "boolean"
+        },
         "dockerfile": {
           "default": "Dockerfile",
           "description": "Dockerfile path, relative to context.",
@@ -3266,6 +3278,12 @@
           "description": "kubectl | helm.",
           "required": false,
           "type": "string"
+        },
+        "docker_hub_fallback": {
+          "default": true,
+          "description": "If Buildx cannot be set up from Docker Hub, set it up from mirror.gcr.io instead and warn. false = fail as before.",
+          "required": false,
+          "type": "boolean"
         },
         "dockerfile": {
           "default": "Dockerfile",

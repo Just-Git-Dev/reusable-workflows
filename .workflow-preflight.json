@@ -39,6 +39,10 @@
       "waiver": "ci-only",
       "reason": "A real Docker build per case on the pinned Buildx, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make buildx-live` (needs Docker and Buildx)."
     },
+    "ci.yml:hub-outage-live": {
+      "waiver": "ci-only",
+      "reason": "Docker Hub itself refusing, with a made-up login on the runner, so it runs in GitHub CI only (owner rule 2026-12-14) and `make hub-refuse` refuses to run anywhere else; run it on demand there with `make hub-refuse`, `make hub-outage-live`."
+    },
     "ci.yml:version-sweep": {
       "waiver": "ci-only",
       "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make version-sweep`, `make stamp-tests`."
