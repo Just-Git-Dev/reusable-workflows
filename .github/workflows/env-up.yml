@@ -398,7 +398,7 @@ jobs:
     needs: [turnstile, f9-environments]
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     environment: ${{ inputs.environment }}
     permissions:
       contents: read
@@ -435,6 +435,7 @@ jobs:
       - name: Verdict (V1-V4)
         env:
           PROJECT_ID: ${{ inputs.project_id }}
+          SA: ${{ inputs.service_account }}
           REGISTER: ${{ inputs.register_path }}
           DEPLOY_REGISTER: ${{ inputs.deploy_register_path }}
           ENV_NAME: ${{ inputs.env }}

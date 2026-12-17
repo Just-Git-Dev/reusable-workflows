@@ -37,6 +37,12 @@ pass B2
 SERVICES="$(python3 "$HERE/register_facts.py" services "${DEPLOY_REGISTER:-$REGISTER}")"
 IMAGE_REPO=0
 while read -r _ _ _ img; do [ "${img:-0}" = 1 ] && IMAGE_REPO=1; done <<< "$SERVICES"
+# The mode `accounts: project-owned` (D10) is read from the deploy register only. The register was just read
+# for SERVICES, so an unreadable one has already stopped this script: "not in the mode" is never a guess.
+MODE="$(python3 "$HERE/register_facts.py" accounts "${DEPLOY_REGISTER:-$REGISTER}")"
+PO_REASON="accounts: project-owned"
+# the scripts of this repo, by path: the caller's checkout never reaches sys.path
+SCRIPTS="$HERE/../../scripts"
 
 # B3: the project's APIs are on (own probes, on the first service)
 if [ -z "$SERVICES" ]; then
@@ -60,9 +66,71 @@ PERMS=(iam.serviceAccounts.create iam.serviceAccounts.get iam.serviceAccounts.up
   run.services.create run.services.get run.services.getIamPolicy run.services.setIamPolicy run.operations.get
   secretmanager.secrets.create secretmanager.secrets.get secretmanager.secrets.getIamPolicy secretmanager.secrets.setIamPolicy)
 [ "$IMAGE_REPO" = 0 ] || PERMS+=(artifactregistry.repositories.getIamPolicy artifactregistry.repositories.setIamPolicy)
+# in the mode F5 to F8 and B12 list the accounts too
+[ "$MODE" != project-owned ] || PERMS+=(iam.serviceAccounts.list)
 missing_perms="$(testperms "$SA_TOKEN" "${PERMS[@]}")" || { PROBE_ERR="$TP_ERR"; cannot_verify B4 "SA's permissions on $P" "access-provisioning repo: check the \`repoAdmin\` role binding of $SA on $P"; }
-[ -z "$missing_perms" ] || fail B4 "SA lacks: $missing_perms" "access-provisioning repo: the \`repoAdmin\` role lacks $missing_perms: change its role file (\`bootstrap/roles/org/repoAdmin.yaml\`, plus the matching \`exemptPermissions_repoAdmin\` list in \`bootstrap/roles/roles.yaml\` and that repo's role-definition test), then the org owner applies it with \`bootstrap/manage-roles.sh\`"
+b4_fix() { echo "access-provisioning repo: the \`repoAdmin\` role lacks $1: change its role file (\`bootstrap/roles/org/repoAdmin.yaml\`, plus the matching \`exemptPermissions_repoAdmin\` list in \`bootstrap/roles/roles.yaml\` and that repo's role-definition test), then the org owner applies it with \`bootstrap/manage-roles.sh\`"; }
+if [ -n "$missing_perms" ]; then
+  if [ "$MODE" = project-owned ]; then
+    # the account permissions have their own fix: the creator role (D10, B4 in the mode)
+    creator_missing=""; other_missing=""
+    for p in $missing_perms; do
+      case "$p" in
+        iam.serviceAccounts.list | iam.serviceAccounts.create | iam.serviceAccounts.get) creator_missing="${creator_missing:+$creator_missing }$p" ;;
+        *) other_missing="${other_missing:+$other_missing }$p" ;;
+      esac
+    done
+    creator_fix="access-provisioning repo: \`repo-admin\` in \`$P\`'s config needs \`roles/iam.serviceAccountCreator\`; run its Provision"
+    if [ -n "$creator_missing" ] && [ -n "$other_missing" ]; then
+      fail B4 "SA lacks: $missing_perms" "$creator_fix; and $(b4_fix "$other_missing")"
+    elif [ -n "$creator_missing" ]; then
+      fail B4 "SA lacks: $missing_perms" "$creator_fix"
+    fi
+  fi
+  fail B4 "SA lacks: $missing_perms" "$(b4_fix "$missing_perms")"
+fi
 pass B4
+
+if [ "$MODE" = project-owned ]; then
+  # B5 and B6 ask the access side for <d>-run and the act-as line; in the mode F6 creates <d>-run and F7 writes the
+  # line (D10). B12 and B13 ask in their place what F6 and F7 would refuse later.
+  skip B5 "$PO_REASON"
+  skip B6 "$PO_REASON"
+
+  # B12: no wanted account name is taken by someone else. One read of the list; it must hold SA itself.
+  CREATOR_FIX="access-provisioning repo: \`repo-admin\` in \`$P\`'s config needs \`roles/iam.serviceAccountCreator\`; run its Provision"
+  ACCT_ERR="$(mktemp)"
+  if ! ACCTS="$(python3 "$SCRIPTS/repos_wait.py" list-accounts --project "$P" --must-hold "$SA" 2> "$ACCT_ERR")"; then
+    PROBE_ERR="$(cat "$ACCT_ERR")"; rm -f "$ACCT_ERR"
+    cannot_verify B12 "the accounts of $P" "$CREATOR_FIX"
+  fi
+  rm -f "$ACCT_ERR"
+  if ! printf '%s' "$ACCTS" | jq -e 'type == "object"' > /dev/null 2>&1; then
+    PROBE_ERR="the account list is not a JSON object"
+    cannot_verify B12 "the accounts of $P" "$CREATOR_FIX"
+  fi
+  while read -r d _; do
+    [ -n "$d" ] || continue
+    for name in "${d}-run" "${d}-deployer"; do
+      printf '%s' "$ACCTS" | jq -e --arg n "$name" 'has($n)' > /dev/null || continue   # not in the list: F6 will create it
+      printf '%s' "$ACCTS" | jq -e --arg n "$name" '.[$n].description | startswith("[project-owned] ")' > /dev/null \
+        || fail B12 "\`$name\` already exists in \`$P\` and is not marked \`[project-owned]\`" "rename the service in the register, have the account's owner delete it first, or put the marker back if F6 made it. F6 never adopts an account"
+    done
+  done <<< "$SERVICES"
+  pass B12
+
+  # B13: every shared account the register names exists (read from the list B12 made; no read of its own)
+  OUTSIDE="$(python3 "$HERE/register_facts.py" outside-accounts "${DEPLOY_REGISTER:-$REGISTER}")"
+  if [ -z "$OUTSIDE" ]; then
+    skip B13
+  else
+    while read -r name; do
+      printf '%s' "$ACCTS" | jq -e --arg n "$name" 'has($n)' > /dev/null \
+        || fail B13 "\`$name\` does not exist in \`$P\`, and the register names it in \`also_deployed_by\` or \`invokers\`" "access-provisioning repo: declare \`$name\` in \`$P\`'s config and run its Provision; if that ran minutes ago, start env-up again"
+    done <<< "$OUTSIDE"
+    pass B13
+  fi
+else
 
 # B5: every runtime account exists
 if [ -z "$SERVICES" ]; then skip B5; else
@@ -89,6 +157,8 @@ if [ -z "$SERVICES" ]; then skip B6; else
       || fail B6 "service \`$d\` is not created yet and SA may not act as \`${d}-run\`" "access-provisioning repo: add \`act_as: repo-admin\` on \`${d}-run\` in \`$P\`'s config and run its Provision (F7 creates a service only once it is live)"
   done <<< "$SERVICES"
   pass B6
+fi
+
 fi
 
 # B7: the WIF pool exists

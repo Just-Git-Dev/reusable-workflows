@@ -21,7 +21,18 @@ fail() {
 }
 
 pass() { PASSED=$((PASSED + 1)); echo "ok   $1"; }
-skip() { SKIPPED="${SKIPPED:+$SKIPPED }$1"; echo "skip $1 (no input)"; }
+# skip <id> [reason]: without a reason the reason is `no input`, as it always was. A check skipped for
+# another reason (the mode `accounts: project-owned`) is kept apart: finish prints one line per reason.
+SKIPPED_WHY=""
+skip() {
+  if [ -z "${2:-}" ]; then
+    SKIPPED="${SKIPPED:+$SKIPPED }$1"
+    echo "skip $1 (no input)"
+  else
+    SKIPPED_WHY="${SKIPPED_WHY:+$SKIPPED_WHY$'\n'}$2|$1"
+    echo "skip $1 ($2)"
+  fi
+}
 
 # probe <cmd...>: run it, keep stdout in PROBE_OUT, stderr in PROBE_ERR, status in PROBE_RC.
 probe() {
@@ -45,9 +56,25 @@ cannot_verify() { fail "$1" "CANNOT-VERIFY $2: $PROBE_ERR" "$3"; }
 finish() {
   echo "doctor: $PASSED checks passed"
   [ -z "$SKIPPED" ] || echo "doctor: skipped (no input): $SKIPPED"
+  skipped_for_reasons "doctor: skipped"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    { echo "### env-up $1"; echo "$PASSED checks passed"; [ -z "$SKIPPED" ] || echo "skipped (no input): $SKIPPED"; } >> "$GITHUB_STEP_SUMMARY"
+    { echo "### env-up $1"; echo "$PASSED checks passed"; [ -z "$SKIPPED" ] || echo "skipped (no input): $SKIPPED"
+      skipped_for_reasons "skipped"; } >> "$GITHUB_STEP_SUMMARY"
   fi
+}
+
+# skipped_for_reasons <prefix>: one `<prefix> (<reason>): <ids>` line per reason given to `skip`, in first-seen order.
+skipped_for_reasons() {
+  local reasons r ids line
+  [ -n "$SKIPPED_WHY" ] || return 0
+  reasons="$(printf '%s\n' "$SKIPPED_WHY" | cut -d'|' -f1 | awk '!seen[$0]++')"
+  while IFS= read -r r; do
+    ids=""
+    while IFS= read -r line; do
+      [ "${line%%|*}" = "$r" ] && ids="${ids:+$ids }${line#*|}"
+    done <<< "$SKIPPED_WHY"
+    echo "$1 ($r): $ids"
+  done <<< "$reasons"
 }
 
 # testperms <token> <permission...>: print the permissions NOT granted (testIamPermissions on the project).

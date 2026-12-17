@@ -8,6 +8,15 @@
       exit 1; silent, exit 0, when they would. A5a (F9, Turnstile) judges the environment register,
       A5b (F5-F8) the deploy register; with one register both arguments name the same file (D3).
 
+Three read-only commands for the mode `accounts: project-owned` (docs/env-up.md D10); `services` and `a5` are unchanged:
+  register_facts.py accounts <register>
+      prints `project-owned` when defaults.accounts is exactly that string, else nothing
+  register_facts.py act-as <register>
+      one "<d> <account>" line per also_deployed_by name of a cloud_run entry
+  register_facts.py outside-accounts <register>
+      the sorted unique names in also_deployed_by and invokers that do not end in -run or -deployer
+      (the shared accounts the access side declares)
+
 Mode resolution is the planner's: a repo's `mode`, else `defaults.mode`, else `report`
 (scripts/repos_plan.py mode_of; F6 reads `defaults.mode`, an SA entry may carry its own).
 """
@@ -39,6 +48,38 @@ def services(reg):
             if isinstance(d, dict) and d.get("cloud_run"):
                 yield (d["cloud_run"], d.get("region") or "", d.get("env_secret") is True,
                        bool(d.get("image_repository")))
+
+
+def accounts_mode(reg):
+    """True when `defaults.accounts` is exactly the string `project-owned` (the planner's rule; never raises)."""
+    defaults = reg.get("defaults") if isinstance(reg, dict) else None
+    value = defaults.get("accounts") if isinstance(defaults, dict) else None
+    return isinstance(value, str) and value == "project-owned"
+
+
+def _deploys(reg):
+    for repo in (reg.get("repos") or []) if isinstance(reg, dict) else []:
+        for d in repo.get("deploys") or []:
+            if isinstance(d, dict) and d.get("cloud_run"):
+                yield d
+
+
+def _names(d, key):
+    value = d.get(key)
+    return [n for n in value if isinstance(n, str)] if isinstance(value, list) else []
+
+
+def act_as(reg):
+    for d in _deploys(reg):
+        for name in _names(d, "also_deployed_by"):
+            yield d["cloud_run"], name
+
+
+def outside_accounts(reg):
+    names = set()
+    for d in _deploys(reg):
+        names.update(_names(d, "also_deployed_by") + _names(d, "invokers"))
+    return sorted(n for n in names if not n.endswith(("-run", "-deployer")))
 
 
 def a5a(reg, env, verify_repo, widget_repo):
@@ -85,6 +126,18 @@ def main(argv):
     if len(argv) >= 3 and argv[1] == "services":
         for name, region, es, img in services(load(argv[2])):
             print(name, region, int(es), int(img))
+        return 0
+    if len(argv) == 3 and argv[1] == "accounts":
+        if accounts_mode(load(argv[2])):
+            print("project-owned")
+        return 0
+    if len(argv) == 3 and argv[1] == "act-as":
+        for d, name in act_as(load(argv[2])):
+            print(d, name)
+        return 0
+    if len(argv) == 3 and argv[1] == "outside-accounts":
+        for name in outside_accounts(load(argv[2])):
+            print(name)
         return 0
     if len(argv) == 7 and argv[1] == "a5":
         hit = a5(load(argv[2]), load(argv[3]), argv[4], argv[5], argv[6])
