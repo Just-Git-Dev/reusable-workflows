@@ -306,13 +306,26 @@ The run reads both tags after login and before any build:
 - `::error::release_tag <tag> already exists on <digest>, not on <image_tag> (<digest or "absent">). A released tag is never moved. Nothing was written.`
 - Only a "not found" answer means absent, by the same match as
   [`promote-image`](promote-image.md#re-running-a-release-skip_existing_tag). Any other failed read stops
-  the run: `::error::could not read tag <tag> (not a "not found" answer). Nothing was written.`
+  the run: `::error::could not read tag <tag> (not a "not found" answer). Nothing was written.` A read that
+  succeeds with an empty digest is a failed read too, never "absent".
+- Google's tool answers "Image not found" for every HTTP 404 of the tag read, a missing repository included. So
+  the run first reads the repository itself, once, before the two tag reads. If that fails the run stops:
+  `::error::could not read the Artifact Registry repository <gar_repo> in <region> (check gar_repo). Nothing was written.`
+  This is true on a dry run too. Without it, a mistyped `gar_repo` would read as "both tags absent", and a real run
+  would build in full before the push failed.
+- After a build, `image_tag` has been pushed. A failure in the add step then says
+  `The release tag was not written.`, not "Nothing was written."
 - `release_tag` is added with `gcloud artifacts docker tags add` on the **digest**, then read back. If it is
   not on that digest the run fails.
 - That command moves an existing tag by deleting it and making it again, which needs
   `artifactregistry.tags.delete`. `roles/artifactregistry.writer` does not hold it, so an account with only
   that role cannot move the tag even if it appeared a second ago. Do not swap in `gcloud container images
   add-tag`, which is meant to overwrite.
+- **The guarantee that a released tag never moves needs an account without `artifactregistry.tags.delete`.** Two
+  runs for one `release_tag` with two different `image_tag`s have different concurrency keys, so both can read the
+  tag as absent. The second add then fails with the writer role. With `roles/artifactregistry.repoAdmin`, `editor`
+  or `admin` the tag can move in the seconds between the read and the add, and both runs end green. Keep the
+  releasing account on the writer role.
 
 Refused before login, with `::error::` and the text shown:
 
@@ -600,7 +613,26 @@ documentation shows:
 
 It is a separate file so that, if GitHub refuses it, the first two calls still run.
 
-In a private repository of another organisation, make an Environment `probe-env` limited to one branch, with one
+`ensure-firebase-auth` (and the fallback form of `deploy-cloud-run` and `run-db-job`) does not use that
+object form. It uses the plain form that other workflows here use. So a third file holds the first file with
+that one line changed, and it is called too:
+
+```yaml
+    environment: ${{ inputs.github_environment != '' && inputs.github_environment || null }}
+```
+
+**The plan matters.** On GitHub's Free plan, Environment secrets and branch rules for an Environment exist only
+in *public* repositories. A private repository needs Pro, Team or Enterprise (GitHub's documentation, read on
+2026-12-17, not tested here). Run the probe in a repository where both exist, and write the plan down with the
+result. On a repository without them, a secret that is missing would read as "a secret passed by name does not
+arrive", which is the wrong conclusion.
+
+**The control comes first.** A job in the same repository, in Environment `probe-env` and with no `uses:`, prints
+the length of `PROBE_ENV_ONLY`. It uses GitHub's documented static form (`name: probe-env`, `deployment: false`),
+so it writes no deployment and the counts of the later calls stay clean. If it does not print 20, the set-up is
+wrong (the plan, a mistyped secret name, the branch rule) and no other call counts: fix it and start again.
+
+In a repository of another organisation, make an Environment `probe-env` limited to one branch, with one
 secret `PROBE_ENV_ONLY` of 20 characters. No other secret may have that name, which is what rules out an
 organisation copy. Call the files by commit SHA, passing `probe: ${{ secrets.PROBE_ENV_ONLY }}` each time, from
 a job that grants `contents: read`, `id-token: write` and `deployments: read`. Make each call in a run of its
@@ -608,23 +640,31 @@ own, started by a new commit on that branch, so that one call's deployment is no
 
 | Call | File | `github_environment` | Must print |
 |---|---|---|---|
+| control | a direct job, no `uses:` | (`environment: probe-env` itself) | **length 20**. Anything else: stop, nothing below counts |
 | 1 | first | `''` | length 0, a subject with `:ref:`, both counts 0 |
 | 2 | first | `probe-env` | **length 20**, a subject ending `:environment:probe-env`, both counts 0 |
 | 3 | second, GitHub's documented form | `''` | nothing is required. Record what GitHub does: the run is refused (with its message), or the subject, the length and both counts; and whether an Environment appeared under the repository's settings |
+| 4 | third, the plain form | `probe-env` | **length 20**, a subject ending `:environment:probe-env`, the count under `probe-env` **1** (this form lets GitHub write its own deployment), and 1 for the commit |
 
-Then read both counts once more for each of the three commits, since GitHub could add the record late: 0 again
-for calls 1 and 2. Delete the Environment and the branch, and record the run links and the result of call 3 in
-`DECISIONS.md`.
+Then read both counts once more for each of the five commits, since GitHub could add the record late: 0 again
+for calls 1 and 2, 1 again for call 4. Delete the Environment and the branch, and record the run links, the
+GitHub plan the run used and the result of call 3 in `DECISIONS.md`.
+
+**GitHub plan the proof ran on: ________ (fill in from the run; the files cannot tell).**
+**Result of the control, calls 1 to 4: ________.**
 
 #### What each result means
 
 | Result | What it stops |
 |---|---|
-| Calls 1 and 2 print what they must | nothing: `deploy-cloud-run`, `run-db-job` and `ensure-firebase-auth` may be merged |
+| The control does not print 20 | everything: no other call counts. Fix the set-up (plan, secret name, branch rule) and run it again |
+| The control, calls 1, 2 and 4 print what they must | nothing: `deploy-cloud-run`, `run-db-job` and `ensure-firebase-auth` may be merged |
 | Call 1 is refused, or prints another subject or a count above 0 | `deploy-cloud-run` and `run-db-job`. Every caller that sets nothing would be affected, so they are not merged, in either form, until the cause is known |
 | Call 2 is refused, or a count is above 0 | nothing for good: `deploy-cloud-run` and `run-db-job` take the fallback form [named above](#githubs-own-deployment-is-switched-off), with this page and the tests changed to match. Calls 1 and 2 are then repeated with that form; in call 2 a count of 1 is right |
 | Call 2 runs, but its subject does not end `:environment:probe-env` | `deploy-cloud-run` and `run-db-job`: the input does not do its one job |
-| Call 2 prints length 0 | only `ensure-firebase-auth`, and only until its page names the repository secret as *the* way to pass the value. Its code does not change |
+| Call 2 prints length 0 (the control printed 20) | `deploy-cloud-run` and `run-db-job`: the object form hides the secret, so they take the fallback form. This says nothing about `ensure-firebase-auth`: it uses the plain form, which call 4 settles |
+| Call 4 prints length 0 (the control printed 20) | only `ensure-firebase-auth`, and only until its page names the repository secret as *the* way to pass the value. Its code does not change. The fallback form of the other two has the same limit |
+| Call 4 prints another subject, or a count other than 1 | `ensure-firebase-auth` and the fallback form: the plain form does not do what this page says |
 | Call 3, whatever it prints | nothing. The form chosen here stays: the object with `!= '' && ... \|\| null`. The result is kept for a later release |
 
 No other workflow waits for the proof run. [bootstrap-pubsub](bootstrap-pubsub.md),
@@ -768,7 +808,7 @@ with `gcp_project`, then:
 |---|---|
 | a deploy | `service` |
 | `build_only` | `build-` and the commit that **started** the run, whatever `checkout_ref` and `image_name` are. So two images built by one run wait for each other, and a third can be cancelled: GitHub keeps one run waiting per queue |
-| `build_only` with `reuse_existing_image` (added in v8.2.0) | `image-<gar_repo>/<image_name>:<image_tag>`. Different images never wait; the same image is never built twice at once |
+| `build_only` with `reuse_existing_image` (added in v8.2.0) | `image-<gar_repo>/<image_name>:<image_tag>`. Different images never wait; the same image is never built twice at once. The key has no region, so the same names in two regions wait for each other. A third run on the same image and tag cancels the one that is waiting (GitHub keeps one waiting run per key): a hand dispatch can cancel a waiting run that was to add `release_tag`, and the tag is then not added until that run is started again |
 
 ## Test cases for v8.2.0
 
@@ -793,6 +833,14 @@ call. "As today" means compared with the v8.1.0 workflow file.
 11. The concurrency key for two images of one commit with `reuse_existing_image`: different. For the same image
     and tag started by two different commits: the same.
 12. The worked example passes `actionlint`, and its two calls use only inputs that exist.
+13. A released tag is never moved, each guard on its own: the read-back finds the tag on another digest (exit 1,
+    no add); the add step cannot read the tag (a 500, not "not found"): exit 1, no add; a read that succeeds
+    with an empty digest: exit 1, no build, `image_tag` not moved; `release_tag` `v1.2.3-rc1` and `v1.2.3.4`:
+    refused before login.
+14. A missing or unreadable repository: exit 1 before the tag reads, no build, no write, on a dry run too.
+15. After a build, a failure in the add step says `The release tag was not written.`
+16. A run-db-job and a deploy that read through `gh` or `gcloud` and get no answer, or an empty one, stop: no
+    failed read is an empty result.
 
 An existing check must change with this: `tests/run_deploy_env_tests.py`, "environment" not in the deploy job.
 It becomes: the deploy job's Environment is exactly the expression above.

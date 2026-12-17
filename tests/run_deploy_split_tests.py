@@ -210,7 +210,13 @@ case "$1 $2 $3 $4" in
     src="$5"; dst="$6"; tag="${dst##*:}"
     [ -f "$S/addfail" ] && { echo "boom" >&2; exit 1; }
     [ -f "$S/addnoop" ] && exit 0
+    [ -f "$S/addwrong" ] && { echo "sha256:$(printf 'c%.0s' $(seq 64))" > "$S/tag_$tag"; exit 0; }
     echo "${src##*@}" > "$S/tag_$tag"; exit 0 ;;
+  "artifacts repositories describe "*)
+    [ -f "$S/norepo" ] && { echo "ERROR: (gcloud.artifacts.repositories.describe) NOT_FOUND: Requested entity was not found." >&2; exit 1; }
+    [ -f "$S/repo403" ] && { echo "ERROR: PERMISSION_DENIED: caller lacks permission" >&2; exit 1; }
+    [ -f "$S/repoempty" ] && exit 0
+    echo "projects/p-reg/locations/asia-southeast1/repositories/backend"; exit 0 ;;
   "run jobs describe "*) [ -f "$S/jobexists" ] && exit 0; exit 1 ;;
 esac
 exit 0
@@ -490,6 +496,12 @@ REFUSALS = [
     ("release_tag not vX.Y.Z", dict(release_tag="1.4", reuse_existing_image=True, build_only=True, service="",
                                     also_tag_latest=False),
      "release_tag '1.4' is not vX.Y.Z"),
+    ("release_tag with a suffix (the pattern ends with $)", dict(release_tag="v1.2.3-rc1", reuse_existing_image=True,
+                                                                build_only=True, service="", also_tag_latest=False),
+     "release_tag 'v1.2.3-rc1' is not vX.Y.Z"),
+    ("release_tag with a fourth number", dict(release_tag="v1.2.3.4", reuse_existing_image=True, build_only=True,
+                                              service="", also_tag_latest=False),
+     "release_tag 'v1.2.3.4' is not vX.Y.Z"),
     ("release_tag equal to image_tag", dict(release_tag="v1.2.3", reuse_existing_image=True, build_only=True,
                                             service="", also_tag_latest=False),
      "release_tag and image_tag are the same"),
@@ -660,6 +672,62 @@ def case_two_tags():
         ev(s["if"], inputs_for(BASE_IN, **GOOD), {})) and not truthy(ev(s["if"], BASE_IN, {})), s)
 
 
+def case_released_tag_guards():
+    """Cases 13, 14, 15: each guard of "a released tag is never moved" on its own."""
+    sha_c = "sha256:" + "c" * 64
+    inp = inputs_for(BASE_IN, **GOOD, release_tag=REL)
+    steps = {"reuse": {"reuse": "true", "add_release": "true", "digest": D1}}
+    add = step_of(DEPLOY, "deploy", ADDTAG)
+    # 13a. the add lands and reads back on another digest
+    sb = Sandbox(tags={IMG: D1}, flags=("addwrong",))
+    r = sb.run(add, inp, steps)
+    check("C13 the add reads back on another digest: exit 1 and says so",
+          r["rc"] == 1 and f"is not on {D1} after the add (read back: '{sha_c}')" in r["out"] and len(adds(sb)) == 1, r)
+    # 13b. the add step cannot read the release tag (a 500, not "not found"): no add
+    for label, msg in (("500", "ERROR: HTTP 500 Internal Server Error"), ("permission", "ERROR: PERMISSION_DENIED")):
+        sb = Sandbox(tags={IMG: D1}, errs={REL: msg})
+        r = sb.run(add, inp, steps)
+        check(f"C13 the add step cannot read the release tag ({label}): exit 1, no tags add",
+              r["rc"] == 1 and adds(sb) == [] and "could not read tag " + REL in r["out"], r)
+    # 13c. a read that succeeds with an empty digest is a failed read: no build, image_tag not moved
+    for which in ("image_tag", "release_tag"):
+        tags = {IMG: ""} if which == "image_tag" else {IMG: D1, REL: ""}
+        r = two_tag({"release_tag": REL}, tags)
+        tgt = IMG if which == "image_tag" else REL
+        check(f"C13 {which} read succeeds with an empty digest: exit 1, no build, no write",
+              r["read"]["rc"] == 1 and f'could not read tag {tgt} (not a "not found" answer)' in r["read"]["out"]
+              and not r["built"] and adds(r["sb"]) == [], r["read"])
+    sb = Sandbox(tags={IMG: D1, REL: ""})
+    r = sb.run(add, inp, steps)
+    check("C13 the add step reads an empty digest for the release tag: exit 1, no add", r["rc"] == 1 and adds(sb) == [], r)
+    # 14. the repository is read first; a missing or unreadable one stops before the tag reads
+    for label, flag in (("missing", "norepo"), ("no permission", "repo403"), ("empty answer", "repoempty")):
+        for dry in (False, True):
+            r = two_tag({"release_tag": REL}, {}, flags=(flag,), dry=dry)
+            calls = r["sb"].calls.read_text()
+            check(f"C14 repository {label}{' (dry run)' if dry else ''}: exit 1, the page's text, no build, no write",
+                  r["read"]["rc"] == 1 and "::error::could not read the Artifact Registry repository backend in "
+                  "asia-southeast1 (check gar_repo). Nothing was written." in r["read"]["out"]
+                  and not r["built"] and adds(r["sb"]) == [], r["read"])
+            check(f"C14 repository {label}{' (dry run)' if dry else ''}: no tag was read",
+                  "images describe" not in calls and "repositories describe" in calls, calls)
+    r = two_tag({"release_tag": REL}, {IMG: D1})
+    c = [l.split()[2:4] for l in r["sb"].calls.read_text().splitlines() if l.startswith("gcloud artifacts")]
+    check("C14 the repository is read once, before the two tag reads",
+          c[0] == ["repositories", "describe"] and c.count(["repositories", "describe"]) == 1, c)
+    # 15. after a build, image_tag is pushed: the add step must not say nothing was written
+    sb = Sandbox(tags={IMG: D1})
+    bad_digest = dict(steps, reuse={"reuse": "true", "add_release": "true", "digest": "latest"})
+    outs = [sb.run(add, inp, bad_digest)["out"]]
+    sb = Sandbox(tags={IMG: D1, REL: D2})
+    outs.append(sb.run(add, inp, steps)["out"])
+    sb = Sandbox(tags={IMG: D1}, errs={REL: "ERROR: HTTP 500"})
+    outs.append(sb.run(add, inp, steps)["out"])
+    for i, o in enumerate(outs):
+        check(f"C15 add step failure {i}: 'The release tag was not written.', not 'Nothing was written.'",
+              "The release tag was not written." in o and "Nothing was written" not in o, o)
+
+
 def case_digest():
     """Case 10: every row of the image_digest table."""
     expr = DEPLOY["jobs"]["deploy"].get("outputs", {}).get("image_digest")
@@ -774,7 +842,7 @@ def case_dbjob():
 
 
 def main():
-    for c in (case_off, case_environment, case_label, case_refusals, case_two_tags, case_digest,
+    for c in (case_off, case_environment, case_label, case_refusals, case_two_tags, case_released_tag_guards, case_digest,
               case_concurrency, case_example, case_dbjob):
         c()
     print(f"{RAN} checks, {len(FAILURES)} failed")

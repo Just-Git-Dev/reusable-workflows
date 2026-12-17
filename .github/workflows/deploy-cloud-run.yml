@@ -561,6 +561,14 @@ jobs:
         run: |
           BASE="${REGION}-docker.pkg.dev/${PROJECT}/${GAR_REPO}/${IMAGE_NAME}"
           ERR="${RUNNER_TEMP}/tag-read.err"
+          # Google's tool says "Image not found" for every 404 of a tag read, a missing repository included.
+          # So read the repository once first: a mistyped gar_repo must not read as "both tags absent".
+          if ! REPO_NAME="$(gcloud artifacts repositories describe "$GAR_REPO" --project="$PROJECT" \
+                              --location="$REGION" --format='value(name)' 2>"$ERR")" || [ -z "$REPO_NAME" ]; then
+            echo "::error::could not read the Artifact Registry repository $GAR_REPO in $REGION (check gar_repo). Nothing was written." >&2
+            head -c 300 "$ERR" >&2
+            exit 1
+          fi
           # Sets TAG_DIGEST: the digest the tag is on, or '' when the registry says it is not there.
           read_tag() {
             if TAG_DIGEST="$(gcloud artifacts docker images describe "${BASE}:$1" \
@@ -665,19 +673,19 @@ jobs:
           BASE="${REGION}-docker.pkg.dev/${PROJECT}/${GAR_REPO}/${IMAGE_NAME}"
           ERR="${RUNNER_TEMP}/tag-add.err"
           if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::no image digest to put release_tag $RELEASE_TAG on (got '$DIGEST'). Nothing was written." >&2
+            echo "::error::no image digest to put release_tag $RELEASE_TAG on (got '$DIGEST'). The release tag was not written." >&2
             exit 1
           fi
           if NOW="$(gcloud artifacts docker images describe "${BASE}:${RELEASE_TAG}" \
                       --format='value(image_summary.digest)' 2>"$ERR")" && [ -n "$NOW" ]; then
             if [ "$NOW" != "$DIGEST" ]; then
-              echo "::error::release_tag $RELEASE_TAG already exists on $NOW, not on $IMAGE_TAG ($DIGEST). A released tag is never moved. Nothing was written." >&2
+              echo "::error::release_tag $RELEASE_TAG already exists on $NOW, not on $IMAGE_TAG ($DIGEST). A released tag is never moved. The release tag was not written." >&2
               exit 1
             fi
             echo "::notice::release_tag $RELEASE_TAG is already on $DIGEST."
             exit 0
           elif ! grep -qiE 'not found|does not exist|NOT_FOUND|manifest unknown' "$ERR"; then
-            echo "::error::could not read tag $RELEASE_TAG (not a \"not found\" answer). Nothing was written." >&2
+            echo "::error::could not read tag $RELEASE_TAG (not a \"not found\" answer). The release tag was not written." >&2
             head -c 300 "$ERR" >&2
             exit 1
           fi
