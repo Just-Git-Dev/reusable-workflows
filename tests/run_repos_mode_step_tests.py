@@ -133,10 +133,39 @@ def state(pay_desc=MK + "x", led_desc=MK + "x", pay_bind=None, led_bind=None, ex
 LINK = {"role": "roles/iam.workloadIdentityUser", "members": [member("payments-api")]}
 
 
+S2_CASES = [
+    ("also_deployed_by: [null]", "deploys[0].also_deployed_by holds null: want a non-empty list"),
+    ("invokers: [allUsers]", "public: true is the only way to let anyone call a service"),
+    ("a <d>-run missing from service_accounts (rule 7)", "-run: missing from service_accounts"),
+]
+
+
+def s2_register(text, i):
+    """S2: the same register, broken in one way that a rule of the mode names."""
+    r = yaml.safe_load(text)
+    deps = [d for x in r["repos"] for d in x["deploys"] if "cloud_run" in d]
+    if i == 0:
+        deps[0]["also_deployed_by"] = [None]
+    elif i == 1:
+        deps[-1].pop("public", None)
+        deps[-1]["invokers"] = ["allUsers"]
+    else:
+        first = next(s for s in r["service_accounts"] if s["name"].endswith("-run"))
+        r["service_accounts"].remove(first)
+    return yaml.safe_dump(r)
+
+
 def f5():
     wf = Workflow("repos-wif-link.yml", "wif-link")
     F, P, R = "Fetch live state", "Plan", "Report"
     A, L = "Apply (add-wif-binding only, in order)", "Fail on a finding (report_only)"
+
+    # ---- S2: a mistake in the register is met before any read or wait
+    for i, (label, text) in enumerate(S2_CASES):
+        r = wf.run(F, {"repos.yaml": s2_register(MODE_REG, i)}, live=LIVE)
+        check(f"S2 F5 fetch: {label}: exit 1 with the rule's text, no read, no wait, no traceback",
+              r["rc"] == 1 and text in r["out"] and not r["calls"] and "Traceback" not in r["out"]
+              and "state.json" not in r["files"], (r["rc"], r["out"][-300:], r["calls"][:2]))
 
     # ---- fetch, in the mode
     r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE)
@@ -271,8 +300,54 @@ def f5():
           and (wf.step(A) or {}).get("if") == "${{ !inputs.report_only }}")
 
 
+def s3_cases():
+    """S3: the caller's checkout (the working directory) never feeds code into the install step or the F6 Report."""
+    import re
+    files = ("repos-service-accounts.yml", "repos-wif-link.yml", "repos-deploy-scope.yml", "repos-secrets.yml")
+    for fn in files:
+        doc = yaml.safe_load((ROOT / ".github" / "workflows" / fn).read_text())
+        runs = [(s.get("name"), s.get("run") or "") for j in doc["jobs"].values() for s in j["steps"]]
+        bad = [(n, l.strip()) for n, body in runs for l in body.splitlines()
+               if re.search(r"python3 -m venv|python\" -m pip|python3 -c", l)]
+        check(f"S3 {fn}: python3 -m venv, -m pip and python3 -c all run with -I", not bad, bad)
+    # behaviour: root files named like the modules the install step imports are not run, and the venv still works
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        work = t / "work"
+        work.mkdir()
+        for mod in ("venv", "pip", "logging", "yaml"):
+            (work / f"{mod}.py").write_text(f"open({str(t / ('ran-' + mod))!r}, 'w').write('x')\nraise SystemExit(7)\n")
+        e = dict(os.environ)
+        e["RUNNER_TEMP"] = str(t)
+        steps = yaml.safe_load((ROOT / ".github" / "workflows" / "repos-wif-link.yml").read_text())["jobs"]["wif-link"]["steps"]
+        step = next(s for s in steps if s.get("name") == "Install the pinned planner dependencies")
+        lines = step["run"].splitlines()
+        body = "\n".join(l for l in lines if "-m venv" in l or l.strip().startswith("set -")) + \
+            '\n"$RUNNER_TEMP/venv/bin/python" -I -m pip --version\n"$RUNNER_TEMP/venv/bin/python" -I -c "import sys; print(sys.prefix)"\n'
+        p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body], capture_output=True, text=True,
+                           env=e, cwd=work)
+        check("S3 a venv made with -I works (pip and python run from it)", p.returncode == 0 and str(t / "venv") in p.stdout,
+              (p.returncode, p.stdout[-200:], p.stderr[-300:]))
+        check("S3 a root venv.py, pip.py, logging.py or yaml.py of the caller is not run by the install step",
+              not list(t.glob("ran-*")), [x.name for x in t.glob("ran-*")])
+        # the F6 Report step, with a root yaml.py of the caller
+        steps = yaml.safe_load((ROOT / ".github" / "workflows" / "repos-service-accounts.yml").read_text())[
+            "jobs"]["service-accounts"]["steps"]
+        rep = next(s for s in steps if s.get("name") == "Report")
+        (work / "repos.yaml").write_text("version: 1\nservice_accounts: []\n")
+        (work / "plan.json").write_text("[]")
+        (work / "state.json").write_text('{"service_accounts": {}}')
+        e.update({"REGISTER": "repos.yaml", "REPORT_ONLY": "false", "GITHUB_STEP_SUMMARY": str(t / "sum.md"),
+                  "PATH": str(Path(sys.executable).parent) + ":" + e["PATH"]})
+        p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", rep["run"]], capture_output=True,
+                           text=True, env=e, cwd=work)
+        check("S3 F6 Report: a root yaml.py of the caller is not run, the step ends 0", p.returncode == 0
+              and not (t / "ran-yaml").exists(), (p.returncode, p.stderr[-300:]))
+
+
 def main():
     f5()
+    s3_cases()
     print(f"repos_mode_step: {RAN} checks, {len(FAILURES)} failed")
     for f in FAILURES:
         print("  FAIL " + f)

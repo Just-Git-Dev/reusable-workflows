@@ -72,7 +72,13 @@ same `prune` rule. Three things change:
    ([§12.5](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation)). A `report_only`
    run does not wait and gives the error of item 2.
 
-F8 does not check the marker: in the fixed order F6, F5 and F7 ran before it and did.
+4. **It refuses an account that is not marked.** `<service>-run` and `<service>-deployer` must carry
+   the `[project-owned]` marker, as in F5 and F7. F8 is a workflow of its own: a person may start it
+   without F6, F5 and F7 before it, and in the weekly run the four jobs are independent. Exit `1`,
+   nothing planned for any repo, nothing written: `error: <repo>: <account> is not marked
+   [project-owned]: F8 writes no policy for an account that F6 did not create`. The fetch step passes
+   the description of each account to the planner for this (the account list holds it already). A
+   `report_only` run gives the same error.
 
 Known limit, in every layout: `prune` cannot remove the line of a deleted account
 (`deleted:serviceAccount:...`). The apply step's member check refuses that form and applies nothing, so

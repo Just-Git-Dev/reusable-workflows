@@ -16,6 +16,15 @@ defined in [repos-register.md](repos-register.md) (sections 6, 7 and 8).
 | `cloud_run` without `public: true`, service already public | a `drift` (`would: "remove-public-invoker"`) and a warning, in every mode; F7 never removes the grant, a person does |
 | `cloud_run` with `image_repository` | `roles/artifactregistry.writer` ON that repository (`gcloud artifacts repositories add-iam-policy-binding`) |
 
+**When is a service missing?** Only when `gcloud run services describe` fails with the text
+`Cannot find service`. An answer with exit `0` and nothing in it, a non-object answer, or any other
+error (a proxy's `404: Not Found`, a permission error) is a failed read: the run stops and nothing is
+deployed. The apply step describes the service once more right before the placeholder deploy and
+stops, with nothing deployed, if the service exists by then (another run, or another account, may have
+created it since the fetch). This holds in both modes, for every caller. Before v8.2.0 an empty
+answer or the words "not found" in any error counted as "no such service", and the placeholder
+could replace a live service's image.
+
 **No service-account policy is written here** (one writer per service-account policy). The runtime
 SA is derived as `<service>-run` (`runtime_service_account` is optional; when present it must equal
 it, else the run is refused) and belongs to the access-provisioning side. The workflow only reads

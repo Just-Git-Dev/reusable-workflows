@@ -148,8 +148,9 @@ SECRETS_OK = {"payments-api-env": policy("payments-api"), "ledger-worker-env": p
 SECRETS_EXTRA = {"payments-api-env": policy("payments-api", [EXTRA]), "ledger-worker-env": policy("ledger-worker")}
 
 
-def pstate(run_present=True, secrets=None):
-    accts = {n: {} for n in NAMES if run_present or n != "payments-api-run"}
+def pstate(run_present=True, secrets=None, desc=MK + "x"):
+    # in the mode the fetch step passes each account's description (S4); off, the value is ignored
+    accts = {n: {"description": desc} for n in NAMES if run_present or n != "payments-api-run"}
     return {"project_id": PROJECT, "service_accounts": accts, "secrets": secrets or {}}
 
 
@@ -157,6 +158,28 @@ def sec_state(secrets):
     st = pstate()
     st["secrets"] = {k: {"iam": v} for k, v in secrets.items()}
     return st
+
+
+S2_CASES = [
+    ("also_deployed_by: [null]", "deploys[0].also_deployed_by holds null: want a non-empty list"),
+    ("invokers: [allUsers]", "public: true is the only way to let anyone call a service"),
+    ("a <d>-run missing from service_accounts (rule 7)", "-run: missing from service_accounts"),
+]
+
+
+def s2_register(text, i):
+    """S2: the same register, broken in one way that a rule of the mode names."""
+    r = yaml.safe_load(text)
+    deps = [d for x in r["repos"] for d in x["deploys"] if "cloud_run" in d]
+    if i == 0:
+        deps[0]["also_deployed_by"] = [None]
+    elif i == 1:
+        deps[-1].pop("public", None)
+        deps[-1]["invokers"] = ["allUsers"]
+    else:
+        first = next(s for s in r["service_accounts"] if s["name"].endswith("-run"))
+        r["service_accounts"].remove(first)
+    return yaml.safe_dump(r)
 
 
 def main():
@@ -201,6 +224,36 @@ def main():
     rc, out, err = plan(MODE_REG, sec_state(SECRETS_OK))
     check("P10 mode: everything as wanted is in-sync, twice (case 19)",
           rc == 0 and [a["action"] for a in out] == ["in-sync", "in-sync"], (rc, out))
+
+    # ---- S4: an account that is not marked is refused, before any write
+    want_err = "is not marked [project-owned]: F8 writes no policy for an account that F6 did not create"
+    for who in ("payments-api-run", "payments-api-deployer"):
+        st = pstate()
+        st["service_accounts"][who] = {"description": "made by the access side"}
+        rc, out, err = plan(MODE_REG, st)
+        check(f"S4 mode: an unmarked {who} gives exit 1 with the F7 text, nothing planned",
+              rc == 1 and out is None and f"{who} {want_err}" in err and err.lstrip().startswith("error: "), (rc, err))
+    st = pstate()
+    st["service_accounts"]["ledger-worker-deployer"] = {}
+    rc, out, err = plan(MODE_REG, st, ["--report-only"])
+    check("S4 mode: a state without a description is not marked, report_only too",
+          rc == 1 and out is None and "ledger-worker-deployer " + want_err in err, (rc, err))
+    rc, out, err = plan(OFF_REG, pstate(desc="x"))
+    check("S4 off: the marker is not looked at", rc == 0 and out, (rc, err))
+    unm = [acct(n, "x") for n in NAMES] + [acct("repo-admin", "the admin")]
+    r = wf.run(F, {"repos.yaml": MODE_REG}, live=unm, secrets={})
+    r2 = wf.run(P, {"repos.yaml": MODE_REG, "state.json": r["files"].get("state.json", "{}")})
+    check("S4 workflow alone (no F6 before it): four unmarked accounts, Plan exit 1, no plan, no gcloud write",
+          r["rc"] == 0 and r2["rc"] == 1 and want_err in r2["out"] and not r2["calls"], (r["rc"], r2["rc"], r2["out"][-300:]))
+    st = json.loads(r["files"]["state.json"])
+    check("S4 fetch mode: the state carries each account's description",
+          all(st["service_accounts"][n].get("description") == "x" for n in NAMES), st)
+
+    for i, (label, text) in enumerate(S2_CASES):
+        r = wf.run(F, {"repos.yaml": s2_register(MODE_REG, i)}, live=LIVE, secrets=SECRETS_OK)
+        check(f"S2 F8 fetch: {label}: exit 1 with the rule's text, no read, no wait, no traceback",
+              r["rc"] == 1 and text in r["out"] and not r["calls"] and "Traceback" not in r["out"]
+              and "state.json" not in r["files"], (r["rc"], r["out"][-300:], r["calls"][:2]))
 
     # ---- fetch, in the mode
     r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE, secrets=SECRETS_EXTRA)

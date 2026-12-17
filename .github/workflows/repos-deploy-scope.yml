@@ -121,8 +121,8 @@ jobs:
       - name: Install the pinned planner dependencies
         run: |
           set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --disable-pip-version-check -r .repos-src/requirements-ci.txt
+          python3 -I -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check -r .repos-src/requirements-ci.txt
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
       - name: Fetch live state
@@ -145,6 +145,14 @@ jobs:
           reg = yaml.safe_load(open(os.environ["REGISTER"]))
           mode = repos_plan.accounts_mode(reg)
           ro = os.environ.get("REPORT_ONLY") == "true"
+          if mode:
+              # In the mode the whole register is checked before the first read or wait (docs/repos-register.md 12.2): a mistake it
+              # already shows costs no 7-minute wait and no traceback. The planner gives the same errors later.
+              try:
+                  repos_plan.validate_core(reg)
+                  repos_plan.validate_accounts_mode(reg)
+              except repos_plan.PlanError as e:
+                  sys.exit("\n".join(e.errors))
 
           def gcloud(*args, missing_ok=False):
               p = subprocess.run(["gcloud", *args, "--project", project, "--format=json"],
@@ -155,6 +163,25 @@ jobs:
                                  or "not found" in p.stderr.lower()):
                   return None
               sys.exit("error: register: gcloud %s failed: %s" % (" ".join(args[:4]), p.stderr.strip()[:300]))
+
+          def service_exists(svc, region):
+              # Only `Cannot find service` says the service is missing. An empty answer with exit 0, a non-object
+              # answer or any other error (a proxy's `404: Not Found`) is a failed read, never "no such service":
+              # a missing service is created with the placeholder image, and a live one would be overwritten.
+              p = subprocess.run(["gcloud", "run", "services", "describe", svc, "--region", region,
+                                  "--project", project, "--format=json"], capture_output=True, text=True)
+              if p.returncode != 0:
+                  if "Cannot find service" in p.stderr:
+                      return False
+                  sys.exit("error: register: gcloud run services describe %s failed: %s" % (svc, p.stderr.strip()[:300]))
+              try:
+                  doc = json.loads(p.stdout)
+              except ValueError:
+                  doc = None
+              if not isinstance(doc, dict):
+                  sys.exit("error: register: gcloud run services describe %s gave no readable answer; "
+                           "an empty answer is not 'the service is missing'" % svc)
+              return True
 
           def iam(policy):
               return [{"role": b["role"], "members": b.get("members", [])}
@@ -215,8 +242,7 @@ jobs:
                   if "cloud_run" not in d:
                       continue
                   svc, region = d["cloud_run"], d["region"]
-                  if gcloud("run", "services", "describe", svc, "--region", region,
-                            missing_ok=True) is not None:
+                  if service_exists(svc, region):
                       pol = gcloud("run", "services", "get-iam-policy", svc, "--region", region)
                       if mode and conditional(pol):
                           refuse_condition(svc)
@@ -364,6 +390,16 @@ jobs:
               create-service)
                 svc=$(jq -r .service <<<"$d"); region=$(jq -r .region <<<"$d"); rt=$(jq -r .runtime_service_account <<<"$d")
                 echo "create-service $svc ($region)"
+                # The fetch may be old (in the mode the account waits lie between it and here): describe again, and
+                # deploy the placeholder only on `Cannot find service`. Anything else stops, nothing deployed.
+                if desc_err=$(gcloud run services describe "$svc" --region="$region" --project="$PROJECT_ID" --format=json 2>&1 >/dev/null); then
+                  echo "::error::service $svc exists now (or its read gave no error); the placeholder is not deployed over it, nothing more applied"
+                  exit 1
+                fi
+                case "$desc_err" in
+                  *"Cannot find service"*) ;;
+                  *) echo "::error::gcloud run services describe $svc failed: ${desc_err:0:300}; the placeholder is not deployed, nothing more applied"; exit 1 ;;
+                esac
                 # W3 (the mode only): repo-admin's act-as line on <d>-run, written just before, may not be honoured yet
                 wrap --for W3 --email "${rt}@${PROJECT_ID}.iam.gserviceaccount.com" -- \
                   gcloud run deploy "$svc" --image="$PLACEHOLDER_IMAGE" \

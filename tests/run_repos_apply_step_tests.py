@@ -38,6 +38,7 @@ n=$(( $(cat "$STUB_DIR/count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$STUB_DIR/count"
 { printf '%s\\x1f' "$(basename "$0")" "$@"; echo; } >> "$STUB_DIR/calls.log"
 [ "${FAIL_ON:-0}" = "$n" ] && { echo "stub: forced failure on call $n" >&2; exit 1; }
+[ "$1 $2 $3" = "run services describe" ] && { echo "ERROR: Cannot find service [$4]" >&2; exit 1; }
 exit 0
 """
 
@@ -286,6 +287,8 @@ def deploy_cases():
                     d_run(), d_gar()])
     check("F7 enforce: rc 0", r["rc"] == 0, r["out"])
     check("F7 enforce: exactly the planned calls in order", r["calls"] == [
+        ["gcloud", "run", "services", "describe", "payments-api", "--region=europe-west1",
+         "--project=example-proj", "--format=json"],
         ["gcloud", "run", "deploy", "payments-api", "--image=img.example/hello",
          "--service-account=payments-api-run" + SUFFIX, "--region=europe-west1",
          "--no-allow-unauthenticated", "--project=example-proj", "--quiet"],

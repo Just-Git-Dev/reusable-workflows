@@ -327,7 +327,7 @@ description or display name differ (enforce updates them).
 
 **F7 — deploy scope.** First the same schema check as F1 (a refused register plans nothing, so
 a service name like `--ingress=all` never reaches `gcloud`). Then, per `deploys:` entry, so a repo can deploy only its own service:
-- **Cloud Run:** if the service does not exist, create it once with a placeholder image (resource
+- **Cloud Run:** if the service does not exist (only the text `Cannot find service` says so; an empty or other answer stops the run, and the apply step describes again just before the deploy and stops if the service exists by then), create it once with a placeholder image (resource
   IAM needs the service to exist), running as the derived runtime SA `<deployable>-run`; then bind
   the deployer SA (`<deployable>-deployer`, the repo's `gcp.service_accounts` entry) with
   `roles/run.developer` **on that service** and `roles/artifactregistry.writer` **on
@@ -559,7 +559,7 @@ environment) before the first `add-branch-policy`; no extra verb is needed.
 ```
 
 A secret whose key is absent from `secrets` does not exist. `service_accounts` lists only the
-accounts that exist (keyed by account name; the value is ignored). F8 reads no secret version and
+accounts that exist (keyed by account name). The value is `{}`; in the mode `accounts: project-owned` it is `{"description": string}`, and the planner refuses an account without the marker. F8 reads no secret version and
 no project-level IAM.
 
 ### 7.2 Naming formats, ordering and modes
@@ -893,7 +893,11 @@ A value of `also_deployed_by` or `invokers` that is null, empty or holds a non-s
 refusal (`holds null: ...`), never a crash. `validate_register_feature` calls the
 first before its JSON Schema check, so F1, F7, F8 and the env-up doctor get it and an error names the
 key. F5 and F6 call it themselves right after `validate_core`. F2, F3, F4 and F9 read none of these
-keys and do not judge them. The schema states the types too. Names match the whole string (a trailing newline is refused).
+keys and do not judge them. **The fetch steps of F5, F7 and F8 call `validate_core` and
+`validate_accounts_mode` themselves, in the mode, before the first read and before any wait** (v8.2.0):
+a mistake the register already shows (rule 4's `[null]`, `invokers: [allUsers]`, rule 7's missing
+account) gives its text at once, exit `1`, no `gcloud` call, no 7-minute wait and no traceback. The
+planner repeats the check. The schema states the types too. Names match the whole string (a trailing newline is refused).
 `<who>` is the repo name, or the account name, or `register`; `[i]` is the entry's index.
 
 | # | Refused | Error (`error: <who>: ` then this text) |
@@ -967,7 +971,7 @@ Only these shapes change, and only in the mode.
 | F5 | `service_accounts.<name>.description`; the `<d>-deployer` of **every** `cloud_run`, linked by a repo or not | nothing new: `unregistered-binding` now also covers a deployer no repo links; its `repo` is then the repo that deploys `<d>` |
 | F6 | nothing | `create-service-account` and `update-service-account` carry the marked description; `unregistered-account` |
 | F7 | `service_accounts` holds every account the register names for a service, each as `{"exists": bool, "description": string, "iam": [...]}`; `iam` only for `<d>-run` | the two shapes below |
-| F8 | nothing | an error where the default layout says `needs-jgd` ([repos-secrets.md](repos-secrets.md#in-the-mode-accounts-project-owned)) |
+| F8 | each account in `service_accounts` carries `{"description": string}` (it is `{}` without the key) | an error where the default layout says `needs-jgd`; an error for an account without the marker ([repos-secrets.md](repos-secrets.md#in-the-mode-accounts-project-owned)) |
 
 **Where "exists" and the description come from.** In the mode F5, F7 and F8 read
 `gcloud iam service-accounts list` once instead of one `describe` per account. F6 reads the same list
@@ -1108,9 +1112,11 @@ apply steps (shell).
 - `repos_wait.py list-accounts --project <project> --must-hold <email>` is `list_accounts` for a shell
   step: the map as one JSON object on stdout (`{"payments-api-run": {"description": "...", "display_name": "..."}}`),
   every message on stderr, exit `0`; `1` for the two failures above; `2` for a wrong command line. It never waits.
-  A fetch step calls it by path, as `python3 .repos-src/scripts/repos_wait.py list-accounts ...`. **No workflow
-  step runs inline `python3 -c`**: it would put the caller's checkout on `sys.path`, where a root file named
-  `json.py` or `pathlib.py` is imported instead of the standard module. Scripts run by path only.
+  A fetch step calls it by path, as `python3 .repos-src/scripts/repos_wait.py list-accounts ...`. **No step of
+  F5 to F8 runs inline `python3 -c` or `python3 -` without `-I`**, and their install step runs
+  `python3 -I -m venv` and `python -I -m pip`: otherwise the caller's checkout is on `sys.path`, where a root
+  file named `json.py`, `pathlib.py`, `venv.py` or `pip.py` is imported instead of the standard module.
+  Scripts run by path only. (The other `repos-*.yml` files still have the old install step.)
 - A command the helper cannot start (not installed) ends with one line, `error: register: cannot run <name>: <reason>`,
   and exit `127`, never a traceback. `wait_for_accounts` takes any iterable of names.
 
@@ -1296,7 +1302,7 @@ Numbered for the builders. "Off" cases run on the existing fixtures and expect t
     no `owned.json` each refuse the whole plan. F5's apply: a link not in `owned.json`, or on an
     unmarked account, refuses the plan; with no file today's checks decide.
 17. F7: `gcloud run deploy` refused twice with the act-as text, then accepted = one service, exit `0`.
-18. F8 in the mode: a missing `<d>-run` is the "run F6" error; the summary counts N and M, and M
+18. F8 in the mode: an account without the marker is the error `<repo>: <account> is not marked [project-owned]: F8 writes no policy for an account that F6 did not create`, before any write; a missing `<d>-run` is the "run F6" error; the summary counts N and M, and M
     includes lines that `prune` removes in the same run.
 19. A second run on the finished state of cases 7 and 11 plans no write.
 

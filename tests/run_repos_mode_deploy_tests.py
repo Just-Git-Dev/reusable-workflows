@@ -40,6 +40,13 @@ elif [ "$k" = "iam service-accounts get-iam-policy" ]; then
   n="${4%%@*}"
   if [ -f "$STUB_DIR/pol-$n.json" ]; then cat "$STUB_DIR/pol-$n.json"; else echo '{"etag": "e"}'; fi
 elif [ "$k" = "run services describe" ]; then
+  if [ "${DESCRIBE_ANSWER:-}" = "empty" ]; then exit 0; fi
+  if [ "${DESCRIBE_ANSWER:-}" = "proxy" ]; then echo "404: Not Found" >&2; exit 1; fi
+  if [ "${DESCRIBE_ANSWER:-}" = "denied" ]; then echo "ERROR: Permission denied on resource" >&2; exit 1; fi
+  if [ "${DESCRIBE_ANSWER:-}" = "late" ]; then
+    n=$(cat "$STUB_DIR/describe.count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STUB_DIR/describe.count"
+    if [ "$n" -ge 1 ]; then echo '{"name": "x"}'; exit 0; fi
+  fi
   if [ -f "$STUB_DIR/svc-$4.json" ]; then echo '{}'; else echo "ERROR: Cannot find service [$4]" >&2; exit 1; fi
 elif [ "$k" = "run services get-iam-policy" ]; then
   if [ -f "$STUB_DIR/svcpol-$4.json" ]; then cat "$STUB_DIR/svcpol-$4.json"; else echo '{"etag": "e"}'; fi
@@ -431,7 +438,7 @@ def step_cases():
     r = ap([act_as, create, dev, inv], owned)
     kinds = [" ".join(c[1:4]) for c in r["calls"]]
     check("16 apply: act-as line, deploy, bindings run in plan order", r["rc"] == 0 and kinds == [
-        "iam service-accounts add-iam-policy-binding", "run deploy " + PAY,
+        "iam service-accounts add-iam-policy-binding", "run services describe", "run deploy " + PAY,
         "run services add-iam-policy-binding", "run services add-iam-policy-binding"], (r["rc"], kinds, r["out"][-300:]))
     bad_member = bind("iam.serviceAccount", f"payments-api-run@{DOM}", SAU, m("intruder"))
     for label, plan_, own in [("a member not in owned.json", [bad_member], owned),
@@ -462,9 +469,66 @@ def step_cases():
         and f"--member={ADM_M}" in c and f"--role={SAU}" in c for c in r["calls"]), r["calls"])
 
 
+S2_CASES = [
+    ("also_deployed_by: [null]", "deploys[0].also_deployed_by holds null: want a non-empty list"),
+    ("invokers: [allUsers]", "public: true is the only way to let anyone call a service"),
+    ("a <d>-run missing from service_accounts (rule 7)", "-run: missing from service_accounts"),
+]
+
+
+def s2_register(text, i):
+    """S2: the same register, broken in one way that a rule of the mode names."""
+    r = yaml.safe_load(text)
+    deps = [d for x in r["repos"] for d in x["deploys"] if "cloud_run" in d]
+    if i == 0:
+        deps[0]["also_deployed_by"] = [None]
+    elif i == 1:
+        deps[-1].pop("public", None)
+        deps[-1]["invokers"] = ["allUsers"]
+    else:
+        first = next(s for s in r["service_accounts"] if s["name"].endswith("-run"))
+        r["service_accounts"].remove(first)
+    return yaml.safe_dump(r)
+
+
+def s1_cases():
+    """S1 (docs/repos-deploy-scope.md "When is a service missing?"): only `Cannot find service` means missing."""
+    wf = Workflow()
+    for label, regtxt, live in (("mode", MODE_REG, LIVE), ("off", OFF_REG, [])):
+        for ans, what in (("empty", "exit 0 and an empty answer"), ("proxy", "a proxy's 404: Not Found"),
+                          ("denied", "a permission error")):
+            r = wf.run(FETCH, files={"repos.yaml": regtxt}, live=live, stubs=fetch_stubs(), env={"DESCRIBE_ANSWER": ans})
+            check(f"S1 fetch {label}: {what} is a failed read, no state.json", r["rc"] == 1 and "state.json" not in r["files"]
+                  and "run services describe" in r["out"], (r["rc"], r["out"][-300:]))
+        r = wf.run(FETCH, files={"repos.yaml": regtxt}, live=live, stubs={})
+        st = json.loads(r["files"].get("state.json") or "{}")
+        check(f"S1 fetch {label}: `Cannot find service` is a missing service", r["rc"] == 0 and st.get("cloud_run_services") == {}, r["out"][-300:])
+    for i, (label, text) in enumerate(S2_CASES):
+        r = wf.run(FETCH, files={"repos.yaml": s2_register(MODE_REG, i)}, live=LIVE, stubs=fetch_stubs())
+        check(f"S2 F7 fetch: {label}: exit 1 with the rule's text, no read, no wait, no traceback",
+              r["rc"] == 1 and text in r["out"] and not r["calls"] and "Traceback" not in r["out"]
+              and "state.json" not in r["files"], (r["rc"], r["out"][-300:], r["calls"][:2]))
+    create = {"feature": "deploy-scope", "repo": PAY, "action": "create-service", "details": {
+        "service": PAY, "region": "europe-west1", "runtime_service_account": "payments-api-run", "image": "placeholder"}}
+    for label, own in (("off", {}), ("mode", {"act_as": {}, "invokers": {}})):
+        f = {"plan.json": json.dumps([create]), "public.json": "[]", "owned.json": json.dumps(own)}
+        r = wf.run(APPLY, files=f)
+        kinds = [" ".join(c[1:4]) for c in r["calls"]]
+        check(f"S1 apply {label}: describe right before the deploy, then one deploy", r["rc"] == 0 and kinds == [
+            "run services describe", "run deploy " + PAY], (r["rc"], kinds, r["out"][-300:]))
+        r = wf.run(APPLY, files=f, env={"DESCRIBE_ANSWER": "late"})
+        check(f"S1 apply {label}: the service exists by then: stop, no deploy", r["rc"] == 1 and not any(
+            c[1:3] == ["run", "deploy"] for c in r["calls"]) and "exists" in r["out"], (r["rc"], r["out"][-300:]))
+        for ans in ("empty", "proxy", "denied"):
+            r = wf.run(APPLY, files=f, env={"DESCRIBE_ANSWER": ans})
+            check(f"S1 apply {label}: a failed describe ({ans}) stops, no deploy", r["rc"] == 1 and not any(
+                c[1:3] == ["run", "deploy"] for c in r["calls"]), (r["rc"], r["out"][-300:]))
+
+
 def main():
     planner_cases()
     step_cases()
+    s1_cases()
     print(f"{RAN} checks run, {len(FAILURES)} failed")
     return 1 if FAILURES or RAN == 0 else 0
 

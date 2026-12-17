@@ -26,6 +26,7 @@ import sys
 import yaml
 
 import repos_plan
+import repos_protected
 
 FEATURE = "secrets"
 ACCESSOR = "roles/secretmanager.secretAccessor"
@@ -76,6 +77,12 @@ def check_repo(repo, state, errors, owned=False):
             # the project makes <d>-run in the mode: asking the access side (needs-jgd) would be wrong advice
             errors.append("error: %s: service account %s does not exist: run F6 "
                           "(repos-service-accounts) first" % (name, runtime))
+        elif owned:
+            # F8 is a workflow of its own, so it checks the marker as F5 and F7 do (docs/repos-secrets.md, item 4)
+            for acct in (deployer, runtime):
+                if not repos_protected.is_marked((accounts.get(acct) or {}).get("description")):
+                    errors.append("error: %s: %s is not marked [project-owned]: F8 writes no policy for an account "
+                                  "that F6 did not create" % (name, acct))
 
 
 def plan_repo(repo, mode, state, prune):
