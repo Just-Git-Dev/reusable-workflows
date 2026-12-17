@@ -116,10 +116,10 @@ says whether it came from the job or the workflow's top-level block); grant exac
 are `name`, `uses`, `with`, `secrets`, `needs`, `if`, `permissions`, `strategy`,
 `concurrency`. GitHub environment-scoped variables therefore cannot feed a reusable caller
 directly — marshal them through a preceding job, or commit per-environment config and
-select it in `build_command`. An Environment's *secrets* do reach the four workflows that take
-`github_environment` (`deploy-cloud-run`, `run-db-job`, `deploy-cloudflare-pages`,
-`deploy-cloudflare-worker`); most others that run their job in an
-Environment call that input `environment`.
+select it in `build_command`. Four workflows take `github_environment`. An Environment's *secrets*
+reach `deploy-cloudflare-pages` and `deploy-cloudflare-worker`, which declare the token they need;
+`deploy-cloud-run` and `run-db-job` declare no secret and use the Environment for the login subject and
+its rules only. The other workflows that run their job in an Environment call that input `environment`.
 
 **Never hand-edit an own ref or `WORKFLOW_SOURCE_SHA` in this repo's workflows.** An own inner
 call (`uses: Just-Git-Dev/reusable-workflows/...@<sha>  # vN`) and each own checkout's
