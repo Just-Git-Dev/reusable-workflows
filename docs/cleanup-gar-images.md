@@ -60,7 +60,7 @@ it can first, then prints one line per problem, each followed by Google's own er
 | `the list of services` / `the list of jobs` / `the list of revisions` | the call failed, any page of it failed, or the answer is not a service, job or revision list |
 | `the revisions named by the services` | a `traffic` field, or a `revisionName` or `latestReadyRevisionName` in it, has the wrong type |
 | `service <name>` / `job <name>` | a container of its current template has no image |
-| `service <name>, image <ref>` / `job <name>, image <ref>` | the image is in this repository and its tag does not resolve to a digest, or the digest is not `sha256:` plus 64 lower-case hex digits, or the image text has a control character, a space, or a capital letter in the host |
+| `service <name>, image <ref>` / `job <name>, image <ref>` | the image is in this repository and its tag does not resolve to a digest, or the digest is not `sha256:` plus 64 lower-case hex digits, or the image text has a control character, a space, or a capital letter in the host (a reference with no slash has no host) |
 | `revision <name> of service <svc>` | the revision is named by the service and is not in the list of revisions, even after a second read of both. Or a container of it has neither an image nor a digest |
 | `revision <name> of service <svc>, image <ref>` | as the line above for images: a tag that does not resolve, or an odd digest or image text |
 
@@ -132,21 +132,26 @@ The rule, for each project and region read:
 4. **A named revision that is not in the list is a problem**: nothing is deleted. First the sweep allows for a
    deploy between the two reads: it reads the services and the revisions once more. Only if a named revision is
    still missing does the run fail.
-5. **The image of a revision's container** is the digest Google says it runs, when the answer has one
-   (`status.containerStatuses[]`, matched to the container by name; a container with no name is allowed only
-   when the revision has exactly one, and then `status.imageDigest` serves too). A status entry whose container
-   is not in the spec is recorded as well. When there is no digest, the image in the revision's spec is
-   resolved as for a template. Whether the digest is in this repository is read from the path of the digest
-   reference.
-6. **Problems and skips.** A container with no image (and no digest, for a revision) is a problem. An image of
-   another repository is skipped. The same digest seen twice is fine. `No live digests resolved` keeps its
-   meaning: it looks at the digests of `gcp_project` as before.
+5. **The images of a revision are the union of everything that can name them**, and one source never replaces
+   another: every digest in `status.containerStatuses[]`, `status.imageDigest`, and the spec reference of each
+   container. A digest may be `path@sha256:...` or a bare `sha256:...`; a bare one counts for this repository.
+   A spec reference that is a digest is always recorded; one that is a tag is resolved and recorded as well.
+   If a tag does not resolve it is a problem only when no status digest is known for that container (a
+   status entry of the same name, or any status digest when the revision has one container); with one, the
+   tag may be long gone and the run goes on. Whether a reference is in this repository is judged per
+   reference, so one reference of another repository never hides ours. A status digest in a form that is
+   not known stops the run.
+6. **Problems and skips.** A container with no image is a problem, unless it has a status digest of its own.
+   An image of another repository is skipped. The same digest seen twice is fine. `No live digests resolved`
+   keeps its meaning: it looks at the digests of `gcp_project` as before.
 7. **Protecting more is the only change.** An image deleted before and kept now is wanted. An image kept before
    and deleted now would be a bug: the tests check that the live set is a superset of v8.1.0's, and that for
    single-container services with traffic on the newest revision the delete plan is identical.
 
 **Not seen, and so not protected:** Cloud Run worker pools; regions you do not name; revisions that have no
-traffic and no tag; an execution of a job that is still running from an older template.
+traffic and no tag; an execution of a job that is still running from an older template. Also not seen: a deploy
+or a rollback that happens between the read and the delete. The sweep decides from what it read at the start
+(v8.1.0 has the same gap), so a revision that gets traffic only after the read is not protected by this run.
 
 **Read live on 2026-12-17** (a private project: 3 services, 32 revisions, one `limit=2` page): `spec.traffic[]` of
 a service has only `latestRevision` and `percent`, with no `revisionName`; `status.traffic[]` has
@@ -391,9 +396,10 @@ revision with no traffic and no tag, and an execution of a job that started from
 worker pools are not read at all, and neither is anything that runs outside Cloud Run. Only the regions you
 name are read: other regions of `gcp_project` are not, unless you list them.
 
-**A moved tag is followed only for revisions that get traffic.** For those, the digest Google reports is used,
-so a service deployed as `api:stage` is protected at the digest it was started with, even if `stage` has moved
-since. The *current template* of a service or job is still read as written: a tag in it is turned into the
+**A moved tag is followed only for revisions that get traffic.** For those, the digest Google reports is kept
+as well as the digest the spec's tag points at now, so a service deployed as `api:stage` is protected at the
+digest it was started with, even if `stage` has moved since. (This rests on the shape of Google's answer, which
+was seen live only for single-container revisions with a `path@sha256:` digest.) The *current template* of a service or job is still read as written: a tag in it is turned into the
 digest the tag points at *now*, which can differ from the digest a running instance was started with, if the
 service has not been deployed since. For a service, that revision is named by the traffic and covered by its
 digest; for a job there is no such second source. Deploy a job by digest, or do not move a tag that it uses.
@@ -794,12 +800,17 @@ Added with the protection of every container and every revision (also in `tests/
 27. A named revision missing from the list: both lists are read once more, and the run goes on if it is there now;
     if it is still missing, exit 1 naming it.
 28. The revisions list fails, is the wrong kind, or a `revisionName` is not text: exit 1.
-29. The digest of a revision is taken from `status.containerStatuses[]` by container name; a single unnamed
-    container uses `status.imageDigest`; with no digest the spec's image is resolved; a status entry that is not
-    in the spec is kept; a digest of another repository is skipped; no image and no digest: exit 1.
-30. For 60 random worlds the live set is a superset of the one v8.1.0's step makes (the saved step is run
-    beside it), and for single-container services with traffic on the newest revision the sets and the delete
-    plans are equal.
+29. A revision's images are the union: every status digest (by name, `status.imageDigest`, a status entry not in
+    the spec, a bare `sha256:`), and every spec reference, whether it is a digest or a tag. One named container
+    with only `status.imageDigest` and a moved tag keeps both; two named containers with only `imageDigest` keep
+    it and each spec reference; spec = index and status = child keeps both. A tag that does not resolve is a
+    problem only without a status digest of the container's own. A status digest of another repository, or under
+    another path, is skipped without hiding our spec reference. A status digest in an unknown form, a short one,
+    or not text: exit 1. No image and no status digest: exit 1. `redis:7-Alpine` and `Library/redis:7` have no
+    host, so a capital letter in them is no problem.
+30. For 60 random worlds the live set is a superset of the one the collecting step of the v8.1.0 release
+    makes (that step, taken from the tag, is run beside it on the same stubs), and for single-container services
+    with traffic on the newest revision the sets and the delete plans are equal.
 31. A key written twice in an entry of `live_image_projects`: exit 1 naming the key.
 32. Jobs on two pages: the image only page 2 holds is kept.
 33. A digest that is not `sha256:` plus 64 lower-case hex digits, an image with a control character or a space,

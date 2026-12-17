@@ -59,6 +59,17 @@ if a[:2] == ["auth", "print-access-token"]:
     if who in S.get("token_fail", []):
         sys.stderr.write("token error for " + who + "\\n"); sys.exit(1)
     print("tok-" + who)
+elif a[:1] == ["run"]:
+    # what v8.1.0's step asked: `run services|jobs list|describe`, read from the first page of the scenario
+    flags = dict(x[2:].split("=", 1) for x in a if x.startswith("--") and "=" in x)
+    kind = a[1]
+    items = S["pages"][flags["project"] + "/" + flags["region"] + "/" + kind + "/"]["body"].get("items", [])
+    if a[2] == "list":
+        print("\\n".join(i["metadata"]["name"] for i in items))
+    else:
+        i = [x for x in items if x["metadata"]["name"] == a[3]][0]
+        sp = i["spec"]["template"]["spec"] if kind == "services" else i["spec"]["template"]["spec"]["template"]["spec"]
+        print(sp["containers"][0].get("image", ""))
 elif a[:4] == ["artifacts", "docker", "images", "describe"]:
     d = S["tags"].get(a[4])
     if d is None:
@@ -984,23 +995,61 @@ def revision_digests():
         return run_sh(COLLECT, scenario(with_services([s], [revision])))
 
     r = one(rev("r1", [(None, tag_a)], statuses=[(None, dref("api", "build-old"))]))
-    check("29 the digest Google reports is used, not the spec's tag",
-          r["rc"] == 0 and D("build-old") in r["digests"] and D("rel2") not in r["digests"], r["out"][-300:])
+    check("29 union: the status digest AND the spec's resolved tag are both kept",
+          r["rc"] == 0 and {D("build-old"), D("rel2")} <= set(r["digests"]), r["out"][-300:])
     r = one(rev("r1", [("a", tag_a), ("b", tag_b)], statuses=[("b", dref("api", "build-extra")), ("a", dref("api", "build-old"))]))
-    check("29 two containers: digests are matched by name, in any order",
-          r["rc"] == 0 and {D("build-old"), D("build-extra")} <= set(r["digests"]) and not {D("rel2"), D("web-rel2")} & set(r["digests"]), r["out"][-300:])
+    check("29 two containers: every status digest and every spec reference is kept",
+          r["rc"] == 0 and {D("build-old"), D("build-extra"), D("rel2"), D("web-rel2")} <= set(r["digests"]), r["out"][-300:])
     r = one(rev("r1", [(None, tag_a)], image_digest=dref("api", "build-old")))
-    check("29 one unnamed container: status.imageDigest serves", r["rc"] == 0 and D("build-old") in r["digests"] and D("rel2") not in r["digests"], r["out"][-300:])
+    check("29 one unnamed container: status.imageDigest and the spec's tag are both kept",
+          r["rc"] == 0 and {D("build-old"), D("rel2")} <= set(r["digests"]), r["out"][-300:])
     r = one(rev("r1", [(None, tag_a), (None, tag_b)], image_digest=dref("api", "build-old")))
-    check("29 two unnamed containers: status.imageDigest is not used, the spec images are resolved",
-          r["rc"] == 0 and {D("rel2"), D("web-rel2")} <= set(r["digests"]) and D("build-old") not in r["digests"], r["out"][-300:])
+    check("29 two unnamed containers: status.imageDigest is kept and both spec images are resolved",
+          r["rc"] == 0 and {D("rel2"), D("web-rel2"), D("build-old")} <= set(r["digests"]), r["out"][-300:])
     r = one(rev("r1", [(None, tag_a)]))
     check("29 no digest in the answer: the spec's image is resolved", r["rc"] == 0 and D("rel2") in r["digests"], r["out"][-300:])
     r = one(rev("r1", [("a", tag_a)], statuses=[("a", dref("api", "build-old")), ("side", dref("api", "build-extra"))]))
     check("29 a status entry whose container is not in the spec is kept too", r["rc"] == 0 and {D("build-old"), D("build-extra")} <= set(r["digests"]), r["out"][-300:])
     r = one(rev("r1", [(None, tag_a)], statuses=[(None, "other-docker.pkg.dev/x/y/z@" + D("zz"))]))
-    check("29 a digest of another repository: skipped, the spec is not resolved instead",
-          r["rc"] == 0 and "skip (other repo): revision/r1" in r["out"] and D("zz") not in r["digests"] and D("rel2") not in r["digests"], r["out"][-300:])
+    check("29 a status digest of another repository is skipped, and our spec reference is kept",
+          r["rc"] == 0 and "skip (other repo): revision/r1" in r["out"] and D("zz") not in r["digests"] and D("rel2") in r["digests"], r["out"][-300:])
+    # B1/S1 of the final review: the union of everything that can name an image
+    old, tagm = D("really-running"), f"{R}/api:main"
+    mv = scenario(with_services([svc_t("svc-api", tmpl, status=[{"revisionName": "r1", "percent": 100}])], [rev("r1", [("app-1", tagm)], image_digest=f"{R}/api@{old}")]),
+                  tags=dict(WORLD["tags"], **{tagm: D("tag-moved")}))
+    r = run_sh(COLLECT, mv)
+    check("29 one NAMED container, tag moved, only status.imageDigest: the running digest and the moved tag are kept",
+          r["rc"] == 0 and {old, D("tag-moved")} <= set(r["digests"]), r["out"][-300:])
+    r = one(rev("r1", [("a", tag_a), ("b", tag_b)], image_digest=dref("api", "build-old")))
+    check("29 two named containers with only imageDigest: it is kept, and each container's spec reference too",
+          r["rc"] == 0 and {D("build-old"), D("rel2"), D("web-rel2")} <= set(r["digests"]), r["out"][-300:])
+    r = one(rev("r1", [("a", f"{R}/api:gone"), ("b", tag_b)], image_digest=dref("api", "build-old")))
+    failed_clean("29 two named containers, only imageDigest, a spec tag that does not resolve: a problem (no digest of its own)", r)
+    r = one(rev("r1", [("a", f"{R}/api:gone")], statuses=[("a", dref("api", "build-old"))]))
+    check("29 a spec tag that does not resolve is fine when the container has its own status digest",
+          r["rc"] == 0 and D("build-old") in r["digests"] and "does not resolve" in r["out"], r["out"][-300:])
+    r = one(rev("r1", [(None, f"{R}/api:gone")], image_digest=dref("api", "build-old")))
+    check("29 the same for one unnamed container and status.imageDigest", r["rc"] == 0 and D("build-old") in r["digests"], r["out"][-300:])
+    r = one(rev("r1", [("a", f"{R}/api@{D('index')}")], statuses=[("a", dref("api", "child"))]))
+    check("29 spec = index digest, status = child digest: both kept", r["rc"] == 0 and {D("index"), D("child")} <= set(r["digests"]), r["out"][-300:])
+    r = one(rev("r1", [("a", f"{R}/api@{D('index')}")], statuses=[("a", f"mirror.gcr.io/x/api@{D('index')}")]))
+    check("29 status digest under another path: the spec's digest in our repository is still kept", r["rc"] == 0 and D("index") in r["digests"], r["out"][-300:])
+    r = one(rev("r1", [("a", tag_a)], statuses=[("a", D("bare"))]))
+    check("29 a bare sha256 status digest counts for this repository", r["rc"] == 0 and {D("bare"), D("rel2")} <= set(r["digests"]), r["out"][-300:])
+    r = one(rev("r1", [("a", tag_a)], image_digest=D("bare2")))
+    check("29 a bare status.imageDigest counts too", r["rc"] == 0 and D("bare2") in r["digests"], r["out"][-300:])
+    for label, dg in (("a form that is not known", "latest"), ("a short bare digest", "sha256:abc"), ("a path with a short digest", f"{R}/api@sha256:abc")):
+        r = one(rev("r1", [("a", tag_a)], statuses=[("a", dg)]))
+        failed_clean(f"29 a status digest in {label}", r)
+        check(f"29 a status digest in {label}: the revision is named", "revision r1 of service svc-api" in r["out"], r["out"][-300:])
+    r = one(rev("r1", [("a", tag_a)], statuses=[("a", 5)]))
+    failed_clean("29 a status digest that is not text", r)
+    # M1: a reference without a slash has no host
+    r = run_sh(COLLECT, scenario(main_pages(svcs=[{"name": "svc-api", "image": f"{R}/api:v2.0.0"}, {"name": "cache", "image": "redis:7-Alpine"}], jobs=[])))
+    check("29 redis:7-Alpine (no host, a capital in the tag) is skipped as another repository", r["rc"] == 0 and "skip (other repo): service/cache" in r["out"], r["out"][-300:])
+    r = run_sh(COLLECT, scenario(main_pages(svcs=[{"name": "svc-api", "image": f"{R}/api:v2.0.0"}, {"name": "cache", "image": "Library/redis:7"}], jobs=[])))
+    check("29 a namespace with a capital and no dot is no host either", r["rc"] == 0, r["out"][-300:])
+
     r = one(rev("r1", [(None, "")]))
     failed_clean("29 a revision container with no image and no digest", r)
     check("29 a revision container with no image and no digest: named", err_line(PROJECT, REGION, "revision r1 of service svc-api") in r["out"], r["out"][-300:])
@@ -1013,7 +1062,9 @@ def revision_digests():
 
 
 # Random worlds: what v8.1.0's step keeps is kept now, and for the simple world the plan is the same.
-OLD_COLLECT = (FIX / "collect-before-w4.sh").read_text()
+# The collecting step of the v8.1.0 release, taken from the tag (`git show v8.1.0:.github/workflows/cleanup-gar-images.yml`).
+# Only its scratch path is changed, so that it writes where the test says.
+OLD_COLLECT = (FIX / "collect-v8.1.0.sh").read_text().replace("/tmp/live-digests.txt", "$LIVE_DIGESTS_FILE")
 TAGS = {"api:v2.0.0": "rel2", "api:" + "e" * 40: "build-old", "api:" + "f" * 40: "build-extra", "web:v1.1.0": "web-rel2"}
 POOL = ["rel2", "build-old", "build-extra", "web-rel2", "webdig", "web-dead"]
 

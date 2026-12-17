@@ -524,17 +524,22 @@ jobs:
 
           # One container of a service, a job or a revision: its image must exist, and a tag of this
           # repository must resolve. $6 is "bad" when the image text has a control character or a space
-          # (the row reader cannot show those). $7, for a revision, is the digest reference Google says
-          # runs; when given it decides which repository the container is in, and what digest it is.
+          # (the row reader cannot show those). $7 is "soft" for a revision's container that has a status
+          # digest of its own: its spec reference is recorded when it resolves, and is no problem when it
+          # does not (the tag may be long gone), or when it is missing.
           record() {
-            local kind="$1" name="$2" img="$3" where="$4" sa="$5" flag="${6:-}" dref="${7:-}" ref dig
-            ref="$img"
-            [ -z "$dref" ] || ref="$dref"
+            local kind="$1" name="$2" ref="$3" where="$4" sa="$5" flag="${6:-}" soft="${7:-}" dig host
             if [ -z "$ref" ]; then
-              problem "$where" "$kind $name" "$sa"
+              [ "$soft" = soft ] || problem "$where" "$kind $name" "$sa"
               return 0
             fi
-            if [ "$flag" = bad ] || [[ "${ref%%/*}" =~ [[:upper:]] ]]; then
+            # A host is the part before the first slash, when that part looks like one (a dot, a port,
+            # `localhost`). `redis:7-Alpine` has no host, and a capital in its tag is fine.
+            host="${ref%%/*}"
+            if [ "$host" = "$ref" ] || { [[ "$host" != *.* ]] && [[ "$host" != *:* ]] && [ "$host" != localhost ]; }; then
+              host=""
+            fi
+            if [ "$flag" = bad ] || [[ "$host" =~ [[:upper:]] ]]; then
               problem "$where" "$kind $name, image $ref" "$sa" "the image text has a control character, a space, or a capital letter in the host"
               return 0
             fi
@@ -543,13 +548,37 @@ jobs:
               *) echo "skip (other repo): $kind/$name -> $ref"; return 0 ;;
             esac
             if ! dig=$(resolve "$ref"); then
-              problem "$where" "$kind $name, image $ref" "$sa" "$(cat "$WORK/resolve-err")"
+              if [ "$soft" = soft ]; then
+                echo "note: $kind/$name -> $ref does not resolve; its status digest is recorded"
+              else
+                problem "$where" "$kind $name, image $ref" "$sa" "$(cat "$WORK/resolve-err")"
+              fi
               return 0
             fi
-            echo "$dig" >> "$DIGESTS"
-            [ "$where" != "$GCP_PROJECT/$GCP_REGION" ] || echo "$dig" >> "$WORK/main-digests.txt"
+            keep_digest "$dig" "$where"
             [ "$kind" = revision ] || IMAGES=$((IMAGES + 1))
             echo "live: $kind/$name -> $ref ($dig)"
+          }
+
+          keep_digest() {
+            echo "$1" >> "$DIGESTS"
+            [ "$2" != "$GCP_PROJECT/$GCP_REGION" ] || echo "$1" >> "$WORK/main-digests.txt"
+          }
+
+          # A digest Google says a revision runs: `path@sha256:...` (judged by its own path) or a bare
+          # `sha256:...` (this repository). Any other form stops the run.
+          record_status() {
+            local name="$1" ref="$2" flag="$3" where="$4" sa="$5"
+            if [ "$flag" = bad ] || [ -z "$ref" ]; then
+              problem "$where" "revision $name, image $ref" "$sa" "the status digest is not text, or has a control character or a space"
+            elif [[ "$ref" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              keep_digest "$ref" "$where"
+              echo "live: revision/$name -> $ref"
+            elif [[ "$ref" == *@sha256:* ]]; then
+              record revision "$name" "$ref" "$where" "$sa" ""
+            else
+              problem "$where" "revision $name, image $ref" "$sa" "the status digest is in a form that is not known: not path@sha256:... and not sha256:..."
+            fi
           }
 
           # The revisions the services of a project name: in status.traffic and in spec.traffic, whatever the
@@ -577,16 +606,16 @@ jobs:
             cut -d $'\037' -f1 "$WORK/named.tsv" > "$WORK/names.txt"
           }
 
-          # Every container of every named revision. Rows: revision, container name, spec image, digest
-          # reference Google reports, flag. The digest of a container comes from status.containerStatuses,
-          # matched by name; a container with no name only when it is the only one, and then
-          # status.imageDigest serves too. A status entry whose container is not in the spec is a row of its own.
+          # Everything that can name the images of the named revisions, as rows: revision, kind, container
+          # name, reference, own, flag. Kind S is a digest from the status (every
+          # status.containerStatuses[].imageDigest and status.imageDigest). Kind C is a container's spec
+          # reference; `own` is 1 when that container has a status digest of its own (matched by name, or
+          # any status digest when it is the only container). Nothing replaces anything else.
           revision_rows() {
             jq -r --rawfile names "$WORK/names.txt" '
               def san: if type == "string" then gsub("[\u0000-\u001f\u007f]"; "?") else "" end;
-              def bad: type == "string" and test("[\u0000- \u007f]");
+              def badtext: type == "string" and test("[\u0000- \u007f]");
               def arr: if type == "array" then . else [] end;
-              def isref: type == "string" and contains("@sha256:");
               def nm: (try .name catch null) | if type == "string" then . else "" end;
               ($names | split("\n") | map(select(length > 0))) as $w
               | .[] | select((try .metadata.name catch null) as $n | $n != null and ($w | index($n)))
@@ -595,18 +624,17 @@ jobs:
               | ((try .status.containerStatuses catch null) | arr | map(select(type == "object"))) as $st
               | (try .status.imageDigest catch null) as $top
               | ($cs | length) as $nc
-              | ([$cs[] | nm | select(. != "")]) as $sn
-              | ( ($cs | if length == 0 then [null] else . end)[]
-                  | . as $c | ($c | nm) as $cn | ((try $c.image catch null) // "") as $img
-                  | (if $cn != "" then ([$st[] | select(nm == $cn) | .imageDigest | select(isref)] | first)
-                     elif $nc == 1 then (([$st[] | select(nm == "") | .imageDigest | select(isref)] | first) // (if $top | isref then $top else null end))
-                     else null end) as $d
-                  | [$rev, $cn, $img, $d] ),
-                ( $st[] | select(nm as $x | ($x != "" and ($sn | index($x) | not))
-                                         or ($x == "" and ((($nc == 1 and ($sn | length) == 0)) | not)))
-                  | select(.imageDigest | isref) | [$rev, nm, "", .imageDigest] )
-              | (.[2] | bad) as $b1 | ((.[3] // "") | bad) as $b2
-              | [(.[0] | san), (.[1] | san), (.[2] | san), ((.[3] // "") | san), (if $b1 or $b2 then "bad" else "" end)]
+              | (([$st[] | select(.imageDigest != null)] | length) > 0 or $top != null) as $anyst
+              | ( ( $st[] | select(.imageDigest != null) | [$rev, "S", nm, .imageDigest, ""] ),
+                  ( if $top != null then [$rev, "S", "", $top, ""] else empty end ),
+                  ( ($cs | if length == 0 then [null] else . end)[]
+                    | . as $c | ($c | nm) as $cn | ((try $c.image catch null) // "") as $img
+                    | (if ($cn != "" and ([$st[] | select(nm == $cn and .imageDigest != null)] | length) > 0)
+                          or ($nc == 1 and $anyst) then "1" else "" end) as $own
+                    | [$rev, "C", $cn, $img, $own] ) )
+              | . as $r | $r[3] as $ref
+              | (if $r[1] == "S" then ($ref | type != "string" or badtext) else ($ref | badtext) end) as $b
+              | [($r[0] | san), $r[1], ($r[2] | san), ($ref | san), $r[4], (if $b then "bad" else "" end)]
               | join("\u001f")' "$WORK/items-revisions.json"
           }
 
@@ -614,7 +642,7 @@ jobs:
           # is not in the list may be a deploy between the two reads: read the services and the revisions once
           # more, and fail only if it is still missing.
           revisions_pass() {
-            local proj="$1" region="$2" tok="$3" sa="$4" where="${1}/${2}" attempt missing rv svc im dr fl got want
+            local proj="$1" region="$2" tok="$3" sa="$4" where="${1}/${2}" attempt missing rv svc im fl got want
             for attempt in 1 2; do
               named_revisions "$where" "$sa" || return 1
               [ -s "$WORK/names.txt" ] || return 0
@@ -647,9 +675,15 @@ jobs:
               problem "$where" "the list of revisions" "$sa" "${got} of ${want} named revisions could be read"
               return 1
             fi
-            while IFS=$'\037' read -r rv _ im dr fl; do
+            while IFS=$'\037' read -r rv kd _ im own fl; do
               svc=$(awk -F $'\037' -v r="$rv" '$1 == r { print $2; exit }' "$WORK/named.tsv")
-              record revision "${rv} of service ${svc}" "$im" "$where" "$sa" "$fl" "$dr"
+              if [ "$kd" = S ]; then
+                record_status "${rv} of service ${svc}" "$im" "$fl" "$where" "$sa"
+              elif [ "$own" = 1 ]; then
+                record revision "${rv} of service ${svc}" "$im" "$where" "$sa" "$fl" soft
+              else
+                record revision "${rv} of service ${svc}" "$im" "$where" "$sa" "$fl"
+              fi
             done < "$WORK/rev-rows.tsv"
           }
 
