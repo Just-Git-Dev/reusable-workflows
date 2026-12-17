@@ -47,7 +47,8 @@ notable ones:
 | `node_version` | `'22'` | **Not** current LTS — see below. |
 | `install_command` | `npm ci \|\| npm install` | Empty skips installing. |
 | `test_command` | `''` | Runs after install, before deploy. |
-| `wrangler_environment` | `''` | `--env`. |
+| `wrangler_environment` | `''` | `--env`: picks a section of `wrangler.toml`. Not the GitHub Environment — see [Running in a GitHub Environment](#running-in-a-github-environment). |
+| `github_environment` | `''` | the GitHub Environment of the **calling** repository the job runs in, so a token kept there reaches it. Empty ⇒ no Environment, exactly as before — see [Running in a GitHub Environment](#running-in-a-github-environment). |
 | `wrangler_version` | `''` | Empty ⇒ from your lockfile. Prefer empty. |
 | `dry_run` | `false` | `wrangler deploy --dry-run`: builds and validates, uploads nothing. |
 | `build_cache` | `false` | allow setup-node's automatic package-manager cache (it turns itself on only when `package.json`'s `packageManager` or `devEngines.packageManager` names npm; yarn and pnpm do not auto-cache, so for them `build_cache` has no effect here). Off by default — see [Build cache](#build-cache) |
@@ -57,7 +58,8 @@ notable ones:
 If the worker binds R2, KV, D1 or Queues, the token needs Edit on those too — wrangler
 reconciles bindings as part of the deploy, so a token that can only write scripts fails
 *after* the script upload, leaving the worker live with stale bindings.
-`cloudflare_account_id` is optional when `wrangler.toml` sets `account_id`.
+`cloudflare_account_id` is optional when `wrangler.toml` sets `account_id`. Both are secrets, so both
+can be kept in a GitHub Environment — see [Running in a GitHub Environment](#running-in-a-github-environment).
 
 ### `node_version` defaults to 22, not to current LTS
 
@@ -79,6 +81,17 @@ watch_paths: |
 ```
 
 Include the caller workflow file itself if a change to it should force a deploy.
+
+**A refused or failed deploy is not remembered.** The diff is against the highest *other* `vX.Y.Z` tag, not
+against the last tag that was deployed. Say `v1.2.4` changes the worker and its deploy fails, expires, or is
+refused by an Environment's branch rule. `v1.2.5` does not touch the worker, so it skips, green, and the change
+never ships. This is true today for any failed deploy; Environment rules (see
+[below](#running-in-a-github-environment)) make it routine. Two ways out:
+
+- **Re-run the refused tag before the next one is pushed.** A re-run of `v1.2.4` deploys only while it is the
+  newest tag; once `v1.2.5` exists, `v1.2.4` is compared with `v1.2.5` and skips too.
+- **Leave `watch_paths` empty** on a caller whose Environment has rules. After a newer tag exists, only a run
+  with `watch_paths` empty ships the change.
 
 Three behaviours worth knowing, each covered by a step test:
 
@@ -139,12 +152,75 @@ jobs:
 `ref: ${{ inputs.tag }}` is empty on a tag push, which is exactly right — the workflow then
 falls back to the ref that triggered the run.
 
+## Running in a GitHub Environment
+
+Use `github_environment` when the Cloudflare token is kept in a GitHub Environment of the repository that
+calls, so that its reviewers, wait timers and branch rules apply to the deploy. A job that `uses:` a workflow
+cannot declare `environment:` itself, so the called job does. The Environment is always one of **the
+repository that calls**, never of this one. The same input exists on
+[`deploy-cloud-run`](deploy-cloud-run.md#running-in-a-github-environment), where the rules below are
+explained in full.
+
+```yaml
+jobs:
+  deploy-stage:
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloudflare-worker.yml@<tag>
+    with:
+      worker_directory: worker
+      wrangler_environment: staging
+      github_environment: stage
+    secrets:
+      cloudflare_api_token: ${{ secrets.STAGE_ONLY_CLOUDFLARE_TOKEN }}  # this name exists only in the Environment
+```
+
+**Two inputs, two meanings.** They may hold equal values, and that is normal; nothing refuses it.
+
+| Input | What it picks |
+|---|---|
+| `wrangler_environment` | a section of `wrangler.toml` (`wrangler deploy --env`): which worker, bindings and routes are deployed |
+| `github_environment` | where the job runs: which GitHub Environment's secrets, reviewers and branch rules apply |
+
+- **Empty (the default) = today's behaviour, exactly.** The job runs in no Environment. The job gets `null`,
+  not an empty name, because GitHub does not document what an empty name does.
+- **The branch or tag rule is compared with the ref that started the run.** A release by tag needs a tag rule
+  such as `v*`; a rule for `main` alone refuses it.
+- **Create the Environment first, with its rule** ([repos-environments](repos-environments.md)). GitHub
+  creates a missing or mistyped Environment with no rule and no secret, and nothing in the job can check:
+  the Environment exists by the time a step runs. What follows depends on the secret's name. Keep the token only in the Environment, under a name that no repository or organisation secret has. If one has that name, it can be used instead, and the deploy goes green with no reviewer and no branch rule (GitHub's precedence rule says the Environment's value wins only when it exists; this was not run). With no such secret, the token is empty and the deploy fails at Cloudflare's login, which is safe.
+- **GitHub's own deployment record is switched off** (`deployment: false`, as on `deploy-cloud-run`). An
+  Environment with a *custom protection-rule app* does not work with it: GitHub's documentation calls the two
+  "not compatible", and the job fails.
+- **Reviewers and wait timers apply before any step.** The job-level `if:` that skips bot pushes is evaluated
+  first, so a skipped job asks nobody. But `watch_paths` is read inside the job: an approval is asked even when
+  `watch_paths` would then skip the deploy.
+
+**No OIDC login is possible here.** This workflow grants only `contents: read`, so the job can ask for no
+identity token in any Environment. It needs a stored token, which is what `cloudflare_api_token` is.
+
+**Secrets arrive, variables do not.** The caller passes each secret by name, and GitHub documents that a secret
+passed by name arrives from the Environment even if it exists nowhere else. That is documented by GitHub, not
+run by us for this workflow. `cloudflare_api_token` is `required: true`, which checks only that the caller
+passes it, not that it has a value: an empty one fails at Cloudflare's login, not at the call. A `vars.X` under
+`with:` is read in the calling job, which is in no Environment, so it never comes from the Environment's
+variables. The account id is a secret here, so it can live in the Environment.
+
+**A dry run does not check the token.** In wrangler 4.42.0, read in its source, the login check is skipped
+under `--dry-run`, so a `dry_run: true` call is green with an empty token. The caller's lockfile picks the
+wrangler version, so for other versions this is expected, not read. Prove a token with a real deploy, `dry_run: false` and `watch_paths` empty,
+since a skipped deploy is also green without reading the token.
+
+**The `watch_paths` trap.** A refused deploy is not remembered: see [`watch_paths`](#watch_paths--skip-a-deploy-that-would-change-nothing)
+for the two ways out.
+
 ## Concurrency
 
 `cf-worker-deploy-<worker>-<env>`, **without** `cancel-in-progress`. Unlike a Pages build,
 cancelling here can interrupt wrangler mid-upload and leave the worker running against a
 half-applied set of bindings. A queued second deploy costs a minute; a half-applied one
 costs an incident.
+
+With `github_environment` set, a run waiting for approval holds the group (inferred, not observed). The next
+run waits behind it, and a third cancels the second, since a group keeps one pending run.
 
 ## Notes
 

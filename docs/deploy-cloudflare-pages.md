@@ -13,7 +13,7 @@ cannot hold deploy credentials, so those runs would only fail noisily.
 | Name | Kind | Default | Notes |
 |---|---|---|---|
 | `project_name` | input (req) | — | Cloudflare Pages project |
-| `account_id` | input (req) | — | Cloudflare account id — not a credential, pass a repo/org variable |
+| `account_id` | input (req) | — | Cloudflare account id — not a credential, pass a repo/org variable. A variable of a GitHub Environment does **not** arrive here — see [Running in a GitHub Environment](#running-in-a-github-environment) |
 | `working_directory` | input | `.` | build and deploy from here |
 | `build_command` | input | `npm ci && npm run build` | run in `working_directory` |
 | `install_command` | input | `''` | optional install run *before* `build_command`. Empty ⇒ today's behaviour (`build_command` installs too). Required by `cache_node_modules` |
@@ -34,6 +34,7 @@ cannot hold deploy credentials, so those runs would only fail noisily.
 | `smoke_expect` | input | `''` | newline-separated substrings that must all appear in the body |
 | `smoke_status` | input | `200` | status the request must return |
 | `smoke_attempts` / `smoke_interval_seconds` | input | `8` / `5` | bounded retry for propagation |
+| `github_environment` | input | `''` | the GitHub Environment of the **calling** repository the job runs in, so a token kept there reaches it. Empty ⇒ no Environment, exactly as before — see [Running in a GitHub Environment](#running-in-a-github-environment) |
 | `cloudflare_api_token` | **secret** (req) | — | needs `Cloudflare Pages: Edit` |
 
 ## Outputs
@@ -345,8 +346,56 @@ file inside `build_command`:
 
 Note you **cannot** put `environment: prod` on a job that calls a reusable
 workflow (GitHub allows only `name`, `uses`, `with`, `secrets`, `needs`, `if`,
-`permissions`), so GitHub environment-scoped variables cannot feed this workflow
-directly — they would need a marshalling job that outputs them.
+`permissions`), so GitHub environment-scoped *variables* cannot feed this workflow
+directly — they would need a marshalling job that outputs them. An Environment's
+*secrets* can reach the job: see [Running in a GitHub Environment](#running-in-a-github-environment).
+
+## Running in a GitHub Environment
+
+Use `github_environment` when the Cloudflare token is kept in a GitHub Environment of the repository that
+calls, so that its reviewers, wait timers and branch rules apply to the deploy. A job that `uses:` a workflow
+cannot declare `environment:` itself, so the called job does. The Environment is always one of **the
+repository that calls**, never of this one. The same input exists on
+[`deploy-cloud-run`](deploy-cloud-run.md#running-in-a-github-environment), where the rules below are
+explained in full.
+
+```yaml
+jobs:
+  deploy-stage:
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloudflare-pages.yml@<tag>
+    with:
+      project_name: my-site-stage
+      account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      github_environment: stage
+    secrets:
+      cloudflare_api_token: ${{ secrets.STAGE_ONLY_CLOUDFLARE_TOKEN }}  # this name exists only in the Environment
+```
+
+- **Empty (the default) = today's behaviour, exactly.** The job runs in no Environment. The job gets `null`,
+  not an empty name, because GitHub does not document what an empty name does.
+- **The branch or tag rule is compared with the ref that started the run.** A release by tag needs a tag rule
+  such as `v*`; a rule for `main` alone refuses it.
+- **Create the Environment first, with its rule** ([repos-environments](repos-environments.md)). GitHub
+  creates a missing or mistyped Environment with no rule and no secret, and nothing in the job can check:
+  the Environment exists by the time a step runs. What follows depends on the secret's name. Keep the token only in the Environment, under a name that no repository or organisation secret has. If one has that name, it can be used instead, and the deploy goes green with no reviewer and no branch rule (GitHub's precedence rule says the Environment's value wins only when it exists; this was not run). With no such secret, the token is empty and the deploy fails at Cloudflare's login, which is safe.
+- **GitHub's own deployment record is switched off** (`deployment: false`, as on `deploy-cloud-run`). An
+  Environment with a *custom protection-rule app* does not work with it: GitHub's documentation calls the two
+  "not compatible", and the job fails.
+- **Reviewers and wait timers apply before any step.** The job-level `if:` that skips bot pushes is evaluated
+  first, so a skipped job asks nobody.
+
+**No OIDC login is possible here.** This workflow grants only `contents: read`, so the job can ask for no
+identity token in any Environment. It needs a stored token, which is what `cloudflare_api_token` is.
+
+**The token arrives, a variable does not.** The caller passes the secret by name, and GitHub documents that a
+secret passed by name arrives from the Environment even if it exists nowhere else. That is documented by
+GitHub, not run by us for these two workflows. The required `account_id` is read under `with:`, in the calling
+job, which is in no Environment, so it comes from a repository or organisation variable, never from the
+Environment's.
+
+**A deploy waiting for approval and the concurrency group.** The group is the one in
+[Concurrency](#concurrency), with `cancel-in-progress: true`: a newer run of the same project and branch
+cancels one that is still waiting for approval. This is inferred from GitHub's rules, not observed.
 
 
 ## Smoke check
@@ -384,4 +433,6 @@ it would test the *previous* release and pass no matter what you shipped.
 ## Concurrency
 
 Keyed on `<project_name>-<branch>` with `cancel-in-progress: true` — a newer
-deploy of the same branch supersedes an in-flight one rather than racing it.
+deploy of the same branch supersedes an in-flight one rather than racing it. With
+`github_environment` set, that includes a run still waiting for approval (inferred, not
+observed): the newer run cancels it.
