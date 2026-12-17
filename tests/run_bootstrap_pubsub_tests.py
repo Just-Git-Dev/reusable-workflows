@@ -35,7 +35,7 @@ RAN = 0
 FORBIDDEN_SEEN = []
 
 STUB = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, urllib.parse
 D = os.environ["STUB_DIR"]
 who = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
@@ -165,7 +165,7 @@ while i < len(args):
         i += 1
     else:
         url = a; i += 1
-log({"tool": "curl", "method": method, "url": url, "body": data})
+log({"tool": "curl", "method": method, "url": url, "body": data, "argv": args})
 def reply(code, body):
     if out:
         open(out, "w").write(json.dumps(body))
@@ -186,6 +186,7 @@ if base.endswith(":testIamPermissions"):
 if ":getIamPolicy" in base or ":setIamPolicy" in base:
     res = base.split("/v1/projects/")[1].split(":")[0]            # P/topics/NAME
     _, kind, name = res.split("/")
+    name = urllib.parse.unquote(name)                             # the server decodes the address once
     store = S["topics" if kind == "topics" else "subs"]
     if name not in store:
         reply(404, {"error": {"code": 404, "message": "Resource not found", "status": "NOT_FOUND"}})
@@ -198,9 +199,30 @@ if ":getIamPolicy" in base or ":setIamPolicy" in base:
                 b.pop("condition", None)
         else:
             pol["version"] = 3
+        for g in S.get("glitch", []):
+            if g["match"] not in url:
+                continue
+            seen = S.setdefault("gl_seen", {})
+            n = seen.get(g["match"] + g["mode"], 0)
+            seen[g["match"] + g["mode"]] = n + 1
+            save()
+            if n < g.get("skip", 0):
+                continue
+            if g["mode"] == "cut":                  # the headers arrived, the body did not: curl exits 18
+                sys.stdout.write("200")
+                sys.exit(18)
+            if g["mode"] == "empty":                # 200 and an empty body
+                open(out, "w").write("")
+                sys.stdout.write("200")
+                sys.exit(0)
+            if g["mode"] == "noetag":
+                pol.pop("etag", None)
+            if g["mode"] == "cond":
+                pol.setdefault("bindings", []).append({"role": "roles/pubsub.publisher", "members": ["user:late@example.com"],
+                                                       "condition": {"title": "t", "expression": "true"}})
         reply(200, pol)
     new = json.loads(data)["policy"]
-    if new.get("etag") != cur["etag"]:
+    if "etag" in new and new["etag"] != cur["etag"]:     # no etag = overwrite, as the real service does
         reply(409, {"error": {"code": 409, "message": "concurrent policy changes", "status": "ABORTED"}})
     old = {m for b in cur.get("bindings", []) for m in b.get("members", [])}
     for b in new.get("bindings", []):
@@ -218,6 +240,9 @@ if ":getIamPolicy" in base or ":setIamPolicy" in base:
     if not S.get("swallow_policy"):
         S["counter"] = S.get("counter", 0) + 1
         new["etag"] = f"E{S['counter']}"
+        if S.get("cond_after"):
+            new.setdefault("bindings", []).append({"role": "roles/pubsub.publisher", "members": ["user:late@example.com"],
+                                                   "condition": {"title": "t", "expression": "true"}})
         S["policies"][pk] = new
     save()
     reply(200, new)
@@ -323,7 +348,7 @@ class World:
                   "GCP_PROJECT": self.project, "SERVICE_URLS": json.dumps(self.urls), "SERVICE_ACCOUNT": SA,
                   "DRY_RUN": "false", "PUBSUB_RETRY_SLEEP_SECONDS": "0", "CHECKOUT_REF": ""})
         e.update(extra or {})
-        return e
+        return {k: v for k, v in e.items() if v is not None}       # a value of None removes the variable
 
     def run(self, manifest=None, dry=False, env=None, steps=(S_PATH, S_VALIDATE, S_CONVERGE), keep_manifest=False):
         """Run the steps in order, stop at the first failure. Returns rc, out, calls, outputs, summary."""
@@ -577,7 +602,7 @@ def empty_cases():
     r16 = w16.run(FULL)
 
     def norm(r, proj, num, host):
-        t = json.dumps([c for c in r["calls"] if is_write(c)])
+        t = json.dumps([{k: v for k, v in c.items() if k != "argv"} for c in r["calls"] if is_write(c)])   # argv holds temp paths
         return t.replace(proj, "PROJ").replace(f"service-{num}", "service-NUM").replace(host, "HOST")
     a, b = norm(r, PROJECT, NUMBER, "worker-abc"), norm(r16, "proj-prod2", "999999999999", "worker-xyz")
     a = re.sub(r"E\d+", "E", a)
@@ -909,7 +934,6 @@ def read_cases():
         w.save()
         r = w.run(FULL)
         check(f"11/20: {label}", r["rc"] == 1 and msg in r["out"] and not writes(r), (r["rc"], r["out"][-400:]))
-    check("20: Google's error text is printed after the message", "PERMISSION_DENIED" in r["out"] or True)
     w = World()
     w.state["fail"] = {"pubsub topics describe orders.poke": {"stderr": "ERROR: PERMISSION_DENIED: nope", "rc": 1}}
     w.save()
@@ -1206,10 +1230,266 @@ def signer_cases():
     check("60m equals 1h: no write", r["rc"] == 0 and not writes(r), r["out"][-300:])
 
 
+# ---------------------------------------------------------------------------------- cases 25 to 31 (review fixes)
+OTHER_PUB = "serviceAccount:other-app@other-proj.iam.gserviceaccount.com"
+OP = "topics/orders.poke"
+
+
+def shared_policy_world():
+    """orders.poke is live with another app as publisher and an ops group as admin; api-run is missing (a grant is due)."""
+    w = converged()
+    w.state["policies"][OP] = {"etag": "X7", "bindings": [
+        {"role": PUB, "members": [OTHER_PUB]},
+        {"role": "roles/pubsub.admin", "members": ["group:ops@example.com"]}]}
+    w.save()
+    return w
+
+
+def policy_writes(r):
+    return [c for c in writes(r) if c["tool"] == "curl"]
+
+
+def cut_read_cases():
+    for mode in ("cut", "empty", "noetag"):
+        for skip, where in ((0, "the plan read"), (1, "the read just before the grant")):
+            w = shared_policy_world()
+            before = json.dumps(w.state["policies"][OP], sort_keys=True)
+            w.state["glitch"] = [{"match": f"{OP}:getIamPolicy", "mode": mode, "skip": skip}]
+            w.state["gl_seen"] = {}
+            w.save()
+            r = w.run(FULL)
+            check(f"25: {mode} at {where}: the run fails, names the policy, and writes nothing",
+                  r["rc"] == 1 and "could not read the access policy of topic orders.poke" in r["out"] and not writes(r),
+                  (r["rc"], r["out"][-400:], [wdesc(c) for c in writes(r)]))
+            check(f"25: {mode} at {where}: the other publisher and the admin group are still there",
+                  json.dumps(w.state["policies"][OP], sort_keys=True) == before, w.state["policies"][OP])
+            check(f"25: {mode} at {where}: no 'match the manifest' line", "match the manifest" not in r["out"], r["out"][-300:])
+    w = shared_policy_world()
+    w.state["glitch"] = [{"match": f"{OP}:getIamPolicy", "mode": "cut", "skip": 0}]
+    w.state["gl_seen"] = {}
+    w.save()
+    r = w.run(FULL)
+    check("25: a cut-off answer is reported as HTTP 0", "(HTTP 0)" in r["out"], r["out"][-300:])
+    w = shared_policy_world()
+    w.state["glitch"] = [{"match": f"{OP}:getIamPolicy", "mode": "empty", "skip": 0}]
+    w.state["gl_seen"] = {}
+    w.save()
+    r = w.run(FULL)
+    check("25: a 200 with an empty body is a failed read (HTTP 200, no data), not an empty policy",
+          r["rc"] == 1 and "access policy of topic orders.poke (HTTP 200)" in r["out"] and "no etag" not in r["out"], r["out"][-300:])
+    w = shared_policy_world()
+    w.state["glitch"] = [{"match": f"{OP}:getIamPolicy", "mode": "noetag", "skip": 0}]
+    w.state["gl_seen"] = {}
+    w.save()
+    r = w.run(FULL)
+    check("25: a policy without an etag is named as such", "no etag" in r["out"], r["out"][-300:])
+    # the stub overwrites like the real service when a write has no etag: the tests above would show the loss
+    w = shared_policy_world()
+    r = w.run(FULL)
+    got = w.state["policies"][OP]["bindings"]
+    check("25: the happy path keeps the other publisher and the admin group, and sends the etag it read",
+          r["rc"] == 0 and any(b["role"] == PUB and OTHER_PUB in b["members"] for b in got)
+          and any(b["role"] == "roles/pubsub.admin" for b in got)
+          and [json.loads(c["body"])["policy"].get("etag") for c in policy_writes(r)] == ["X7"], (r["out"][-300:], got))
+
+
+def grant_edge_cases():
+    # S9 / M13: a live policy that has other bindings but none for our role
+    w = converged()
+    w.state["policies"][OP] = {"etag": "X8", "bindings": [
+        {"role": "roles/pubsub.viewer", "members": ["user:viewer@example.com"]},
+        {"role": "roles/pubsub.admin", "members": ["group:ops@example.com"]}]}
+    w.save()
+    r = w.run(FULL)
+    got = w.state["policies"][OP]["bindings"]
+    check("27: a grant on a policy with only other roles keeps them", r["rc"] == 0
+          and {b["role"] for b in got} == {PUB, "roles/pubsub.viewer", "roles/pubsub.admin"}, (r["out"][-300:], got))
+    # a condition that appears between the plan read and the grant (M02)
+    w = converged()
+    w.state["policies"][OP]["bindings"][0]["members"].remove(f"serviceAccount:{sa('api-run')}")
+    w.state["glitch"] = [{"match": f"{OP}:getIamPolicy", "mode": "cond", "skip": 1}]
+    w.state["gl_seen"] = {}
+    w.save()
+    r = w.run(FULL)
+    check("30: a condition that appears before the grant stops the grant", r["rc"] == 1 and not writes(r)
+          and "uses a conditional line" in r["out"], (r["out"][-300:], [wdesc(c) for c in writes(r)]))
+    # the read-back refuses what the first read refuses (M18)
+    w = converged()
+    w.state["policies"][OP]["bindings"][0]["members"].remove(f"serviceAccount:{sa('api-run')}")
+    w.state["cond_after"] = True
+    w.save()
+    r = w.run(FULL)
+    check("30: the read-back finds a conditional line the write left", r["rc"] == 1
+          and "read-back differs from the manifest" in r["out"] and "conditional line" in r["out"], r["out"][-400:])
+    # 409 (M03): fails at once, a re-run converges
+    w = converged()
+    w.state["policies"][OP]["bindings"][0]["members"].remove(f"serviceAccount:{sa('api-run')}")
+    w.state["set_error"] = {"code": 409, "message": "concurrent policy changes"}
+    w.save()
+    r = w.run(FULL)
+    check("29: a 409 fails at once, is not retried and is not a success", r["rc"] == 1 and len(policy_writes(r)) == 1
+          and "(HTTP 409)" in r["out"] and "read back:" not in r["out"], (r["rc"], r["out"][-300:]))
+    w.state["set_error"] = None
+    w.save()
+    r = w.run(FULL)
+    check("29: the re-run after a 409 converges", r["rc"] == 0 and len(policy_writes(r)) == 1
+          and f"serviceAccount:{sa('api-run')}" in policy_members(w, OP, PUB), r["out"][-300:])
+    # S7: Google names another member as unknown
+    w = converged()
+    w.state["policies"][OP]["bindings"][0]["members"].remove(f"serviceAccount:{sa('api-run')}")
+    w.state["set_error"] = {"code": 400, "message": "Service account old-gone@x.iam.gserviceaccount.com does not exist."}
+    w.save()
+    r = w.run(FULL)
+    check("29: 'does not exist' about another member: no wait, Google's text is printed",
+          r["rc"] == 1 and len(policy_writes(r)) == 1 and "waiting for" not in r["out"]
+          and "old-gone@x.iam.gserviceaccount.com does not exist" in r["out"] and "is still unknown" not in r["out"], r["out"][-400:])
+    # S7: Google's last text ends the wait message
+    w = World()
+    w.state["unknown"] = {sa("api-run"): 10**6}
+    w.save()
+    r = w.run(FULL)
+    check("29: the wait message ends with Google's text", r["rc"] == 1
+          and f"Service account {sa('api-run')} does not exist." in r["out"].split("is still unknown")[-1], r["out"][-400:])
+    # M04 / M05: the real run waits 20 s between tries (sleep is replaced, the value is logged)
+    w = World()
+    site = w.t / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(
+        "import os, time\n_p = os.environ.get('SLEEP_LOG')\nif _p:\n    time.sleep = lambda n: open(_p, 'a').write(str(n) + '\\n')\n")
+    w.state["unknown"] = {sa("api-run"): 3}
+    w.save()
+    log = w.t / "sleeps.txt"
+    r = w.run(FULL, env={"PYTHONPATH": str(site), "SLEEP_LOG": str(log), "PUBSUB_RETRY_SLEEP_SECONDS": None})
+    got = log.read_text().split() if log.exists() else []
+    check("29: with no override, the wait is 20 seconds, once per failed try", r["rc"] == 0 and got == ["20", "20", "20"], (got, r["out"][-200:]))
+
+
+def listing_cases():
+    # S1: unwrapped push whose noWrapper is an empty object
+    w = converged()
+    w.state["subs"]["worker-orders-poke"]["pushConfig"]["noWrapper"] = {}
+    w.save()
+    r = w.run(FULL)
+    check("26: noWrapper as an empty object is unwrapped push and is refused", r["rc"] == 1 and not writes(r)
+          and "subscription worker-orders-poke uses unwrapped push, which this workflow does not manage" in r["out"], r["out"][-300:])
+    # S2: a topic of another project with the same id
+    w = converged()
+    w.state["subs"]["worker-orders-poke"]["topic"] = "projects/old-project/topics/orders.poke"
+    w.save()
+    r = w.run(FULL)
+    check("26: a subscription on another project's topic of the same id is refused, with the full path", r["rc"] == 1 and not writes(r)
+          and "topic is projects/old-project/topics/orders.poke and the manifest says orders.poke" in r["out"], r["out"][-300:])
+    w = converged()
+    w.state["subs"]["worker-orders-poke"]["deadLetterPolicy"]["deadLetterTopic"] = "projects/other-proj/topics/orders.poke.dead"
+    w.save()
+    r = w.run(FULL, dry=True)
+    check("26: dead-lettering to another project's topic of the same id is an update", r["rc"] == 0 and r["outputs"].get("pending") == "1"
+          and "dead_letter projects/other-proj/topics/orders.poke.dead x5 -> orders.poke.dead x5" in r["out"], r["out"][-400:])
+    # S4: a percent sign in an id is encoded in the address
+    m = mf()
+    m["topics"][2]["name"] = "orders%2Epoke2"
+    m["subscriptions"] = []
+    w = World()
+    r = w.run(m)
+    urls = [c["url"] for c in r["calls"] if c["tool"] == "curl" and "orders" in c["url"] and "poke2" in c["url"]]
+    check("26: a % in an id is encoded again in the policy address, and the grant lands on that topic",
+          r["rc"] == 0 and urls and all("/topics/orders%252Epoke2:" in u for u in urls)
+          and policy_members(w, "topics/orders%2Epoke2", PUB) == [f"serviceAccount:{sa('worker-run')}"], (r["out"][-300:], urls))
+    # S5: a subscriber on a topic, a publisher on a subscription
+    w = converged()
+    w.state["policies"][OP]["bindings"].append({"role": SUB, "members": ["allUsers"]})
+    w.state["policies"]["subscriptions/orders-poke-dead-review"]["bindings"].append({"role": PUB, "members": ["user:eve@example.com"]})
+    w.save()
+    r = w.run(FULL)
+    check("27: a subscriber on a topic and a publisher on a subscription are reported and kept",
+          r["rc"] == 0 and not writes(r) and "::warning::topic orders.poke: allUsers holds roles/pubsub.subscriber but is not in the manifest" in r["out"]
+          and "::warning::subscription orders-poke-dead-review: user:eve@example.com holds roles/pubsub.publisher but is not in the manifest" in r["out"]
+          and "2 not in the manifest" in r["out"], r["out"][-500:])
+
+
+def message_cases():
+    # S3: after a write, a failed read does not say nothing was written
+    for label, match, skip in (("a read before a grant", "topics/order.cancelled:getIamPolicy", 0),
+                               ("the read-back", "subscriptions/orders-poke-dead-review:getIamPolicy", 1)):
+        w = World()
+        w.state["glitch"] = [{"match": match, "mode": "cut", "skip": skip}]
+        w.state["gl_seen"] = {}
+        w.save()
+        r = w.run(FULL)
+        check(f"28: {label} fails after writes: 'Earlier writes stay', never 'Nothing was written.'", r["rc"] == 1 and writes(r)
+              and "Earlier writes stay; re-run to pick up where it stopped." in r["out"] and "Nothing was written." not in r["out"], r["out"][-500:])
+    w = World()
+    w.state["fail"] = {"projects describe": {"stderr": "ERROR: PERMISSION_DENIED", "rc": 1}}
+    w.save()
+    r = w.run(FULL)
+    check("28: a failed read before any write still says 'Nothing was written.'", r["rc"] == 1 and "Nothing was written." in r["out"], r["out"][-300:])
+    # S6: the old value is in the log before the write, with a query string cut off
+    w = converged()
+    w.state["subs"]["worker-orders-poke"]["pushConfig"]["pushEndpoint"] = "https://worker-abc.example.run.app/old?token=SECRET9"
+    w.state["fail"] = {"pubsub subscriptions update": {"stderr": "ERROR: boom", "rc": 1}}
+    w.save()
+    r = w.run(FULL)
+    want = ("will update subscription worker-orders-poke (endpoint https://worker-abc.example.run.app/old?... -> "
+            "https://worker-abc.example.run.app/pubsub/poke)")
+    check("28: a real run prints the old and the new value before the write, even when the write fails", r["rc"] == 1
+          and want in lines(r), r["out"][-500:])
+    check("28: the query string of the old endpoint is in no log line and not in the summary", "SECRET9" not in r["out"] and "SECRET9" not in r["summary"], r["out"][-300:])
+    w.state["fail"] = {}
+    w.save()
+    r = w.run(FULL)
+    ls = lines(r)
+    check("28: the 'will' line comes before the 'updated' line", want in ls and any(l.startswith("updated subscription worker-orders-poke") for l in ls)
+          and ls.index(want) < next(i for i, l in enumerate(ls) if l.startswith("updated subscription worker-orders-poke")), r["out"][-500:])
+    # minor: NOT_FOUND inside a topic name is not "not found"
+    m = mf()
+    m["topics"][0]["name"] = "NOT_FOUND.events"
+    m["subscriptions"] = []
+    w = World()
+    w.state["fail"] = {"pubsub topics describe NOT_FOUND.events": {"stderr": "ERROR: (gcloud.pubsub.topics.describe) PERMISSION_DENIED: no access to topic NOT_FOUND.events", "rc": 1}}
+    w.save()
+    r = w.run(m, dry=True)
+    check("20: the word NOT_FOUND inside a topic name does not mean 'create'", r["rc"] == 1 and "would create topic NOT_FOUND.events" not in r["out"]
+          and "could not read topic NOT_FOUND.events" in r["out"], r["out"][-300:])
+
+
+def secret_cases():
+    for label, fail in (("a good run", {}), ("a failed run", {"topics/order.created:getIamPolicy": 500})):
+        w = converged() if fail else World()
+        w.state["http"] = fail
+        w.save()
+        r = w.run(FULL)
+        argv = json.dumps([c.get("argv") for c in r["calls"] if c["tool"] == "curl"])
+        left = [p.name for p in (w.t / "rt").iterdir() if p.name.startswith("pubsub-hdr-")]
+        check(f"30: {label}: the token is in no curl argument, no output line and no summary",
+              "tok-SECRET-123" not in argv and "tok-SECRET-123" not in r["out"] and "tok-SECRET-123" not in r["summary"], argv[:200])
+        check(f"30: {label}: the token file is removed", not left, left)
+        check(f"30: {label}: curl was called (so the checks above looked at something)", len([c for c in r["calls"] if c["tool"] == "curl"]) > 3, len(r["calls"]))
+
+
+def input_cases():
+    def one(name, raw=None, manifest=None, msg="is not valid YAML"):
+        w = World()
+        if raw is not None:
+            p = w.t / "work" / MANIFEST
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(raw)
+        r = w.run(manifest, dry=True, keep_manifest=raw is not None)
+        check(f"31: {name}", r["rc"] == 1 and not r["calls"] and "Traceback" not in r["out"] and msg in r["out"] and "::error::" in r["out"],
+              (r["rc"], r["out"][:300]))
+    m = mf()
+    m["topics"][0]["name"] = "orders.poke\n"
+    one("a trailing newline in a topic id", manifest=m, msg="'orders.poke ' is not a valid id")
+    one("a list used as a key", raw="version: 1\ntopics:\n  - name: abc\n? [a, b]\n: c\n")
+    one("an impossible date", raw="version: 1\ntopics:\n  - name: abc\nwhen: 2020-13-45\n")
+    one("very deep nesting", raw="version: 1\nx: " + "[" * 4000 + "\n")
+    one("a number with a leading zero", raw=dump(FULL).replace("ack_deadline_seconds: 60", "ack_deadline_seconds: 0100"))
+
+
 def main():
     wiring()
     for fn in (empty_cases, doc_example, validation_cases, closed_list_cases, policy_cases, permission_cases, read_cases,
-               fixed_cases, clear_cases, wait_cases, readback_cases, signer_cases):
+               fixed_cases, clear_cases, wait_cases, readback_cases, signer_cases, cut_read_cases, grant_edge_cases,
+               listing_cases, message_cases, secret_cases, input_cases):
         try:
             fn()
         except (SystemExit, Exception) as e:

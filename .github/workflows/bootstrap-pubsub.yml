@@ -239,6 +239,17 @@ jobs:
 
           Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_map)
 
+
+          def construct_int(loader, node):
+              # YAML 1.1 reads 0100 as octal 64: a leading zero is refused, not converted
+              if re.fullmatch(r"[-+]?0[0-9_]+", node.value):
+                  raise yaml.constructor.ConstructorError(None, None, f"the number '{node.value}' has a leading zero: write it without",
+                                                          node.start_mark)
+              return yaml.SafeLoader.construct_yaml_int(loader, node)
+
+
+          Loader.add_constructor("tag:yaml.org,2002:int", construct_int)
+
           doc = None
           if path_ok:
               try:
@@ -253,6 +264,9 @@ jobs:
                   bad("", "is not UTF-8")
               except yaml.YAMLError as e:
                   bad("", "is not valid YAML: " + str(e).splitlines()[0])
+              except (ValueError, TypeError, RecursionError) as e:
+                  # an impossible date, a list used as a key, nesting too deep for the parser
+                  bad("", "is not valid YAML: " + (str(e).splitlines() or [type(e).__name__])[0])
               except OSError:
                   bad("", "not found in the checkout")
 
@@ -525,10 +539,12 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import re
           import subprocess
           import sys
           import tempfile
           import time
+          import urllib.parse
 
           PROJECT = os.environ["GCP_PROJECT"]
           SERVICE_ACCOUNT = os.environ["SERVICE_ACCOUNT"]
@@ -580,6 +596,28 @@ jobs:
                   return default
 
 
+          def nothing_or_earlier():
+              """The ending of a failed-read message: true before the first write, a warning after it."""
+              if STATE["wrote"]:
+                  return "Earlier writes stay; re-run to pick up where it stopped."
+              return "Nothing was written."
+
+
+          def clip(url):
+              """A live push address or audience without its query string: an old one may hold a secret token there."""
+              return url.split("?", 1)[0] + "?..." if isinstance(url, str) and "?" in url else url
+
+
+          def full_topic(name):
+              return f"projects/{PROJECT}/topics/{name}"
+
+
+          def topic_text(path):
+              """A topic of this project by its id, a topic of another project by its full path."""
+              pre = full_topic("")
+              return path[len(pre):] if str(path).startswith(pre) else path
+
+
           def sh(cmd):
               p = subprocess.run(cmd, capture_output=True, text=True)
               return p.returncode, p.stdout, p.stderr
@@ -625,13 +663,17 @@ jobs:
                       code = int(code.strip())
                   except ValueError:
                       code = 0
+                  # an answer cut off after its headers prints a code but curl exits non-zero: no answer arrived
+                  if rc != 0:
+                      code = 0
                   raw = ""
                   if os.path.exists(outp):
                       with open(outp) as f:
                           raw = f.read()
                       os.unlink(outp)
+                  # an empty body is no data, never an empty object
                   try:
-                      data = json.loads(raw) if raw.strip() else {}
+                      data = json.loads(raw) if raw.strip() else None
                   except ValueError:
                       data = None
                   return code, data, raw
@@ -686,20 +728,23 @@ jobs:
                   except ValueError:
                       d = None
                   if not isinstance(d, dict):
-                      raise Fatal(f"could not read {what} {name}. Nothing was written.\nan answer that is not a JSON object")
+                      raise Fatal(f"could not read {what} {name}. {nothing_or_earlier()}\nan answer that is not a JSON object")
                   return d
               # gcloud exits 1 for every error: only NOT_FOUND on its error output means "not there"
-              if "NOT_FOUND" in err:
+              if re.search(r"^ERROR: (\([^)]*\) )?NOT_FOUND:", err, re.M):
                   return None
-              raise Fatal(f"could not read {what} {name}. Nothing was written.\n{err.strip()}")
+              raise Fatal(f"could not read {what} {name}. {nothing_or_earlier()}\n{err.strip()}")
 
 
           def read_policy(rest, kind, name):
-              url = f"{PS}/{kind}s/{name}:getIamPolicy?options.requestedPolicyVersion=3"
+              url = f"{PS}/{kind}s/{urllib.parse.quote(name, safe='')}:getIamPolicy?options.requestedPolicyVersion=3"
               code, data, raw = rest.call("GET", url)
               if code != 200 or not isinstance(data, dict):
-                  raise Fatal(f"could not read the access policy of {kind} {name} (HTTP {code}). Nothing was written.\n"
+                  raise Fatal(f"could not read the access policy of {kind} {name} (HTTP {code}). {nothing_or_earlier()}\n"
                               + err_text(data, raw))
+              # without the etag Google lets a write overwrite the whole policy: a policy with none is never used
+              if not data.get("etag"):
+                  raise Fatal(f"could not read the access policy of {kind} {name}: the answer has no etag. {nothing_or_earlier()}")
               return data
 
 
@@ -731,18 +776,20 @@ jobs:
               for name, d in live["topics"].items():
                   if d is None:
                       continue
+                  # an object counts when it is there, even as {} (proto3 JSON keeps a set, empty message as {})
                   for key, feat in (("schemaSettings", "a schema"), ("kmsKeyName", "its own encryption key"),
                                     ("ingestionDataSourceSettings", "an ingestion source")):
-                      if d.get(key):
+                      if d.get(key) is not None and d.get(key) != "":
                           out.append(f"topic {name} uses {feat}, which this workflow does not manage")
               for name, d in live["subs"].items():
                   if d is None:
                       continue
                   pc = d.get("pushConfig") or {}
                   for ok, feat in ((d.get("filter"), "a message filter"), (d.get("messageTransforms"), "message transforms"),
-                                   (pc.get("noWrapper"), "unwrapped push"), (d.get("bigqueryConfig"), "export to BigQuery"),
-                                   (d.get("cloudStorageConfig"), "export to Cloud Storage"),
-                                   (d.get("bigtableConfig"), "export to Bigtable"),
+                                   (pc.get("noWrapper") is not None, "unwrapped push"),
+                                   (d.get("bigqueryConfig") is not None, "export to BigQuery"),
+                                   (d.get("cloudStorageConfig") is not None, "export to Cloud Storage"),
+                                   (d.get("bigtableConfig") is not None, "export to Bigtable"),
                                    (d.get("enableExactlyOnceDelivery"), "exactly-once delivery"),
                                    (d.get("detached"), "a detached subscription")):
                       if ok:
@@ -765,7 +812,7 @@ jobs:
               rp = d.get("retryPolicy")
               dl = d.get("deadLetterPolicy")
               return {
-                  "topic": str(d.get("topic", "")).split("/")[-1],
+                  "topic": str(d.get("topic", "")),
                   "push": bool(pc.get("pushEndpoint")),
                   "endpoint": pc.get("pushEndpoint"),
                   "signer": (oidc or {}).get("serviceAccountEmail") if oidc else None,
@@ -775,7 +822,7 @@ jobs:
                   "retention": dsecs(d.get("messageRetentionDuration", "604800s"), 604800),
                   "expires": (d.get("expirationPolicy") or {}).get("ttl"),
                   "retry": (dsecs(rp.get("minimumBackoff", "10s"), 10), dsecs(rp.get("maximumBackoff", "600s"), 600)) if rp else None,
-                  "dead": (str(dl.get("deadLetterTopic", "")).split("/")[-1], dl.get("maxDeliveryAttempts", 5)) if dl else None,
+                  "dead": (str(dl.get("deadLetterTopic", "")), dl.get("maxDeliveryAttempts", 5)) if dl else None,
               }
 
 
@@ -824,6 +871,7 @@ jobs:
                   if t["name"] in dead_topics:
                       wanted.append("serviceAccount:" + agent)
                   grants("topic", t["name"], PUB, wanted)
+                  grants("topic", t["name"], SUB, [])         # a subscriber on a topic can attach a subscription and read
               for s in man["subscriptions"]:
                   d = live["subs"][s["name"]]
                   push = s["push"]
@@ -841,7 +889,7 @@ jobs:
                                    "signer": signer if push else None})
                       continue
                   lv = live_sub(d)
-                  for setting, have, want in (("topic", lv["topic"], s["topic"]),
+                  for setting, have, want in (("topic", topic_text(lv["topic"]), s["topic"]),
                                               ("ordering", str(lv["ordering"]).lower(), str(s["ordering"]).lower()),
                                               ("delivery", "push" if lv["push"] else "pull", "push" if push else "pull")):
                       if have != want:
@@ -860,13 +908,13 @@ jobs:
                   if push and lv["push"]:
                       changed = []
                       if lv["endpoint"] != endpoint:
-                          diffs.append(f"endpoint {lv['endpoint']} -> {endpoint}")
+                          diffs.append(f"endpoint {clip(lv['endpoint'])} -> {endpoint}")
                           changed.append("endpoint")
                       if lv["signer"] != signer:
                           diffs.append(f"signer {signer_text(lv['signer'])} -> {push['signer']}")
                           changed.append("signer")
                       if lv["signer"] is not None and lv["audience"] != audience:
-                          diffs.append(f"audience {lv['audience']} -> {audience}")
+                          diffs.append(f"audience {clip(lv['audience'])} -> {audience}")
                           changed.append("audience")
                       if changed:
                           groups["push"] = True
@@ -880,10 +928,10 @@ jobs:
                       diffs.append(f"retry {old} -> {new}")
                       groups["retry"] = True
                   dl = s["dead_letter"]
-                  want_dead = (dl["topic"], dl["attempts"]) if dl else None
+                  want_dead = (full_topic(dl["topic"]), dl["attempts"]) if dl else None
                   if lv["dead"] != want_dead:
-                      old = f"{lv['dead'][0]} x{lv['dead'][1]}" if lv["dead"] else "none"
-                      new = f"{want_dead[0]} x{want_dead[1]}" if want_dead else "none"
+                      old = f"{topic_text(lv['dead'][0])} x{lv['dead'][1]}" if lv["dead"] else "none"
+                      new = f"{topic_text(want_dead[0])} x{want_dead[1]}" if want_dead else "none"
                       diffs.append(f"dead_letter {old} -> {new}")
                       groups["dead"] = True
                   if diffs:
@@ -897,6 +945,7 @@ jobs:
                   if s["dead_letter"]:
                       wanted.append("serviceAccount:" + agent)
                   grants("subscription", s["name"], SUB, wanted)
+                  grants("subscription", s["name"], PUB, [])
               live["refuse"], live["warn"], live["notmine"] = refuse, warn, notmine
               return plan
 
@@ -1006,7 +1055,7 @@ jobs:
           def write_grant(rest, it, agent):
               kind, name = it["resource"]
               member, role = it["member"], it["role"]
-              base = f"{PS}/{kind}s/{name}"
+              base = f"{PS}/{kind}s/{urllib.parse.quote(name, safe='')}"
               pol = read_policy(rest, kind, name)
               for b in pol.get("bindings", []) or []:
                   if b.get("condition") or "_withcond_" in str(b.get("role", "")):
@@ -1022,12 +1071,16 @@ jobs:
                   pol["bindings"].append({"role": role, "members": [member]})
               pol["version"] = 3
               email = member.split(":", 1)[1] if ":" in member else member
+              text = ""
+              STATE["wrote"] = True       # from the first call on, a write may have been applied
               for n in range(1, TRIES + 1):
                   code, data, raw = rest.call("POST", f"{base}:setIamPolicy", {"policy": pol})
                   if code == 200:
                       return
                   text = err_text(data, raw)
-                  if "does not exist" not in raw and "does not exist" not in text:
+                  # wait only when Google says THIS member is unknown: an old line of the same policy that no longer
+                  # exists cannot be fixed by waiting
+                  if "does not exist" not in raw + text or email not in raw + text:
                       raise Fatal(f"could not grant {role} on {kind} {name} to {email} (HTTP {code}). Earlier writes stay; re-run to "
                                   f"pick up where it stopped.\n{text}")
                   if n == TRIES:
@@ -1037,8 +1090,8 @@ jobs:
                   time.sleep(SLEEP)
               if agent and email == agent:
                   raise Fatal(f"Google's Pub/Sub agent {email} does not exist in {PROJECT}. Re-running may not create it. An owner runs: "
-                              f"gcloud beta services identity create --service=pubsub.googleapis.com --project={PROJECT}. Then re-run.")
-              raise Fatal(f"{email} is still unknown after {TRIES} tries, 20 s apart (7 minutes). A new account can need longer: re-run.")
+                              f"gcloud beta services identity create --service=pubsub.googleapis.com --project={PROJECT}. Then re-run.\n{text}")
+              raise Fatal(f"{email} is still unknown after {TRIES} tries, 20 s apart (7 minutes). A new account can need longer: re-run.\n{text}")
 
 
           # ---------------------------------------------------------------------------------- the run
@@ -1048,7 +1101,7 @@ jobs:
                   rc, out, err = sh(["gcloud", "projects", "describe", PROJECT, "--format=value(projectNumber)"])
                   number = out.strip()
                   if rc != 0 or not number.isdigit():
-                      raise Fatal(f"could not read project {PROJECT}. Nothing was written.\n{err.strip()}")
+                      raise Fatal(f"could not read project {PROJECT}. {nothing_or_earlier()}\n{err.strip()}")
               return live_of(rest, man, number)
 
 
@@ -1070,6 +1123,9 @@ jobs:
               for it in plan:
                   if DRY or it["action"] == "unchanged":
                       say(render(it, DRY))
+                  else:
+                      # the old value is in the log before it is replaced, in case a write fails half way
+                      say(render(it, True).replace("would ", "will ", 1))
               say(f"examined {n_topics} topics, {n_subs} subscriptions, {n_grants} grants: {c['create']} to create, {c['update']} to "
                   f"update, {c['grant']} to grant, {len(live['notmine'])} not in the manifest")
               pending = c["create"] + c["update"] + c["grant"]
@@ -1080,6 +1136,7 @@ jobs:
               for it in plan:
                   if it["action"] == "unchanged":
                       continue
+                  STATE["wrote"] = True       # from the first call on, a write may have been applied
                   if it["kind"] == "topic":
                       write_topic(it)
                   elif it["kind"] == "subscription":

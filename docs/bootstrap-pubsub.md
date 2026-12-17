@@ -141,6 +141,7 @@ problem stops the run with exit 1, and nothing has been called. Each line starts
 | Rule | Message after the item |
 |---|---|
 | the file exists and is one YAML mapping | `not found in the checkout` / `is not a YAML mapping` |
+| the file is valid YAML: no list or mapping as a key, no impossible date, no very deep nesting, no whole number with a leading zero (`0100` is octal 64 in YAML 1.1, so it is refused) | `is not valid YAML: <reason>` |
 | `version` is `1` | `version must be 1` |
 | only the keys listed above, at every level | `unknown key '<key>'` |
 | a required key is present and has the right type | `<key> is required` / `<key> must be a <type>` |
@@ -198,7 +199,9 @@ job of whoever owns the service's access, for example the register's `invokers` 
 
 - **Never deletes** a topic, a subscription, a message or a grant. Something removed from the manifest
   stays live. A publisher or subscriber that is live on a declared topic or subscription but not in
-  the manifest is reported with a `::warning::` and left alone; remove it by hand.
+  the manifest is reported with a `::warning::` and left alone; remove it by hand. Both roles are looked
+  at on both kinds: a subscriber on a topic is reported too (that role lets its holder attach a
+  subscription and so read every message), and so is a publisher on a subscription.
 - **Never looks for undeclared topics or subscriptions.** Its account cannot list them.
 - **Never recreates.** See [fixed settings](#settings-fixed-at-creation).
 - **Never publishes**, pulls or acknowledges a message.
@@ -217,22 +220,35 @@ job of whoever owns the service's access, for example the register's `invokers` 
    subscription and access policy. Build the plan. "Not found" means "create it": `gcloud` exits 1 for
    every error, so this is only an exit code other than 0 **and** `NOT_FOUND` on its error output. Any
    other failed read stops the run: `could not read <resource>. Nothing was written.`, then Google's error.
+   Only `NOT_FOUND:` straight after the `ERROR: (gcloud...)` prefix counts; the word inside a topic name does not.
+   Once a write has been made, a failed read says `Earlier writes stay; re-run to pick up where it stopped.`
+   instead of `Nothing was written.`
    Access policies are read over REST with `options.requestedPolicyVersion=3`, because `gcloud pubsub`
    does not ask for version 3 and a conditional line could then come back without its condition.
+   **A read that did not complete is a failed read, never an empty policy.** A `curl` that exits with an
+   error, an answer with no body, and a policy with no `etag` all stop the run
+   (`could not read the access policy of <kind> <name> (HTTP <code>).`; code `0` means no answer arrived).
+   Without the `etag`, Google lets a write overwrite the whole policy, so the workflow never sends one.
+   Names in these addresses are percent-encoded, so a `%` in an id reaches the topic it names.
 5. Refuse what cannot be converged (next section). Nothing has been written yet.
-6. Print the plan. A dry run ends here.
+6. Print the plan. A dry run ends here. A real run prints the same change lines too, with `will` in place of
+   `would` (`will update subscription worker-orders-poke (signer old-push -> pubsub-push)`), so the old value
+   is in the log before it is replaced. A query string on a live push address or audience is shown as `?...`:
+   an old subscription may hold a secret token there.
 7. Write, in this order: create or update topics; publisher grants, the agent's grant on dead-letter
    topics included; create or update subscriptions; subscriber grants.
 8. **Read everything back** and build the plan again. It must be empty. If not, the run fails:
    `read-back differs from the manifest: <items>`.
 
 A grant adds one member and keeps every other line of the policy. A grant whose error output contains
-`does not exist` is tried 22 times, 20 seconds apart (7 minutes of waiting), because a new account can take
+`does not exist` **and the address of the member being added** is tried 22 times, 20 seconds apart (7 minutes of waiting), because a new account can take
 minutes to be known everywhere. It is the same wait as in the
 [register chain](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation), for the same delay at
 Google. It goes on at once when Google accepts. Once a minute, after tries 1, 4, 7, 10, 13, 16 and 19, it
 prints `waiting for <member>: the member is not known yet (try <n> of 22, next in 20 s)`. Every other error
-fails at once. After the last try the run fails:
+fails at once, with Google's text. That includes `does not exist` about another member (an old line of the
+same policy): waiting cannot fix that, so the run does not wait and does not blame the new member.
+After the last try the run fails, and the message ends with Google's last text:
 
 - an app account: `<member> is still unknown after 22 tries, 20 s apart (7 minutes). A new account can need
   longer: re-run.`
@@ -273,7 +289,9 @@ workflow has no Cloud Run permission, so it cannot check. **The order is the cal
 3. Run it. Watch that pushes arrive.
 4. Take the old signer's access away.
 
-A dry run and a real run both print the old and the new value, and a warning, before anything is written:
+A dry run and a real run both print the old and the new value, and a warning, before anything is written
+(a real run says `will update` where the dry run says `would update`; the old push address is printed without
+its query string, as `?...`):
 
 ```text
 would update subscription worker-orders-poke (signer old-push@my-other-project.iam.gserviceaccount.com -> pubsub-push)
@@ -294,14 +312,21 @@ push into a pull silently stops delivery. If the live value differs, the run fai
 `subscription <name>: <setting> is <live> and the manifest says <wanted>. This cannot be changed in
 place. Add a subscription under a new name, then delete the old one by hand.`
 
+A topic is compared by its full name, `projects/<gcp_project>/topics/<id>`, for the subscription's `topic` and
+for its dead-letter topic. A topic of another project with the same id is a different topic. When the live one
+is in another project, the message shows its full path. A live push with no `audience` of its own is read as
+having the push endpoint as its audience, which is Google's definition of the default.
+
 It also refuses a live subscription that uses a feature the manifest cannot describe (a message
-filter, message transforms, unwrapped push, export to BigQuery, Bigtable or Cloud Storage, exactly-once
+filter, message transforms, unwrapped push (even when `noWrapper` is an empty object, which is the default
+shape of unwrapped), export to BigQuery, Bigtable or Cloud Storage, exactly-once
 delivery, or a detached subscription), a topic with a schema, its own encryption key or an ingestion source,
 and an access policy with a conditional line, or with a role name containing `_withcond_`, on a declared
 topic or subscription. Message: `<resource> uses <feature>, which this workflow does not manage`.
 
-**Left as it is, and not reported:** labels, "keep acknowledged messages" on a subscription, and any role on a
-topic or subscription other than publisher and subscriber.
+**Left as it is, and not reported:** labels, "keep acknowledged messages" on a subscription, a topic's message
+transforms and message storage policy, a subscription's Pub/Sub export setting, and any role on a topic or
+subscription other than publisher and subscriber.
 
 ## Inputs
 
@@ -387,6 +412,7 @@ because whoever sets up a signed push must be allowed to act as the signing acco
 **What limits it, said plainly.** `setIamPolicy` on a topic lets its holder grant *any* role on *any*
 topic of the project, to anyone. Google has no narrower permission. The closed list above is kept by
 this workflow's code, not by Google, so let only the deploy's protected environment use this account.
+The same holder can also point a push subscription at any https address, and so read the messages.
 
 ### Not confirmed from a file
 
@@ -524,3 +550,18 @@ In a new file, `tests/run_bootstrap_pubsub_tests.py`. The tests extract that cod
     alone.
 23. Each bad input in the input table: its message, no cloud call. `ack_deadline_seconds: true` is refused.
 24. A topic with a schema, an encryption key or ingestion is refused; a live label is kept and not mentioned.
+25. **A policy read that did not complete** (curl fails, 200 with no body, no `etag`): the run stops, nothing is
+    written, and the other members of the policy are untouched. Tried at the plan read and at the read just before a
+    grant. A write sent without an `etag` is never made.
+26. Unwrapped push with an empty `noWrapper` is refused. A topic of another project, live as the subscription's
+    topic or its dead-letter topic, is not "unchanged". A `%` in an id is encoded in the address.
+27. A subscriber on a topic and a publisher on a subscription are reported. A grant on a policy that holds only
+    other roles keeps them.
+28. A failed read after a write does not say "Nothing was written." A real run prints the old value, with a
+    live query string cut off, before the write.
+29. `does not exist` about another member fails at once with Google's text. A 409 fails at once and a re-run
+    converges. The wait uses 20 s in real runs, with no override set.
+30. The token is never in a `curl` argument, and its file is gone after a run, failed or not. A condition that
+    appears between the plan read and the grant stops the grant. The read-back refuses what the first read refuses.
+31. A topic id with a trailing newline, a list used as a key, an impossible date and a number with a leading zero
+    are refused with a message, not a traceback.
