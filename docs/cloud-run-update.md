@@ -81,6 +81,8 @@ traceable as a deploy. The artifact is named `config-manifest-update-<gcp_projec
 (the deploy's is `config-manifest-deploy-...`), so two updates of different services in one run, or
 an update plus a deploy of one service, do not clash. The upload sets `overwrite: true`: the same
 target twice in one run, or "Re-run failed jobs", replaces the artifact, and the last upload wins.
+A legacy domain-scoped project id with a colon (`example.com:project`) is refused in an artifact
+name, so for such a project the upload step fails after the service is already live.
 Before v8.3.0 the name was the fixed `config-manifest`.
 
 `env_file` and the older `env_vars` / `env_vars_mode` inputs describe the same variables, so they

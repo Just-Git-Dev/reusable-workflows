@@ -116,7 +116,9 @@ Every revision carries these labels:
    retention must be at least that, or GitHub caps it. The artifact is named
    `config-manifest-<deploy|update>-<project>-<region>-<service>` (`deploy` from `deploy-cloud-run`,
    `update` from `cloud-run-update`), so several services in one run do not clash; the same target
-   uploaded twice in one run is replaced, and the last upload wins.
+   uploaded twice in one run is replaced, and the last upload wins. So when a job fails after its
+   upload, "Re-run failed jobs" replaces the first attempt's manifest, although that first
+   attempt's revision still carries the same `jgd_run` label.
 4. The key list is also committed: `deploy/secret-keys.txt` (names of the keys the sync reads; rotator-written keys are not listed) and
    `deploy/env.<stage>.yaml` at the labelled commit. `jgd_env_sha` proves the file the revision ran
    is the one rendered from that commit plus its generated values.

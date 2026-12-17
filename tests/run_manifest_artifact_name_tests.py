@@ -15,6 +15,7 @@ Usage:  python3 tests/run_manifest_artifact_name_tests.py
 """
 
 import itertools
+import os
 import re
 import sys
 from pathlib import Path
@@ -22,7 +23,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-WF = ROOT / ".github" / "workflows"
+WF = Path(os.environ.get("MANIFEST_TEST_WORKFLOWS") or ROOT / ".github" / "workflows")   # an override lets a mutation run on a copy
 FAILURES = []
 CASES = 0
 UPLOAD = "Upload config manifest"
@@ -75,6 +76,25 @@ def main():
         n = name_for(wf, job, **T)
         check(f"{wf}: the name renders from plain text and inputs only", "${{" not in n and n != "", n)
         check(f"{wf}: the name has no character the upload action refuses", not (set(n) & BAD), n)
+
+    print("the upload step is pinned in full")
+    for (wf, job), kind in ((DEPLOY, "deploy"), (UPDATE, "update")):
+        steps = yaml.safe_load((WF / wf).read_text())["jobs"][job]["steps"]
+        ups = [s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+        check(f"{wf}: exactly one upload-artifact step in the job", len(ups) == 1, len(ups))
+        s = upload_step(wf, job)
+        check(f"{wf}: the step's if is the manifest step's success",
+              s.get("if") == "${{ steps.manifest.conclusion == 'success' }}", s.get("if"))
+        want_with = {
+            "name": f"config-manifest-{kind}-${{{{ inputs.gcp_project }}}}-${{{{ inputs.gcp_region }}}}-${{{{ inputs.service }}}}",
+            "path": "${{ runner.temp }}/config-manifest.json",
+            "overwrite": True,
+            "retention-days": "${{ inputs.manifest_retention_days }}",
+        }
+        check(f"{wf}: the with keys and values are exactly these", s.get("with") == want_with, s.get("with"))
+    up_d, up_u = upload_step(*DEPLOY).get("uses", ""), upload_step(*UPDATE).get("uses", "")
+    check("both steps use the same SHA-pinned upload-artifact",
+          up_d == up_u and re.fullmatch(r"actions/upload-artifact@[0-9a-f]{40}", up_d) is not None, (up_d, up_u))
 
     print("name shape")
     check("deploy name", name_for(*DEPLOY, **T) == "config-manifest-deploy-p-one-asia-southeast1-api",
