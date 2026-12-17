@@ -116,6 +116,10 @@ here, with two differences:
   one fails by name even when `DB_PASSWORD` exists at repo level. Rules and messages:
   [Prefixed secret names](sync-bundle-key.md#prefixed-secret-names-secret_name_prefix). A repo- or
   org-level secret that carries the prefix itself is still read, so the hygiene rule above still holds.
+- **The first login names the project (v8.2.0).** It passes `project_id: <gcp_project>`. Without it the login
+  action writes `GCP_PROJECT` into the job's environment from the account's own project, and every later step
+  of the caller's job would act on that project, not on `gcp_project`. `tests/run_login_project_tests.py`
+  checks every composite action for this.
 - **`run_service_account` (added in v8.2.0)** is a second account, logged in by the action itself with the
   same `wif_provider`, that makes every Cloud Run call. The caller adds no login step. See
   [Two logins](sync-bundle-key.md#two-logins-run_service_account). Both accounts must accept a login from

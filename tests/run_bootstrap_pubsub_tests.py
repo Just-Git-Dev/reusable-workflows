@@ -217,6 +217,8 @@ if ":getIamPolicy" in base or ":setIamPolicy" in base:
                 sys.exit(0)
             if g["mode"] == "noetag":
                 pol.pop("etag", None)
+            if g["mode"] == "setbind":              # the answer has `bindings` of a shape Google never sends
+                pol["bindings"] = g["value"]
             if g["mode"] == "cond":
                 pol.setdefault("bindings", []).append({"role": "roles/pubsub.publisher", "members": ["user:late@example.com"],
                                                        "condition": {"title": "t", "expression": "true"}})
@@ -232,6 +234,12 @@ if ":getIamPolicy" in base or ":setIamPolicy" in base:
             em = m.split(":", 1)[1]
             if S.get("unknown", {}).get(em, 0) > 0:
                 S["unknown"][em] -= 1
+                rv = S.get("rival")                  # another writer changes the policy right after this refusal
+                if rv and not rv.get("done"):
+                    rv["done"] = True
+                    cp = S["policies"].setdefault(pk, {"etag": "ACAB"})
+                    cp.setdefault("bindings", []).append({"role": rv["role"], "members": [rv["member"]]})
+                    cp["etag"] = "RIVAL"
                 save()
                 reply(400, {"error": {"code": 400, "message": f"Service account {em} does not exist.",
                                       "status": "INVALID_ARGUMENT"}})
@@ -494,7 +502,7 @@ def wiring():
     check("no secrets", not ON["workflow_call"].get("secrets"))
     outs = ON["workflow_call"].get("outputs", {})
     check("outputs changed and pending", set(outs) == {"changed", "pending"}, outs)
-    check("job limit is 30 minutes", JOB.get("timeout-minutes") == 30, JOB.get("timeout-minutes"))
+    check("job limit is 60 minutes (v8.2.0; W4-4 holds the sum)", JOB.get("timeout-minutes") == 60, JOB.get("timeout-minutes"))
     c = DOC.get("concurrency", {})
     check("concurrency group per project, no cancel", c.get("group") == "bootstrap-pubsub-${{ inputs.gcp_project }}"
           and c.get("cancel-in-progress") is False, c)
@@ -1485,11 +1493,141 @@ def input_cases():
     one("a number with a leading zero", raw=dump(FULL).replace("ack_deadline_seconds: 60", "ack_deadline_seconds: 0100"))
 
 
+# ---------------------------------------------------------------------------------------- v8.2.0 fixes
+BIG = {"version": 1,
+       "topics": [{"name": f"t{i:02d}", "publishers": ["api-run"]} for i in range(25)],
+       "subscriptions": [{"name": f"s{i:02d}", "topic": f"t{i:02d}", "pull": {"subscribers": ["worker-run"]}} for i in range(25)]}
+
+
+def grant_world():
+    """A live topic with another publisher and an admin group, and a grant due for api-run."""
+    w = shared_policy_world()
+    w.state["policies"][OP]["bindings"][0]["members"] = [OTHER_PUB]
+    w.save()
+    return w
+
+
+def fix_cases():
+    ar = sa("api-run")
+    # 1. a new topic: the policy answers exactly {"etag": "ACAB"}, and the grant carries that etag
+    w = World()
+    r = w.run(FULL)
+    sent = [json.loads(c["body"])["policy"] for c in policy_writes(r)]
+    check("W4-1: a new topic's policy answers {\"etag\": \"ACAB\"}: the run completes and the first grant sends that etag",
+          r["rc"] == 0 and sent and sent[0].get("etag") == "ACAB" and sent[0]["bindings"] == [{"role": PUB, "members": [f"serviceAccount:{ar}"]}],
+          (r["rc"], sent[:1], r["out"][-200:]))
+    # 2. a second writer between try 1 and try 2 of a refused grant
+    w = grant_world()
+    w.state["unknown"] = {ar: 1}
+    w.state["rival"] = {"role": PUB, "member": "serviceAccount:rival@other-proj.iam.gserviceaccount.com"}
+    w.save()
+    r = w.run(FULL)
+    pw = policy_writes(r)
+    mem = policy_members(w, OP, PUB)
+    check("W4-2: a writer between try 1 and try 2: the second try gets 409 and fails, no third try",
+          r["rc"] == 1 and len(pw) == 2 and "(HTTP 409)" in r["out"], (r["rc"], len(pw), r["out"][-300:]))
+    check("W4-2: the other writer's line stays, and the grant is not written over it",
+          "serviceAccount:rival@other-proj.iam.gserviceaccount.com" in mem and OTHER_PUB in mem and f"serviceAccount:{ar}" not in mem, mem)
+    check("W4-2: both tries send the etag of the first read", [json.loads(c["body"])["policy"].get("etag") for c in pw] == ["X7", "X7"],
+          [json.loads(c["body"])["policy"].get("etag") for c in pw])
+    # 3. the address is matched as a whole
+    for other in (f"my-{ar}", f"x.{ar}", f"{ar}x"):
+        w = grant_world()
+        w.state["set_error"] = {"code": 400, "message": f"Service account {other} does not exist."}
+        w.save()
+        r = w.run(FULL)
+        check(f"W4-3: 'does not exist' about {other} is another member: no wait, no blame",
+              r["rc"] == 1 and len(policy_writes(r)) == 1 and "waiting for" not in r["out"] and "is still unknown" not in r["out"],
+              (len(policy_writes(r)), r["out"][-300:]))
+    for text in (f"Service account {ar} does not exist.",
+                 f"Service account {ar}: does not exist (name 'projects/-/serviceAccounts/{ar}')."):
+        w = grant_world()
+        w.state["set_error"] = {"code": 400, "message": text}
+        w.save()
+        r = w.run(FULL)
+        check("W4-3: the member's own address, alone or between other words, still waits 22 tries",
+              len(policy_writes(r)) == 22 and "is still unknown" in r["out"], (len(policy_writes(r)), r["out"][-200:]))
+    # 4. the job's time limit covers six different new accounts with 25 topics and 25 subscriptions
+    w = World()
+    r = w.run(BIG)
+    n_g = len([c for c in r["calls"] if c["tool"] == "gcloud"])
+    n_c = len([c for c in r["calls"] if c["tool"] == "curl"])
+    waits = 6 * 21 * 20
+    total = waits + n_g * 3 + n_c + 6 * 21
+    minutes = -(-total // 60)
+    limit = JOB["timeout-minutes"]
+    check("W4-4: the 25 + 25 run itself completes", r["rc"] == 0 and n_g > 100, (r["rc"], n_g, n_c))
+    check(f"W4-4: timeout-minutes ({limit}) holds six waits ({waits // 60} min), {n_g} gcloud calls at 3 s and {n_c + 126} REST calls at 1 s "
+          f"({minutes} min in all) and 3 min of set-up", limit * 60 >= total + 180, (limit, total))
+    page = DOC_PAGE.read_text()
+    tail = page.split(f"`timeout-minutes` is {limit}")[1][:1200]
+    check("W4-4: the page states the sum and the limit", f"{minutes} minutes" in page and f"`timeout-minutes` is {limit}" in page, (minutes, limit))
+    check("W4-4: the page says what happens beyond it", "cut off" in tail and "re-run" in tail, tail[:300])
+    check("W4-4: a caller cannot set the limit today (no timeout input)", not any("timeout" in k for k in ON["workflow_call"]["inputs"]),
+          list(ON["workflow_call"]["inputs"]))
+    # 5. "Earlier writes stay" only when something was written
+    w = grant_world()
+    w.state["glitch"] = [{"match": f"{OP}:getIamPolicy", "mode": "cut", "skip": 1}]
+    w.state["gl_seen"] = {}
+    w.save()
+    r = w.run(FULL)
+    check("W4-5: the first write is a grant whose read fails: 0 writes, so 'Nothing was written.'",
+          r["rc"] == 1 and "Earlier writes stay" not in r["out"] and "Nothing was written." in r["out"], r["out"][-300:])
+    w = World()
+    w.state["glitch"] = [{"match": f"{OP}:getIamPolicy", "mode": "cut", "skip": 0}]
+    w.state["gl_seen"] = {}
+    w.save()
+    r = w.run(FULL)
+    check("W4-5: after the topics were created, the same failed read says 'Earlier writes stay'",
+          r["rc"] == 1 and len(writes(r)) == 4 and "Earlier writes stay" in r["out"] and "Nothing was written." not in r["out"],
+          (len(writes(r)), r["out"][-300:]))
+    # 6. `changed`
+    w = World()
+    w.state["set_error"] = {"code": 403, "message": "Permission denied on resource"}
+    w.save()
+    r = w.run(FULL)
+    check("W4-6: a run that wrote topics and then failed says changed=true", r["rc"] == 1 and r["outputs"].get("changed") == "true", r["outputs"])
+    w = grant_world()
+    w.state["set_error"] = {"code": 403, "message": "Permission denied on resource"}
+    w.save()
+    r = w.run(FULL)
+    check("W4-6: a failed first policy write (nothing applied) does not say changed=true", r["rc"] == 1 and r["outputs"].get("changed") != "true", r["outputs"])
+    w = World()
+    r = w.run(FULL)
+    check("W4-6: a good run says changed=true", r["outputs"].get("changed") == "true", r["outputs"])
+    r = w.run(FULL)
+    check("W4-6: the re-run says changed=false", r["outputs"].get("changed") == "false", r["outputs"])
+    r = World().run(FULL, dry=True)
+    check("W4-6: a dry run says changed=false", r["outputs"].get("changed") == "false", r["outputs"])
+    # 6b. `bindings` of a shape Google never sends
+    bad = {"null": None, "an object": {"role": PUB}, "text": "roles", "a number": 3, "a line that is text": ["x"],
+           "a line without members": [{"role": PUB}], "members that are text": [{"role": PUB, "members": "a"}],
+           "a line with members null": [{"role": PUB, "members": None}], "a line with no role": [{"members": []}]}
+    for what, val in bad.items():
+        for skip, where in ((0, "the plan read"), (1, "the read before the grant")):
+            w = grant_world()
+            before = json.dumps(w.state["policies"][OP], sort_keys=True)
+            w.state["glitch"] = [{"match": f"{OP}:getIamPolicy", "mode": "setbind", "value": val, "skip": skip}]
+            w.state["gl_seen"] = {}
+            w.save()
+            r = w.run(FULL)
+            check(f"W4-6b: bindings {what} at {where}: an ::error:: line, no traceback, nothing written",
+                  r["rc"] == 1 and "::error::" in r["out"] and "Traceback" not in r["out"] and not writes(r)
+                  and json.dumps(w.state["policies"][OP], sort_keys=True) == before,
+                  (r["rc"], r["out"][-300:], [wdesc(c) for c in writes(r)]))
+    w = grant_world()
+    w.state["glitch"] = [{"match": f"{OP}:getIamPolicy", "mode": "setbind", "value": [], "skip": 0}]
+    w.state["gl_seen"] = {}
+    w.save()
+    r = w.run(FULL)
+    check("W4-6b: an empty list of bindings is read as a policy with no lines", "Traceback" not in r["out"] and "bindings" not in r["out"], r["out"][-200:])
+
+
 def main():
     wiring()
     for fn in (empty_cases, doc_example, validation_cases, closed_list_cases, policy_cases, permission_cases, read_cases,
                fixed_cases, clear_cases, wait_cases, readback_cases, signer_cases, cut_read_cases, grant_edge_cases,
-               listing_cases, message_cases, secret_cases, input_cases):
+               listing_cases, message_cases, secret_cases, input_cases, fix_cases):
         try:
             fn()
         except (SystemExit, Exception) as e:

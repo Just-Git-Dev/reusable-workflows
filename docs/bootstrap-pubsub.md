@@ -222,7 +222,10 @@ job of whoever owns the service's access, for example the register's `invokers` 
    other failed read stops the run: `could not read <resource>. Nothing was written.`, then Google's error.
    Only `NOT_FOUND:` straight after the `ERROR: (gcloud...)` prefix counts; the word inside a topic name does not.
    Once a write has been made, a failed read says `Earlier writes stay; re-run to pick up where it stopped.`
-   instead of `Nothing was written.`
+   instead of `Nothing was written.` A grant counts as a write from its own policy read on, so a grant
+   whose read fails, as the very first write, still says `Nothing was written.`
+   `bindings` must be absent or a list of lines that each have a `role` and a list of `members`. Anything
+   else (null, an object, text, a line without members) stops the run with an `::error::` line and no write.
    Access policies are read over REST with `options.requestedPolicyVersion=3`, because `gcloud pubsub`
    does not ask for version 3 and a conditional line could then come back without its condition.
    **A read that did not complete is a failed read, never an empty policy.** A `curl` that exits with an
@@ -243,7 +246,7 @@ job of whoever owns the service's access, for example the register's `invokers` 
    `read-back differs from the manifest: <items>`.
 
 A grant adds one member and keeps every other line of the policy. A grant whose error output contains
-`does not exist` **and the address of the member being added** is tried 22 times, 20 seconds apart (7 minutes of waiting), because a new account can take
+`does not exist` **and the whole address of the member being added** (not as the end of a longer address: `worker1@...` is not found in `my-worker1@...`) is tried 22 times, 20 seconds apart (7 minutes of waiting), because a new account can take
 minutes to be known everywhere. It is the same wait as in the
 [register chain](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation), for the same delay at
 Google. It goes on at once when Google accepts. Once a minute, after tries 1, 4, 7, 10, 13, 16 and 19, it
@@ -258,8 +261,20 @@ After the last try the run fails, and the message ends with Google's last text:
   create it. An owner runs: gcloud beta services identity create --service=pubsub.googleapis.com
   --project=<project>. Then re-run.` This workflow's account may not run that itself.
 
-The job's `timeout-minutes` is 30. Accounts made together become known together, so a run normally waits once.
-Even three full waits (publishers, Google's agent, subscribers) are 21 minutes and leave 9 for the calls.
+The job's `timeout-minutes` is 60. Accounts made together become known together, so a run normally waits once.
+The worst case counted from the code is six different new accounts, each one a full wait:
+
+| Part | Minutes |
+|---|---|
+| 6 waits of 21 sleeps of 20 s | 42 |
+| 25 topics and 25 subscriptions: 151 `gcloud` calls at 3 s | 8 |
+| 277 REST calls (policy reads and writes, the 126 extra tries) at 1 s | 5 |
+| Total | 55 minutes |
+| Set-up steps (checkout, login, `gcloud`) | 3 |
+
+That is 58 of 60. A run past that is cut off by GitHub with no message from this workflow. Writes made before
+the cut stay and `changed` is lost with it; re-run, and it carries on where it stopped. A caller cannot change the
+limit: a reusable workflow's job takes its `timeout-minutes` from this file, and there is no input for it.
 
 If a write fails half way, earlier writes stay. Re-run: the run picks up where it stopped.
 
@@ -354,7 +369,7 @@ one deployment per run, named after it; keep that name apart from the label `dep
 
 | Output | Value |
 |---|---|
-| `changed` | `true` if the run wrote anything, else `false` (always `false` on a dry run) |
+| `changed` | `true` if the run wrote anything, else `false` (always `false` on a dry run). A run that wrote and then failed also says `true`; a failed run that wrote nothing sets no value |
 | `pending` | on a dry run, the number of creates, updates and grants a real run would make; `0` on a real run |
 
 ## Dry-run output
@@ -534,7 +549,8 @@ In a new file, `tests/run_bootstrap_pubsub_tests.py`. The tests extract that cod
 14. "does not exist" on a grant: 22 tries, 7 progress lines, then the member is named; accepted on try 5: two
     progress lines and the run goes on; another error is not retried. The tests set
     `PUBSUB_RETRY_SLEEP_SECONDS=0` in the environment, which changes only the sleep: the messages still say
-    20 s and 7 minutes. The job's `timeout-minutes` is 30.
+    20 s and 7 minutes. The job's `timeout-minutes` is 60: six different new accounts, 25 topics and 25
+    subscriptions fit (see the table under the wait).
 15. Read-back differing from the manifest fails the run.
 16. The same manifest with another `gcp_project` and `service_urls` changes only accounts, agent and
     endpoints.
@@ -567,3 +583,8 @@ In a new file, `tests/run_bootstrap_pubsub_tests.py`. The tests extract that cod
     appears between the plan read and the grant stops the grant. The read-back refuses what the first read refuses.
 31. A topic id with a trailing newline, a list used as a key, an impossible date and a number with a leading zero
     are refused with a message, not a traceback.
+32. A new topic's policy answers `{"etag": "ACAB"}` and the grant sends it. A second writer between try 1 and try 2
+    of a refused grant: the second try gets 409, fails, and the other writer's lines stay. The address of the
+    member is matched whole. The job limit holds the worst case. `Earlier writes stay` only after a write.
+    `changed` is `true` after a run that wrote and failed. A `bindings` of a wrong shape is an `::error::`, with
+    no write.

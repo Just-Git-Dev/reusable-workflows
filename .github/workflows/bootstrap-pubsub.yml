@@ -81,8 +81,9 @@ env:
 jobs:
   pubsub:
     runs-on: ubuntu-latest
-    # Three full waits (publishers, Google's agent, subscribers) are 21 minutes and leave 9 for the calls.
-    timeout-minutes: 30
+    # Six different new accounts, each a full wait of 7 minutes (42), plus 25 topics and 25 subscriptions
+    # (about 13 minutes of calls) and 3 for the set-up steps: 58 of 60. See docs/bootstrap-pubsub.md.
+    timeout-minutes: 60
     # A job that calls a reusable workflow cannot declare an environment, so this one does.
     environment: ${{ inputs.environment != '' && inputs.environment || null }}
     permissions:
@@ -567,7 +568,8 @@ jobs:
           PS = "https://pubsub.googleapis.com/v1/projects/" + PROJECT
           UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400}
           LINES = []
-          STATE = {"header": None, "wrote": False}
+          # wrote: a write may have been applied (message wording). done: a write was accepted (the `changed` output).
+          STATE = {"header": None, "wrote": False, "done": False}
 
 
           class Fatal(Exception):
@@ -745,6 +747,12 @@ jobs:
               # without the etag Google lets a write overwrite the whole policy: a policy with none is never used
               if not data.get("etag"):
                   raise Fatal(f"could not read the access policy of {kind} {name}: the answer has no etag. {nothing_or_earlier()}")
+              # `bindings` is absent or a list of lines; anything else is not a policy this workflow can keep whole
+              lines_ = data.get("bindings", [])
+              if not isinstance(lines_, list) or not all(
+                      isinstance(b, dict) and isinstance(b.get("role"), str) and isinstance(b.get("members"), list) for b in lines_):
+                  raise Fatal(f"could not read the access policy of {kind} {name}: `bindings` is not a list of lines with a role and "
+                              f"members. {nothing_or_earlier()}")
               return data
 
 
@@ -1080,7 +1088,9 @@ jobs:
                   text = err_text(data, raw)
                   # wait only when Google says THIS member is unknown: an old line of the same policy that no longer
                   # exists cannot be fixed by waiting
-                  if "does not exist" not in raw + text or email not in raw + text:
+                  # The address counts as a whole: `worker1@...` is not found inside `my-worker1@...`.
+                  whole = re.search(r"(?<![A-Za-z0-9._-])" + re.escape(email) + r"(?![A-Za-z0-9_-])", raw + text)
+                  if "does not exist" not in raw + text or not whole:
                       raise Fatal(f"could not grant {role} on {kind} {name} to {email} (HTTP {code}). Earlier writes stay; re-run to "
                                   f"pick up where it stopped.\n{text}")
                   if n == TRIES:
@@ -1136,14 +1146,16 @@ jobs:
               for it in plan:
                   if it["action"] == "unchanged":
                       continue
-                  STATE["wrote"] = True       # from the first call on, a write may have been applied
                   if it["kind"] == "topic":
+                      STATE["wrote"] = True       # from the first call on, a write may have been applied
                       write_topic(it)
                   elif it["kind"] == "subscription":
+                      STATE["wrote"] = True
                       write_sub(it)
                   else:
-                      write_grant(rest, it, agent)
+                      write_grant(rest, it, agent)    # sets STATE["wrote"] itself, after its policy read
                   wrote = True
+                  STATE["done"] = True
                   say(render(it, False))
               if wrote:
                   again = read_world(rest, man)
@@ -1179,6 +1191,10 @@ jobs:
                       with open(summ, "a", encoding="utf-8") as f:
                           f.write("```text\n" + "\n".join(LINES) + "\n```\n")
               if not ok:
+                  if STATE["done"]:
+                      # a failed run that wrote something has changed the project: say so
+                      with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                          f.write("changed=true\n")
                   sys.exit(1)
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
                   f.write(f"changed={'true' if wrote else 'false'}\npending={pending}\n")

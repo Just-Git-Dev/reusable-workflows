@@ -17,9 +17,9 @@ A workflow login is flagged when BOTH hold:
     `printenv`, a script, a local action, a step env under another name), does not matter: a reader
     this guard cannot recognise would otherwise slip through.
 
-A login in a composite action has no env of its own, so it is flagged when it exports, has no
-`project_id`, and a later step uses the project (a name in any spelling, gcloud, gsutil, bq, kubectl,
-a script path, a local action) without setting one of the five names in its own `env:`.
+A login in a composite action has no env of its own, and what it exports outlasts the action: the
+caller's later steps get it too. So it is flagged when it exports and has no `project_id`, whatever
+the action's own steps do.
 
 Usage:  python3 tests/run_login_project_tests.py
 """
@@ -107,15 +107,12 @@ def check_steps(steps, env_scope, label, composite=False, action_dir=None):
         sname = step.get("name", "#%d" % i)
         project_id = (step.get("with") or {}).get("project_id")
         if composite:
-            bare = [
-                later.get("name", "?")
-                for later in steps[i + 1:]
-                if uses_project(later, action_dir) and not any(n in (later.get("env") or {}) for n in NAMES)
-            ]
-            if project_id is None and bare:
+            # The names reach GITHUB_ENV, so they outlast the action: the caller's later steps get the
+            # account's project too. An action step that sets its own env does not help them.
+            if project_id is None:
                 fails.append(
-                    "%s: login '%s' has no project_id, but %d later step(s) use the project without "
-                    "setting it in their own env (%s)" % (label, sname, len(bare), "; ".join(bare[:3]))
+                    "%s: login '%s' exports the project names with no project_id, so the caller's later "
+                    "steps get the login account's project" % (label, sname)
                 )
             continue
         for name, want in env_scope.items():
@@ -374,7 +371,7 @@ runs:
       shell: bash
       run: gcloud run services list
 """, 0, "action"),
-    ("composite: every project step sets the name in its own env passes", """
+    ("composite: no project_id fails even when every project step sets the name in its own env (the caller's later steps get the account's project)", """
 runs:
   using: composite
   steps:
@@ -387,7 +384,7 @@ runs:
       shell: bash
       env: {GCP_PROJECT: "${{ inputs.p }}"}
       run: gcloud run services list --project="$GCP_PROJECT"
-""", 0, "action"),
+""", 1, "action"),
     ("composite: one project step without its own env fails", """
 runs:
   using: composite
@@ -402,7 +399,7 @@ runs:
       shell: bash
       run: python3 -c 'import os; print(os.environ["GCP_PROJECT"])'
 """, 1, "action"),
-    ("composite: a script of the action that never touches the project passes", """
+    ("composite: no project_id fails even when the action's scripts never touch the project", """
 runs:
   using: composite
   steps:
@@ -411,7 +408,7 @@ runs:
     - name: use
       shell: bash
       run: '"$GITHUB_ACTION_PATH/plain.sh"'
-""", 0, "action", {"plain.sh": "echo hi\\n"}),
+""", 1, "action", {"plain.sh": "echo hi\\n"}),
     ("composite: a script of the action that runs gcloud fails", """
 runs:
   using: composite
