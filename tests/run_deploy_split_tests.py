@@ -325,10 +325,11 @@ def case_off():
         check(f"C1 {wf}: the only new output is {'image_digest' if wf.startswith('deploy') else 'none'}",
               extra_out == ({"image_digest"} if wf.startswith("deploy") else set()), extra_out)
         for k in ("permissions", "env"):
-            cur = d[k]
-            if k == "env":
-                cur = {a: v for a, v in cur.items()}
-            check(f"C1 {wf}: top-level {k} unchanged", cur == b[k], cur)
+            cur, old = dict(d[k]), dict(b[k])
+            for s in ("WORKFLOW_VERSION", "WORKFLOW_SOURCE_SHA"):
+                # every release stamps these two; that they are there is compared, their value is the version sweep's job
+                cur, old = ({a: "stamped" if a == s else v for a, v in x.items()} for x in (cur, old))
+            check(f"C1 {wf}: top-level {k} unchanged", cur == old, cur)
         j = d["jobs"][job]
         bj = b["job"]
         rest = {k: v for k, v in j.items() if k not in ("steps", "environment")}
