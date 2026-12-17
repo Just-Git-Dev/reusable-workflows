@@ -256,6 +256,13 @@ on:
         type: string
         required: false
         default: ''
+      docker_hub_fallback:
+        description: >-
+          If Buildx cannot be set up from Docker Hub, set it up from mirror.gcr.io
+          instead and warn. false = fail as before.
+        type: boolean
+        required: false
+        default: true
     outputs:
       image:
         description: 'Fully-qualified image reference that was built (the input digest reference when image is set).'
@@ -633,7 +640,29 @@ jobs:
         run: gcloud auth configure-docker "${{ inputs.gcp_region }}-docker.pkg.dev" --quiet
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
         if: ${{ inputs.image == '' && steps.reuse.outputs.reuse != 'true' }}
+        continue-on-error: ${{ inputs.docker_hub_fallback }}
+
+      # Docker Hub refused the first setup; set Buildx up again from Google's public mirror.
+      # Runs only after the first step failed, so a normal run never touches the mirror.
+      - name: Set up Buildx from mirror.gcr.io (Docker Hub failed)
+        id: buildx_mirror
+        if: ${{ steps.buildx.outcome == 'failure' }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: Warn that the Docker Hub mirror was used
+        if: ${{ steps.buildx.outcome == 'failure' }}
+        shell: bash
+        run: |
+          msg="Buildx was set up from mirror.gcr.io because Docker Hub failed. docker.io base images come from the mirror for this run; a tag may be older than Docker Hub's."
+          echo "::warning::${msg}"
+          echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build & push image
         id: build
