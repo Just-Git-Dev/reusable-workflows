@@ -1224,6 +1224,78 @@ def environment_input_cases():
               "`environment`" in text and ":environment:<name>" in text)
 
 
+def cloudflare_github_environment_cases(wf_dir=None):
+    """`github_environment` on deploy-cloudflare-pages / -worker (plan unit B): the called job cannot
+    declare `environment:` itself, so it takes the caller's Environment from an input, written exactly as
+    deploy-cloud-run writes it. B1 input, B2 job line, B3 every secret-reading job carries it, B4 docs
+    (green: docs came first), guard = today's literals stay. `wf_dir` lets a scratch copy be checked."""
+    import yaml
+    from run_deploy_split_tests import ENV_EXPR, ev
+    wf_dir = Path(wf_dir) if wf_dir else ROOT / ".github" / "workflows"
+    names = ("deploy-cloudflare-pages", "deploy-cloudflare-worker")
+    docs = {n: " ".join((ROOT / "docs" / f"{n}.md").read_text().split()) for n in names}
+    loaded = {n: yaml.safe_load((wf_dir / f"{n}.yml").read_text()) for n in names}
+    print("cloudflare github_environment input · deploy-cloudflare-pages, deploy-cloudflare-worker")
+    examined = matched_total = 0
+    for n in names:
+        doc = loaded[n]
+        inp = (doc.get(True) or doc.get("on"))["workflow_call"]["inputs"].get("github_environment")
+        check(f"B1 {n}: optional string `github_environment` input defaulting to ''",
+              bool(inp) and inp.get("type") == "string" and inp.get("required") is False
+              and inp.get("default") == "", f"input is {inp!r}")
+        env = doc["jobs"].get("deploy", {}).get("environment")
+        check(f"B2 {n}: job deploy holds the literal ENV_EXPR", env == ENV_EXPR,
+              f"jobs.deploy.environment is {env!r}" if env is not None
+              else "jobs.deploy has no `environment` key")
+        if env == ENV_EXPR:
+            empty = ev(env, {"github_environment": ""})
+            named = ev(env, {"github_environment": "stage"})
+            check(f"B2 {n}: an empty name evaluates to null", empty is None, empty)
+            check(f"B2 {n}: `stage` evaluates to name stage, deployment false",
+                  named == {"name": "stage", "deployment": False}, named)
+        hits = [j for j, body in doc["jobs"].items()
+                if re.search(r"secrets[.\[]", json.dumps(body))]
+        examined += len(doc["jobs"])
+        matched_total += len(hits)
+        print(f"     B3 {n}: examined {len(doc['jobs'])} job(s) {sorted(doc['jobs'])}, "
+              f"matched {len(hits)} {hits}")
+        check(f"B3 {n}: exactly one job reads secrets", len(hits) == 1, f"matched {hits}")
+        for j in hits:
+            check(f"B3 {n}: secret-reading job {j} carries the environment line",
+                  doc["jobs"][j].get("environment") == ENV_EXPR,
+                  f"jobs.{j}.environment is {doc['jobs'][j].get('environment')!r}")
+        d = docs[n]
+        check(f"B4 {n}: page names `github_environment`", "`github_environment`" in d)
+        check(f"B4 {n}: page holds the keep-the-token-only-there sentence",
+              "Keep the token only in the Environment, under a name that no repository or "
+              "organisation secret has." in d)
+        check(f"B4 {n}: page says a missing Environment is created with no rule",
+              "creates a missing or mistyped Environment with no rule" in d)
+        check(f"B4 {n}: page says no OIDC login is possible", "No OIDC login is possible" in d)
+    print(f"     B3 total: examined {examined} job(s), matched {matched_total}")
+    check("B4 worker page names `wrangler_environment`",
+          "`wrangler_environment`" in docs["deploy-cloudflare-worker"])
+    # guard: today's literals stay
+    pg, wk = (loaded[n] for n in names)
+    check("guard pages concurrency group",
+          pg["concurrency"]["group"] == "pages-deploy-${{ inputs.project_name }}-${{ inputs.branch }}",
+          pg["concurrency"])
+    check("guard pages cancel-in-progress is true", pg["concurrency"]["cancel-in-progress"] is True)
+    check("guard worker concurrency group",
+          wk["concurrency"]["group"] == "cf-worker-deploy-${{ inputs.worker_name || "
+          "inputs.worker_directory }}-${{ inputs.wrangler_environment }}", wk["concurrency"])
+    check("guard worker cancel-in-progress is false", wk["concurrency"]["cancel-in-progress"] is False)
+    for n in names:
+        doc = loaded[n]
+        check(f"guard {n}: top-level permissions are exactly contents: read",
+              doc.get("permissions") == {"contents": "read"}, doc.get("permissions"))
+        check(f"guard {n}: no job has its own permissions",
+              not [j for j, b in doc["jobs"].items() if "permissions" in b])
+        mixed = [st.get("name") for b in doc["jobs"].values() for st in b.get("steps", [])
+                 if "github_environment" in json.dumps(st) and "wrangler_environment" in json.dumps(st)]
+        check(f"guard {n}: no step compares the two environment inputs", not mixed, mixed)
+
+
 def cf_token_verify_cases():
     """docs/rotate-cloudflare-token.md 'When the verify step fails': name the cause it can tell."""
     body = extract_step(CFTOKEN, "check", "Verify current CF API token is still valid")
@@ -5008,6 +5080,7 @@ def main():
     cf_token_verify_cases()
     manage_env_guard_cases()
     environment_input_cases()
+    cloudflare_github_environment_cases()
 
     held_marker_self_checks()
     gar_probe_cases()
