@@ -237,6 +237,7 @@ step-bodies: venv
 	$(PY) tests/run_login_project_tests.py
 	$(PY) tests/test_image_key.py
 	$(PY) tests/run_docker_hub_fallback_tests.py
+	$(PY) tests/run_cleanup_environment_tests.py
 
 # The slow step-body tests, a CI job of their own so that `step-bodies` stays inside its time limit.
 step-bodies-ops: venv

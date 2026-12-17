@@ -123,8 +123,21 @@ left as found; the step summary states `N planned, M succeeded`. If the plan had
 | `require_consumers` | `'true'` | Abort when a secret has no live consumer. |
 | `keep_versions` | `''` | `secret:version` pins the scan cannot see. |
 | `dry_run` | `true` | Print the plan, change nothing. |
+| `environment` | `''` | The calling repo's GitHub environment the job runs in. Empty = no environment (existing callers unchanged); see [Running in an environment](#running-in-an-environment). |
 
 Outputs: `to_disable`, `to_destroy`, `disabled`, `destroyed`, `held`.
+
+### Running in an environment
+
+A consumer that binds its GCP Workload Identity Federation to a main-only GitHub environment passes
+`environment: <name>`. A caller job that `uses:` this workflow cannot declare `environment:` itself,
+so the called job does: it is applied as the job-level `environment:` of the job that authenticates
+to GCP, and is no environment at all when the input is empty (existing callers unchanged). With an
+environment the OIDC subject becomes `repo:<owner>/<repo>:environment:<name>` (not
+`...:ref:refs/heads/<branch>`), so the consumer's WIF binding (`principalSet` / attribute condition)
+must match that subject. The environment must exist in the calling repo, and its deployment-branch
+policy applies to the run. Create the environment and its branch rule **before** a job names it:
+GitHub creates a missing environment on first use, with no rule, so it would then accept every branch.
 
 ## Required IAM
 

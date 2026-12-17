@@ -2,8 +2,9 @@
 
 ## Index
 
-212 entries total — 78 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+213 entries total — 79 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-17` — [cleanup-secret-versions and retire-gar-packages get the optional environment input (v8.3.0)](#2026-12-17--cleanup-secret-versions-and-retire-gar-packages-get-the-optional-environment-input-v830)
 - `2026-12-17` — [The config-manifest artifact is named per target and overwrites (v8.3.0)](#2026-12-17--the-config-manifest-artifact-is-named-per-target-and-overwrites-v830)
 - `2026-12-17` — [Docker Hub fallback for the Buildx setup of the three deploy workflows (v8.3.0, on by default)](#2026-12-17--docker-hub-fallback-for-the-buildx-setup-of-the-three-deploy-workflows-v830-on-by-default)
 - `2026-12-17` — [v8.2.0: project-owned accounts, new ops workflows, login to the named project, strict sweep](#2026-12-17--v820-project-owned-accounts-new-ops-workflows-login-to-the-named-project-strict-sweep)
@@ -216,6 +217,14 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-17 — cleanup-secret-versions and retire-gar-packages get the optional environment input (v8.3.0)
+
+- **What.** `cleanup-secret-versions` (job `cleanup`) and `retire-gar-packages` (job `retire`) get the optional input `environment` (string, not required, default `''`) that `cleanup-gar-images` and `cleanup-cloud-run-revisions` have had since v6.3.0. The job sets `environment: ${{ inputs.environment != '' && inputs.environment || null }}`, copied from the siblings. Both docs gain the input row and a "Running in an environment" section. `tests/run_cleanup_environment_tests.py` (in `step-bodies`) checks all four workflows: the input, its type and default, and the exact expression on every job that logs in to GCP.
+- **Why.** A job that calls a reusable workflow cannot set its own GitHub Environment, so a caller cannot make its cleanup service account trust only an Environment limited to `main`; the trust had to cover every branch of the repo. With the input, the called job joins the Environment and the OIDC subject becomes the Environment subject. The four cleanup workflows now behave alike.
+- **Default keeps today's behaviour.** Empty means `null`, so the job has no Environment and existing callers see no change: same subject, same run. No other step changed.
+- **Docs say.** The Environment and its deployment-branch rule must exist before a job names it, because GitHub creates a missing Environment on first use with no rule, which would accept every branch.
+- **Ships in v8.3.0.** Additive input, minor release.
 
 ## 2026-12-17 — The config-manifest artifact is named per target and overwrites (v8.3.0)
 
