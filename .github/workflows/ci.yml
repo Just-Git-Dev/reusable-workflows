@@ -324,6 +324,21 @@ jobs:
       - name: Run concurrency-group tests
         run: make concurrency-groups
 
+  # The slow half of the step-body tests, beside `step-bodies` so that neither job nears its limit:
+  # in one job they hit the 10 minutes (run 50008015054). About 8 minutes, most of it waits.
+  step-bodies-ops:
+    name: step bodies, ops workflows (stubbed commands)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # same reason as step-bodies
+          persist-credentials: false
+
+      - name: Run the ops workflows' step-body tests
+        run: make step-bodies-ops
+
   step-bodies:
     name: step bodies (stubbed commands)
     runs-on: ubuntu-latest
@@ -810,6 +825,7 @@ jobs:
     needs:
       [lint, catalog, docs-coverage, version-sweep, v1-alias-frozen, doc-examples, plan-fixtures,
        secret-plan-fixtures, repos-plan-fixtures, concurrency-groups, step-bodies,
+       step-bodies-ops,
        image-identity-record-classic, image-identity-verify-containerd,
        image-identity-record-containerd, image-identity-verify-classic, alertgen,
        ci-gate, preflight-suite, secrets-selftest, k8s-live, buildx-live]
