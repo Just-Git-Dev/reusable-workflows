@@ -137,6 +137,8 @@ command already does.
 *Functions* via `context.env`, never a browser bundle, and build variables only apply when
 Cloudflare runs the build. If CI builds and uploads, bake config at build time.
 
+**Docker Hub pulls in your own CI steps are not covered.** The `docker_hub_fallback` input of `deploy-cloud-run`, `deploy-gke-service` and `deploy-cluster-keyed` only reaches their Buildx setup and the build's `docker.io` pulls. A `golang` or `golangci-lint` image pulled by a caller's own job, and the `ci-go` / `ci-node` service images, still fail when Docker Hub refuses pulls. Pin by digest, or point the image at `mirror.gcr.io`.
+
 ## 5. Before you upgrade an existing caller
 
 Repinning is not automatically safe. Additive input changes are; **default changes and
