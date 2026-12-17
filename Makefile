@@ -202,6 +202,11 @@ repos-plan-fixtures: venv
 	$(PY) tests/run_repos_secrets_tests.py
 	$(PY) tests/run_repos_apply_step_tests.py
 	$(PY) tests/run_repos_env_plan_tests.py
+	$(PY) tests/run_repos_sa_step_tests.py
+	$(PY) tests/run_repos_wait_tests.py
+	$(PY) tests/run_repos_mode_step_tests.py
+	$(PY) tests/run_repos_mode_deploy_tests.py
+	$(PY) tests/run_repos_mode_secrets_tests.py
 
 # Bundle writers of the same blob serialise only if their concurrency-group strings are identical.
 concurrency-groups: venv
@@ -228,6 +233,13 @@ step-bodies: venv
 	$(PY) tests/run_action_steps_tests.py
 	$(PY) tests/run_roll_k8s_workload_tests.py
 	$(PY) tests/run_k8s_wait_coverage_tests.py
+	$(PY) tests/run_bootstrap_pubsub_tests.py
+	$(PY) tests/run_bootstrap_r2_private_tests.py
+	$(PY) tests/run_ensure_firebase_auth_tests.py
+	$(PY) tests/run_two_logins_tests.py
+	$(PY) tests/run_cleanup_live_projects_tests.py
+	$(PY) tests/run_deploy_split_tests.py
+	$(PY) tests/run_login_project_tests.py
 	$(PY) tests/test_image_key.py
 
 release-gate: venv

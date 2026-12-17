@@ -662,9 +662,19 @@
           "description": "'true' = S0 refuses an environment with no deployment branch policy. Only meaningful with environment.",
           "required": false
         },
+        "run_service_account": {
+          "default": "",
+          "description": "Added in v8.2.0. A second service account, logged in by this action with the same wif_provider, that makes EVERY Cloud Run call (list, describe, update). service_account then only touches Secret Manager. Empty = one account, as before.",
+          "required": false
+        },
         "secret_keys_file": {
           "default": "deploy/secret-keys.txt",
           "description": "Committed list of key NAMES to read from secrets_json, one per line (# comments allowed), read from the caller's checkout. Used only when payload_source is environment; it does not describe the bundle's desired state.",
+          "required": false
+        },
+        "secret_name_prefix": {
+          "default": "",
+          "description": "Added in v8.2.0. Read each key named in secret_keys_file from the secret <prefix><KEY>, e.g. STAGE_ makes DB_PASSWORD come from STAGE_DB_PASSWORD. An unprefixed secret is never read. Upper case, ending in an underscore; needs payload_source environment. Empty = off.",
           "required": false
         },
         "secrets_json": {
@@ -1156,6 +1166,77 @@
       "secrets": {},
       "workflow": "bootstrap-dashboards.yml"
     },
+    "bootstrap-pubsub": {
+      "contract": null,
+      "inputs": {
+        "checkout_ref": {
+          "default": "",
+          "description": "Git ref or commit the manifest is read from. Empty = the ref that started the run.",
+          "required": false,
+          "type": "string"
+        },
+        "dry_run": {
+          "default": true,
+          "description": "true = check, read, print the plan, write nothing. A deploy passes false.",
+          "required": false,
+          "type": "boolean"
+        },
+        "environment": {
+          "default": "",
+          "description": "GitHub environment of the calling repo the job runs in. Empty = none. It must already exist, with its branch rule.",
+          "required": false,
+          "type": "string"
+        },
+        "gcp_project": {
+          "default": null,
+          "description": "Project id of this environment. An account name api-run becomes api-run@<gcp_project>.iam.gserviceaccount.com.",
+          "required": true,
+          "type": "string"
+        },
+        "manifest_path": {
+          "default": "deploy/pubsub.yaml",
+          "description": "Path of the manifest in the calling repo. Relative, no ..",
+          "required": false,
+          "type": "string"
+        },
+        "service_account": {
+          "default": null,
+          "description": "Service account to log in as (see Required IAM in the page).",
+          "required": true,
+          "type": "string"
+        },
+        "service_urls": {
+          "default": "{}",
+          "description": "JSON object, service name to URL, for the push subscriptions: {\"worker\": \"https://worker-abc.example.run.app\"}.",
+          "required": false,
+          "type": "string"
+        },
+        "wif_provider": {
+          "default": null,
+          "description": "Workload Identity provider to log in with.",
+          "required": true,
+          "type": "string"
+        }
+      },
+      "jobs": {
+        "pubsub": {
+          "conditional": false,
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
+        }
+      },
+      "name": "Bootstrap Pub/Sub (reusable)",
+      "outputs": {
+        "changed": "true if the run wrote anything, else false (always false on a dry run).",
+        "pending": "On a dry run, the number of creates, updates and grants a real run would make; 0 on a real run."
+      },
+      "path": ".github/workflows/bootstrap-pubsub.yml",
+      "secrets": {},
+      "workflow": "bootstrap-pubsub.yml"
+    },
     "bootstrap-r2-bucket": {
       "contract": null,
       "inputs": {
@@ -1172,9 +1253,9 @@
           "type": "string"
         },
         "custom_domain": {
-          "default": null,
-          "description": "Hostname to serve the bucket on, e.g. downloads.example.com.",
-          "required": true,
+          "default": "",
+          "description": "Hostname to serve the bucket on, e.g. downloads.example.com. Required with mode public, empty with private.",
+          "required": false,
           "type": "string"
         },
         "jurisdiction": {
@@ -1186,6 +1267,12 @@
         "location_hint": {
           "default": "",
           "description": "apac | eeur | enam | weur | wnam | oc, or empty. Used only when the bucket is created.",
+          "required": false,
+          "type": "string"
+        },
+        "mode": {
+          "default": "public",
+          "description": "public | private. private makes a bucket with no public address: no domain, no zone, no probe (v8.2.0).",
           "required": false,
           "type": "string"
         },
@@ -1208,9 +1295,9 @@
           "type": "number"
         },
         "zone_id": {
-          "default": null,
-          "description": "Id of the zone that owns custom_domain (32 hex characters).",
-          "required": true,
+          "default": "",
+          "description": "Id of the zone that owns custom_domain (32 hex characters). Required with mode public, empty with private.",
+          "required": false,
           "type": "string"
         }
       },
@@ -1836,6 +1923,12 @@
           "required": false,
           "type": "string"
         },
+        "live_image_projects": {
+          "default": "",
+          "description": "JSON list of up to 3 more projects to read running images from, each its own login: [{\"project\": \"...\", \"region\": \"...\", \"wif_provider\": \"...\", \"service_account\": \"...\", \"allow_empty\": false}]. region defaults to gcp_region. Empty = gcp_project only. See docs/cleanup-gar-images.md.",
+          "required": false,
+          "type": "string"
+        },
         "release_tag_pattern": {
           "default": "^v\\d+\\.\\d+\\.\\d+$",
           "description": "Regex (Python re.match) identifying a production release tag. An artifact carrying one is a RELEASE; everything else is a BUILD. Getting this wrong is safe: no matches means no boundary, so nothing is ever deleted and the run warns that retention is inert.",
@@ -2420,6 +2513,12 @@
           "required": false,
           "type": "string"
         },
+        "github_environment": {
+          "default": "",
+          "description": "The GitHub Environment of the calling repo the job runs in (v8.2.0). Empty = none, as before. Not the same as `environment`, which is only the label of the Deployment record.",
+          "required": false,
+          "type": "string"
+        },
         "image": {
           "default": "",
           "description": "Deploy a PREBUILT image instead of building one: skips docker configure, buildx and build & push, keeps the full deploy path. Digest reference only (`<region>-docker.pkg.dev/<project>/<repo>/<name>@sha256:<64 hex>`); a tag is refused because a tag can move between a gate's test and this deploy. Empty (default) builds and pushes as before. Refused with build_only; also_tag_latest, docker_target and build_args are ignored.",
@@ -2468,9 +2567,21 @@
           "required": false,
           "type": "boolean"
         },
+        "release_tag": {
+          "default": "",
+          "description": "A second tag, vX.Y.Z, for the same image (v8.2.0). Refused when it already names another image: a released tag is never moved. Needs reuse_existing_image.",
+          "required": false,
+          "type": "string"
+        },
         "require_semver": {
           "default": true,
           "description": "Reject a tag that is not vX.Y.Z.",
+          "required": false,
+          "type": "boolean"
+        },
+        "reuse_existing_image": {
+          "default": false,
+          "description": "With build_only (v8.2.0): if image_tag is already in the registry, use that image and do not build. Needs image_tag and also_tag_latest: false.",
           "required": false,
           "type": "boolean"
         },
@@ -2525,6 +2636,7 @@
       "name": "Build and deploy to Cloud Run (reusable)",
       "outputs": {
         "image": "Fully-qualified image reference that was built (the input digest reference when image is set).",
+        "image_digest": "The image's digest alone, sha256:<64 hex>, no registry path (v8.2.0). Empty on a dry run that would have built: nothing was pushed.",
         "service_url": "Cloud Run service URL after the deploy."
       },
       "path": ".github/workflows/deploy-cloud-run.yml",
@@ -3391,6 +3503,98 @@
         }
       },
       "workflow": "distribute-env-secrets.yml"
+    },
+    "ensure-firebase-auth": {
+      "contract": null,
+      "inputs": {
+        "allow_no_test_numbers": {
+          "default": false,
+          "description": "true = an empty test_phone_numbers is meant, and every live test number is removed.",
+          "required": false,
+          "type": "boolean"
+        },
+        "authorized_domains": {
+          "default": null,
+          "description": "Hostnames, separated by commas, spaces or new lines. Lower case; no scheme, port, path or *.",
+          "required": true,
+          "type": "string"
+        },
+        "dry_run": {
+          "default": true,
+          "description": "true = check, read, print the plan, write nothing.",
+          "required": false,
+          "type": "boolean"
+        },
+        "environment": {
+          "default": "",
+          "description": "GitHub environment of the calling repo the job runs in. Empty = none.",
+          "required": false,
+          "type": "string"
+        },
+        "gcp_project": {
+          "default": null,
+          "description": "GCP project id.",
+          "required": true,
+          "type": "string"
+        },
+        "required_providers": {
+          "default": "",
+          "description": "Comma list of google.com and phone: the run fails if one is off. Empty = not checked.",
+          "required": false,
+          "type": "string"
+        },
+        "service_account": {
+          "default": null,
+          "description": "Service account email to impersonate via WIF.",
+          "required": true,
+          "type": "string"
+        },
+        "sms_allowed_regions": {
+          "default": "",
+          "description": "Two-letter region codes, comma-separated (IN,SG). Empty = none.",
+          "required": false,
+          "type": "string"
+        },
+        "web_app_name": {
+          "default": "",
+          "description": "Display name of the web app whose values are returned. Empty = the project's only web app.",
+          "required": false,
+          "type": "string"
+        },
+        "wif_provider": {
+          "default": null,
+          "description": "Workload Identity Federation provider resource name.",
+          "required": true,
+          "type": "string"
+        }
+      },
+      "jobs": {
+        "ensure": {
+          "conditional": false,
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
+        }
+      },
+      "name": "Ensure Firebase sign-in settings (reusable)",
+      "outputs": {
+        "api_key": "The web app's apiKey (public by design).",
+        "app_id": "The web app's appId.",
+        "auth_domain": "The web app's authDomain.",
+        "changed": "true if the run wrote anything, else false.",
+        "messaging_sender_id": "The web app's messagingSenderId.",
+        "project_id": "The web app's projectId."
+      },
+      "path": ".github/workflows/ensure-firebase-auth.yml",
+      "secrets": {
+        "test_phone_numbers": {
+          "description": "A JSON object, number to code: {\"+16505550100\": \"123456\"}. At most 10 entries.",
+          "required": false
+        }
+      },
+      "workflow": "ensure-firebase-auth.yml"
     },
     "ensure-turnstile": {
       "contract": null,
@@ -4770,6 +4974,12 @@
           "required": false,
           "type": "string"
         },
+        "report_only": {
+          "default": false,
+          "description": "Never write, never wait, and fail on a finding (a drift, or in the mode accounts: project-owned an extra line). Meant for the weekly run.",
+          "required": false,
+          "type": "boolean"
+        },
         "service_account": {
           "default": null,
           "description": "The repo-admin service account email (acted as through WIF).",
@@ -4905,6 +5115,12 @@
           "required": false,
           "type": "string"
         },
+        "report_only": {
+          "default": false,
+          "description": "Never write, never wait, and fail on a finding (a drift, which in the mode accounts: project-owned includes an extra policy line). Ignores prune. Meant for the weekly run.",
+          "required": false,
+          "type": "boolean"
+        },
         "service_account": {
           "default": null,
           "description": "The repo-admin service account email (acted as through WIF).",
@@ -4954,6 +5170,12 @@
           "description": "Path of the register file in the caller repository.",
           "required": false,
           "type": "string"
+        },
+        "report_only": {
+          "default": false,
+          "description": "Never write, and fail on a finding (a drift, or in the mode accounts: project-owned an unregistered account). Meant for the weekly run.",
+          "required": false,
+          "type": "boolean"
         },
         "service_account": {
           "default": null,
@@ -5108,6 +5330,12 @@
           "description": "Path of the register file in the caller repository.",
           "required": false,
           "type": "string"
+        },
+        "report_only": {
+          "default": false,
+          "description": "Never write, never wait, and fail on a finding (a drift, or in the mode accounts: project-owned an extra login line). Meant for the weekly run.",
+          "required": false,
+          "type": "boolean"
         },
         "service_account": {
           "default": null,
@@ -5668,6 +5896,12 @@
           "required": false,
           "type": "boolean"
         },
+        "environment": {
+          "default": "",
+          "description": "Added in v8.2.0. GitHub environment of the calling repo that the job runs in, so an account that may be used only from an environment can log in. Empty = no environment, as before.",
+          "required": false,
+          "type": "string"
+        },
         "gcp_project": {
           "default": null,
           "description": "GCP project id holding the bundle secret and the Cloud Run services.",
@@ -5721,6 +5955,12 @@
           "description": "RSA key size in bits.",
           "required": false,
           "type": "number"
+        },
+        "run_service_account": {
+          "default": "",
+          "description": "Added in v8.2.0. A second service account, same wif_provider, that makes every Cloud Run call; service_account then only touches Secret Manager. Empty = one account, as before.",
+          "required": false,
+          "type": "string"
         },
         "service_account": {
           "default": null,
@@ -5809,6 +6049,12 @@
         "gcp_region": {
           "default": "asia-southeast1",
           "description": "Region of the Cloud Run Job.",
+          "required": false,
+          "type": "string"
+        },
+        "github_environment": {
+          "default": "",
+          "description": "The GitHub Environment of the calling repo the job runs in (v8.2.0). Empty = none, as before. It has nothing to do with env_vars.",
           "required": false,
           "type": "string"
         },
@@ -6041,9 +6287,21 @@
           "required": false,
           "type": "boolean"
         },
+        "run_service_account": {
+          "default": "",
+          "description": "Added in v8.2.0. A second service account, same wif_provider, that makes every Cloud Run call; service_account then only touches Secret Manager. Empty = one account, as before.",
+          "required": false,
+          "type": "string"
+        },
         "secret_keys_file": {
           "default": "deploy/secret-keys.txt",
           "description": "Committed list of key NAMES to read from the job's environment secrets, one per line (# comments allowed), read from the caller's checkout. Used only when payload_source is environment; it does not describe the bundle's desired state.",
+          "required": false,
+          "type": "string"
+        },
+        "secret_name_prefix": {
+          "default": "",
+          "description": "Added in v8.2.0. Read each listed key from the secret <prefix><KEY>, e.g. STAGE_ makes DB_PASSWORD come from STAGE_DB_PASSWORD; an unprefixed secret is never read. Upper case, ending in an underscore; needs payload_source environment. Empty = off.",
           "required": false,
           "type": "string"
         },

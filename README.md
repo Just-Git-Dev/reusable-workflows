@@ -116,6 +116,8 @@ a pure planner. Contract: [repos-register](docs/repos-register.md).
 | [`env-up.yml`](docs/env-up.md) | Bring one environment up in one call: a read-only doctor that stops at the first missing prerequisite with its fix, then F9 → F6 → F5 → F7 → F8 → domain mappings → Turnstile. Safe to re-run; writes nothing on a finished environment |
 | [`cloud-run-domain-mapping.yml`](docs/cloud-run-domain-mapping.md) | Create Cloud Run domain mappings for `(domain, service, region)`; never writes DNS, refuses until the CNAME points at `ghs.googlehosted.com`; cert pending is a warning |
 | [`ensure-turnstile.yml`](docs/ensure-turnstile.md) | Create one environment's Cloudflare Turnstile widget once; secret and site key go only into GitHub Environment `<env>`, under names with no repo-level fallback |
+| [`bootstrap-pubsub.yml`](docs/bootstrap-pubsub.md) | v8.2.0: create the Pub/Sub topics and subscriptions an app needs, and say who may publish and who may pull, from one committed manifest. Never deletes, never publishes, never makes a project-level grant; a second run on an unchanged manifest writes nothing |
+| [`ensure-firebase-auth.yml`](docs/ensure-firebase-auth.md) | v8.2.0: set one project's three Firebase Authentication settings, read them back, and return the non-secret values a web app needs to sign in. A second run with the same inputs writes nothing |
 
 ### Backups, alerts & housekeeping
 
