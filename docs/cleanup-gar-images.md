@@ -24,7 +24,8 @@ protected *nothing* and age silently made every decision.
 An artifact is **kept** if any of these holds:
 
 1. its digest is live on a Cloud Run Service or Job, in `gcp_project` or (since v8.2.0) in a project
-   listed in [`live_image_projects`](#images-that-run-in-another-project-live_image_projects)
+   listed in [`live_image_projects`](#images-that-run-in-another-project-live_image_projects). Live means
+   [every container, and every revision that gets traffic](#what-runs-is-protected-every-container-every-revision-with-traffic)
 2. it carries a tag in `keep_tags` or matching `keep_tag_prefixes`
 3. it is among the most-recent `keep_semver_count` **releases**
 4. it is a **build newer than the boundary** — the `build_retention_releases`-th
@@ -41,26 +42,33 @@ whole repo as garbage. It also deletes nothing when it
 
 ### What runs must be readable
 
-> **Changed in v8.2.0, for every caller.** This is the one change in what a run does that reaches a caller who sets
-> nothing new. Before it, a failed listing or describe was skipped without a word, and the run stopped only
+> **Changed in v8.2.0, for every caller.** Two changes in what a run does reach a caller who sets nothing new.
+> First: before it, a failed listing or describe was skipped without a word, and the run stopped only
 > when *no* image resolved at all. So an image that only an unread service or job was running could be deleted.
+> Second: [more images are protected](#what-runs-is-protected-every-container-every-revision-with-traffic).
+> The sweep now keeps what v8.1.0 kept, plus the images that only a further container or an older revision runs.
+> It never deletes an image that v8.1.0 kept.
 
-Before it plans anything, the sweep reads every Cloud Run service and job. **If any part of that cannot be
-read, the run deletes nothing and fails**, on a dry run too. It reads all it can first, then prints one line
-per problem, each followed by Google's own error:
+Before it plans anything, the sweep reads every Cloud Run service and job, and the revisions the services
+name. **If any part of that cannot be read, the run deletes nothing and fails**, on a dry run too. It reads all
+it can first, then prints one line per problem, each followed by Google's own error:
 
 `::error::could not read running images in <project>/<region>: <what> (as <service_account>). Nothing was deleted.`
 
 | `<what>` | When |
 |---|---|
-| `the list of services` / `the list of jobs` | the call failed, any page of it failed, or the answer is not a service or job list |
-| `service <name>` / `job <name>` | its entry has no image for the first container |
-| `service <name>, image <ref>` / `job <name>, image <ref>` | the image is in this repository and its tag does not resolve to a digest |
+| `the list of services` / `the list of jobs` / `the list of revisions` | the call failed, any page of it failed, or the answer is not a service, job or revision list |
+| `the revisions named by the services` | a `traffic` field, or a `revisionName` or `latestReadyRevisionName` in it, has the wrong type |
+| `service <name>` / `job <name>` | a container of its current template has no image |
+| `service <name>, image <ref>` / `job <name>, image <ref>` | the image is in this repository and its tag does not resolve to a digest, or the digest is not `sha256:` plus 64 lower-case hex digits, or the image text has a control character, a space, or a capital letter in the host |
+| `revision <name> of service <svc>` | the revision is named by the service and is not in the list of revisions, even after a second read of both. Or a container of it has neither an image nor a digest |
+| `revision <name> of service <svc>, image <ref>` | as the line above for images: a tag that does not resolve, or an odd digest or image text |
 
 This reading comes before any unlock and any delete.
 
-**When everything is readable, nothing changes:** with `live_image_projects` empty, the delete plan and the
-summary are the ones v8.1.0 makes.
+**When everything is readable, the plan can only keep more.** With `live_image_projects` empty, a caller whose
+services have one container each and whose traffic is on the newest revision gets the delete plan v8.1.0 makes.
+The summary is the same too, when `live_image_projects` is empty.
 
 What a healthy caller gets:
 
@@ -70,6 +78,7 @@ What a healthy caller gets:
 | no services and no jobs, or none that run an image from this repository | the run fails with `No live digests resolved for <repo>. Aborting for safety.`, exactly as before |
 | the Cloud Run API switched off | the run fails, now with the message above. It already failed before v8.2.0: both listings failed, so no image resolved |
 | an account that may list services but not jobs, or the reverse | **newly red.** It used to be green and blind to the other half. Give the account `roles/run.viewer`, which [this page always asked for](#required-iam) |
+| a custom role without `run.revisions.list` | **newly red**, as soon as a service names a revision. `roles/run.viewer` has the permission (read live 2026-12-17) |
 | a call that fails once | **newly red** for that run. Nothing is lost: the next run deletes what this one did not |
 
 **How the lists are read.** `gcloud run services list` and `gcloud run jobs list` make one request and drop the
@@ -79,18 +88,79 @@ until an answer has no `metadata.continue`. These all count as "could not read":
 one whose body looks like a list), a curl that exits non-zero, an empty body, an answer that is not a JSON
 object, an answer whose `kind` is not the one asked for (`ServiceList` for services, `JobList` for jobs),
 an answer that has an `error` field, `items` that is not a list of objects, a `metadata` that is not an
-object or a `metadata.continue` that is not text, a token seen twice, or a non-empty `unreachable` list.
-The image is taken from the list entry itself, at the same field as before, so there is no second call per
-service. Every entry received must come out as one row: if the count of rows is not the count of entries,
-the run fails, so one odd entry cannot make the entries after it vanish.
+object or a `metadata.continue` that is not text, a token seen twice, an `unreachable` that is not a list or
+is not empty, or an `unreachable` that cannot be read.
+The images are taken from the list entries themselves, so there is no call per service. The revisions are one
+more list, read the same way, once per project and region (`serving.knative.dev/v1/namespaces/<project>/revisions`,
+kind `RevisionList`). It is not read when the project has no service, or when no service names a revision.
+Every container received must come out as one row: if the count of rows is not the count of containers
+(an entry with no container counts as one), the run fails, so one odd entry cannot make the entries after it
+vanish.
 
 Google's own error text is printed between `::stop-commands::` and its matching resume line, with a random
 token, so a text that starts with `::` cannot act as a workflow command.
 
 Confirmed live on 2026-12-17: for an **empty** list, the services answer has `kind` `ServiceList` and the jobs
 answer has `kind` `JobList` (not `JobsList`), each with HTTP 200, an `apiVersion`, a `metadata.selfLink` and no
-`items` key. Not read live: an answer with entries, so the fields of an entry and `metadata.continue` on a long
-list rest on Google's API reference only. If one of them differs, the run fails and nothing is deleted.
+`items` key. Also read live that day, on a private project with 3 services, 1 job and 32 revisions:
+a services answer with entries, and `metadata.continue` followed to a second page for services; a
+`RevisionList` with HTTP 200 whose `metadata` has `continue` and `selfLink` when there is a further page (asked
+with `limit=2`), all 32 on one page without a limit, and no `unreachable`.
+
+Not read live, and so resting on Google's API reference and on test stubs only: the paging of **jobs**, the last
+page of a list, and a filled `unreachable`. A field that differs from what the sweep reads does not always
+stop the run. Some differences do: a wrong `kind`, an `error`, a field of the wrong type. Others cannot be seen.
+For example a next-page token under another name looks like the last page, so the entries after it would not
+be read and their images could be deleted. Watch the first runs of a new caller.
+
+### What runs is protected: every container, every revision with traffic
+
+> **Changed in v8.2.0, owner's decision 2026-12-17.** The sweep protects the image of **every container** of a
+> service or job, and of **every revision of a service that gets traffic**, not only the first container of the
+> newest version. Reason: after a rollback, traffic stays on an older revision, and its image must not be deleted.
+
+The rule, for each project and region read:
+
+1. **Template.** Every container of a service's current template, and of a job's current template, is recorded.
+   Before, only the first one was.
+2. **Revisions.** For each service, the revisions named in `status.traffic` **and** in `spec.traffic` are
+   protected, whatever their percent. An entry at 0 percent with a tag is still reachable at its tag address.
+   An entry with no `revisionName` (`latestRevision`) means `status.latestReadyRevisionName`. That revision is
+   protected whenever it is set, because it can differ from the template while a new revision fails to start.
+3. **One list.** Revisions are read with one paged list per project and region, strict like the other two
+   lists. There is no call per service. If no service exists, or none names a revision, the list is not read.
+4. **A named revision that is not in the list is a problem**: nothing is deleted. First the sweep allows for a
+   deploy between the two reads: it reads the services and the revisions once more. Only if a named revision is
+   still missing does the run fail.
+5. **The image of a revision's container** is the digest Google says it runs, when the answer has one
+   (`status.containerStatuses[]`, matched to the container by name; a container with no name is allowed only
+   when the revision has exactly one, and then `status.imageDigest` serves too). A status entry whose container
+   is not in the spec is recorded as well. When there is no digest, the image in the revision's spec is
+   resolved as for a template. Whether the digest is in this repository is read from the path of the digest
+   reference.
+6. **Problems and skips.** A container with no image (and no digest, for a revision) is a problem. An image of
+   another repository is skipped. The same digest seen twice is fine. `No live digests resolved` keeps its
+   meaning: it looks at the digests of `gcp_project` as before.
+7. **Protecting more is the only change.** An image deleted before and kept now is wanted. An image kept before
+   and deleted now would be a bug: the tests check that the live set is a superset of v8.1.0's, and that for
+   single-container services with traffic on the newest revision the delete plan is identical.
+
+**Not seen, and so not protected:** Cloud Run worker pools; regions you do not name; revisions that have no
+traffic and no tag; an execution of a job that is still running from an older template.
+
+**Read live on 2026-12-17** (a private project: 3 services, 32 revisions, one `limit=2` page): `spec.traffic[]` of
+a service has only `latestRevision` and `percent`, with no `revisionName`; `status.traffic[]` has
+`latestRevision`, `percent` and `revisionName`; `initContainers` are absent from the template. Every revision had
+`spec.containers[].image` as `path@sha256:...`, a `status.imageDigest` and `status.containerStatuses[]` with
+`name` and `imageDigest`, both `path@sha256:...`, and the digest equalled the spec's in all 32. The 3 revisions
+named in `status.traffic` were in the list.
+
+**Not seen live, and so resting on Google's API reference and on stubs only:** a service with more than one
+container, a revision whose spec holds a tag, traffic on an older revision or split between revisions, a tagged
+traffic target, the second page of revisions, and Google's default page size.
+
+**Access:** the account needs `run.revisions.list`, as well as the permissions for services and jobs.
+`roles/run.viewer` has it. See [Required IAM](#required-iam).
 
 ### The fail-safe: no releases means nothing is deleted
 
@@ -244,6 +314,7 @@ Checked before any login. Every problem is printed, then the run stops. Each lin
 | more than 3 entries | `<n> entries, at most 3` |
 | an entry is not an object | `entry <i> is not an object` |
 | an unknown key | `entry <i>: unknown key '<key>'` |
+| a key written twice in one entry | `entry <i>: repeated key '<key>'` (JSON would keep the last value and drop the first without a word) |
 | a required key is missing or empty, or a value is not text | `entry <i>: <key> must be a non-empty string` |
 | `allow_empty` is not `true` or `false` | `entry <i>: allow_empty must be true or false` |
 | the same `project` and `region` twice | `entry <i>: <project>/<region> is listed twice` |
@@ -257,9 +328,9 @@ summary as v8.1.0. What *is* new for every caller is
 
 ### What changes when it is set
 
-- **The images each listed project runs are kept**, by the same rule as for `gcp_project`: the image of the
-  first container in each Cloud Run Service's and Job's current template, if it is in this registry
-  repository. Images from elsewhere are skipped, as today.
+- **The images each listed project runs are kept**, by the same rule as for `gcp_project`: see
+  [What runs is protected](#what-runs-is-protected-every-container-every-revision-with-traffic). Images from
+  elsewhere are skipped, as today.
 - **The rule for [anything unreadable](#what-runs-must-be-readable) covers each listed project** in the same
   way, with the same messages. A login that fails shows the Google login action's own error and stops the job
   there, before the plan; our message is not printed for it.
@@ -282,8 +353,8 @@ summary as v8.1.0. What *is* new for every caller is
 - `my-project-staging` (asia-southeast1): 3 service(s), 1 job(s), 3 image(s) from this repository
 ```
 
-**Access.** Each entry's account needs `run.services.list` and `run.jobs.list` on its own project
-(`roles/run.viewer` has them), and nothing on the registry: a tag is turned into a digest with the main
+**Access.** Each entry's account needs `run.services.list`, `run.jobs.list` and `run.revisions.list` on its own
+project (`roles/run.viewer` has them), and nothing on the registry: a tag is turned into a digest with the main
 login, which can already read the repository.
 
 ### Why a list with a fixed ceiling
@@ -314,15 +385,18 @@ the same repository and `environment`.**
 
 ### Limits, the same for every project read
 
-Only the first container of a service's or job's *current template* is seen. An older revision that still
-gets traffic, or a second container's image, is not. Cloud Run worker pools are not read at all, and neither
-is anything that runs outside Cloud Run. Only the regions you name are read: other regions of `gcp_project` are
-not, unless you list them.
+Every container of the current template is seen, and every revision that a service's traffic names (see
+[What runs is protected](#what-runs-is-protected-every-container-every-revision-with-traffic)). Not seen: a
+revision with no traffic and no tag, and an execution of a job that started from an older template. Cloud Run
+worker pools are not read at all, and neither is anything that runs outside Cloud Run. Only the regions you
+name are read: other regions of `gcp_project` are not, unless you list them.
 
-**A moved tag is not followed to the digest that runs.** The image is read as written in the template. A
-service deployed as `api:stage` is turned into the digest that `stage` points at *now*, which can differ from
-the digest the running revision was started with. Deploy by digest, or do not move a tag that a running
-service uses.
+**A moved tag is followed only for revisions that get traffic.** For those, the digest Google reports is used,
+so a service deployed as `api:stage` is protected at the digest it was started with, even if `stage` has moved
+since. The *current template* of a service or job is still read as written: a tag in it is turned into the
+digest the tag points at *now*, which can differ from the digest a running instance was started with, if the
+service has not been deployed since. For a service, that revision is named by the traffic and covered by its
+digest; for a job there is no such second source. Deploy a job by digest, or do not move a tag that it uses.
 
 ## Keeping the production image when versions are staged first
 
@@ -486,7 +560,8 @@ digest that is mid-promotion when the sweep runs is not removed underneath it.
 ## Required IAM
 
 On `service_account`: **`roles/artifactregistry.admin`** (on the target repo) and
-`roles/run.viewer` (to list live Services and Jobs; since v8.2.0 a run without it fails). Each account in `live_image_projects` needs only
+`roles/run.viewer` (to list live Services, Jobs and Revisions; since v8.2.0 a run without it fails). A custom
+role needs `run.services.list`, `run.jobs.list` and `run.revisions.list`. Each account in `live_image_projects` needs only
 the Cloud Run reads, on its own project.
 
 `repoAdmin` is not enough — it is *"access to manage artifacts in repositories"*, so it
@@ -707,6 +782,28 @@ Added after review:
 22. The continue token is sent URL-encoded; jobs are asked at the jobs API path and services at the services
     path; a registry answer with no digest fails the run; page 1's images are kept as well as page 2's.
 23. Google's error text is printed between stop-commands and resume lines.
+
+Added with the protection of every container and every revision (also in `tests/run_cleanup_live_projects_tests.py`):
+
+24. A service or job with two containers: both images are kept. A container with no image: exit 1 naming the
+    service or job.
+25. Traffic on an older revision, a split, a 0 percent entry with a tag in `spec.traffic`, a `latestRevision`
+    entry, and a `latestReadyRevisionName` that is in no traffic entry: each of those revisions' images is kept.
+26. One revisions call per project and region, not one per service; none when no service exists or none names a
+    revision; a second page is read; a listed project's revisions are read with its own token.
+27. A named revision missing from the list: both lists are read once more, and the run goes on if it is there now;
+    if it is still missing, exit 1 naming it.
+28. The revisions list fails, is the wrong kind, or a `revisionName` is not text: exit 1.
+29. The digest of a revision is taken from `status.containerStatuses[]` by container name; a single unnamed
+    container uses `status.imageDigest`; with no digest the spec's image is resolved; a status entry that is not
+    in the spec is kept; a digest of another repository is skipped; no image and no digest: exit 1.
+30. For 60 random worlds the live set is a superset of the one v8.1.0's step makes (the saved step is run
+    beside it), and for single-container services with traffic on the newest revision the sets and the delete
+    plans are equal.
+31. A key written twice in an entry of `live_image_projects`: exit 1 naming the key.
+32. Jobs on two pages: the image only page 2 holds is kept.
+33. A digest that is not `sha256:` plus 64 lower-case hex digits, an image with a control character or a space,
+    or a capital letter in the host: exit 1. An `unreachable` that is not a list, or that jq cannot read: exit 1.
 
 ## Concurrency
 

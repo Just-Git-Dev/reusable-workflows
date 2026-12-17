@@ -279,11 +279,20 @@ jobs:
           def text(v):
               return isinstance(v, str) and v.strip() != "" and not any(ord(c) < 32 or ord(c) == 127 for c in v)
 
+          class Entry(dict):
+              """An object as parsed, with the keys it wrote twice (json would keep the last value, silently)."""
+              dups = ()
+
+          def entry(pairs):
+              e = Entry(pairs)
+              e.dups = sorted({k for k, _ in pairs if sum(1 for q, _ in pairs if q == k) > 1})
+              return e
+
           if raw.strip() == "":
               entries = []
           else:
               try:
-                  entries = json.loads(raw)
+                  entries = json.loads(raw, object_pairs_hook=entry)
               except ValueError:
                   entries = None
               if not isinstance(entries, list):
@@ -297,6 +306,9 @@ jobs:
                   problems.append(f"entry {i} is not an object")
                   continue
               ok = True
+              for k in e.dups:
+                  problems.append(f"entry {i}: repeated key '{k}'")
+                  ok = False
               for k in sorted(e):
                   if k not in ALLOWED:
                       problems.append(f"entry {i}: unknown key '{k}'")
@@ -428,21 +440,25 @@ jobs:
           }
 
           # Tags become digests with the MAIN login, which can already read the repository.
+          # A digest is `sha256:` and 64 lower-case hex digits, from the reference or from the registry.
           resolve() {
-            local ref="$1"
+            local ref="$1" dig
             : > "$WORK/resolve-err"
             if [[ "$ref" == *@sha256:* ]]; then
-              echo "${ref#*@}"
-              return 0
+              dig="${ref#*@}"
+            else
+              if ! dig=$(gcloud artifacts docker images describe "$ref" \
+                           --format='value(image_summary.digest)' 2>"$WORK/err" </dev/null); then
+                cat "$WORK/err" > "$WORK/resolve-err"
+                return 1
+              fi
+              if [ -z "$dig" ]; then
+                echo "the registry answered without a digest" > "$WORK/resolve-err"
+                return 1
+              fi
             fi
-            local dig
-            if ! dig=$(gcloud artifacts docker images describe "$ref" \
-                         --format='value(image_summary.digest)' 2>"$WORK/err" </dev/null); then
-              cat "$WORK/err" > "$WORK/resolve-err"
-              return 1
-            fi
-            if [ -z "$dig" ]; then
-              echo "the registry answered without a digest" > "$WORK/resolve-err"
+            if ! [[ "$dig" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              printf 'not a digest (sha256: and 64 lower-case hex digits): %s\n' "$dig" | head -c 300 > "$WORK/resolve-err"
               return 1
             fi
             echo "$dig"
@@ -451,12 +467,12 @@ jobs:
           # One list, every page. Items are collected into $out. Returns 1 after printing the problem.
           read_list() {
             local proj="$1" region="$2" kind="$3" tok="$4" sa="$5" out="$6"
-            local api what want cont="" seen=" " code url detail
-            if [ "$kind" = services ]; then
-              api="serving.knative.dev/v1"; what="the list of services"; want=ServiceList
-            else
-              api="run.googleapis.com/v1"; what="the list of jobs"; want=JobList
-            fi
+            local api what want cont="" seen=" " code url detail n_unr
+            case "$kind" in
+              services) api="serving.knative.dev/v1"; what="the list of services"; want=ServiceList ;;
+              revisions) api="serving.knative.dev/v1"; what="the list of revisions"; want=RevisionList ;;
+              *) api="run.googleapis.com/v1"; what="the list of jobs"; want=JobList ;;
+            esac
             echo '[]' > "$out"
             while :; do
               url="https://${region}-run.googleapis.com/apis/${api}/namespaces/${proj}/${kind}"
@@ -482,8 +498,12 @@ jobs:
                 problem "${proj}/${region}" "$what" "$sa" "the answer is not the ${want} that was asked for: $(head -c 300 "$WORK/page.json")"
                 return 1
               fi
-              if jq -e '(.unreachable // []) | length > 0' "$WORK/page.json" >/dev/null 2>&1; then
-                problem "${proj}/${region}" "$what" "$sa" "unreachable: $(jq -c '.unreachable' "$WORK/page.json")"
+              # `unreachable` is a list, empty when every place answered. Any other type, or a jq error on
+              # it, is not "nothing unreachable".
+              if ! n_unr=$(jq -r 'if has("unreachable") then .unreachable else [] end
+                                  | if type == "array" then length else error("unreachable is not a list") end' \
+                             "$WORK/page.json" 2>/dev/null) || [ "$n_unr" != 0 ]; then
+                problem "${proj}/${region}" "$what" "$sa" "unreachable: $(jq -c '.unreachable' "$WORK/page.json" 2>/dev/null || head -c 300 "$WORK/page.json")"
                 return 1
               fi
               if ! jq -s '.[0] + (.[1].items // [])' "$out" "$WORK/page.json" > "$WORK/merged.json" \
@@ -502,31 +522,141 @@ jobs:
             done
           }
 
-          # One service or job: its image must exist, and a tag of this repository must resolve.
+          # One container of a service, a job or a revision: its image must exist, and a tag of this
+          # repository must resolve. $6 is "bad" when the image text has a control character or a space
+          # (the row reader cannot show those). $7, for a revision, is the digest reference Google says
+          # runs; when given it decides which repository the container is in, and what digest it is.
           record() {
-            local kind="$1" name="$2" img="$3" where="$4" sa="$5" dig
-            if [ -z "$img" ]; then
+            local kind="$1" name="$2" img="$3" where="$4" sa="$5" flag="${6:-}" dref="${7:-}" ref dig
+            ref="$img"
+            [ -z "$dref" ] || ref="$dref"
+            if [ -z "$ref" ]; then
               problem "$where" "$kind $name" "$sa"
               return 0
             fi
-            case "$img" in
+            if [ "$flag" = bad ] || [[ "${ref%%/*}" =~ [[:upper:]] ]]; then
+              problem "$where" "$kind $name, image $ref" "$sa" "the image text has a control character, a space, or a capital letter in the host"
+              return 0
+            fi
+            case "$ref" in
               "$REPO_PATH"/*) ;;
-              *) echo "skip (other repo): $kind/$name -> $img"; return 0 ;;
+              *) echo "skip (other repo): $kind/$name -> $ref"; return 0 ;;
             esac
-            if ! dig=$(resolve "$img"); then
-              problem "$where" "$kind $name, image $img" "$sa" "$(cat "$WORK/resolve-err")"
+            if ! dig=$(resolve "$ref"); then
+              problem "$where" "$kind $name, image $ref" "$sa" "$(cat "$WORK/resolve-err")"
               return 0
             fi
             echo "$dig" >> "$DIGESTS"
             [ "$where" != "$GCP_PROJECT/$GCP_REGION" ] || echo "$dig" >> "$WORK/main-digests.txt"
-            IMAGES=$((IMAGES + 1))
-            echo "live: $kind/$name -> $img ($dig)"
+            [ "$kind" = revision ] || IMAGES=$((IMAGES + 1))
+            echo "live: $kind/$name -> $ref ($dig)"
+          }
+
+          # The revisions the services of a project name: in status.traffic and in spec.traffic, whatever the
+          # percent, and status.latestReadyRevisionName. An entry with no revisionName is `latestRevision`,
+          # which is that last one. Rows: revision, service. A field of the wrong type fails the read.
+          named_revisions() {
+            local where="$1" sa="$2"
+            if ! jq -r '
+                  def okname: if type == "string" and test("^[^\u0000-\u001f\u007f]+$") then . else error("bad name") end;
+                  def traffic: if type == "null" then [] elif type == "array" then . else error("traffic is not a list") end;
+                  def tnames: .[] | if type == "object" then
+                                      (if has("revisionName") and .revisionName != null then .revisionName else empty end
+                                       | if . == "" then empty else okname end)
+                                    else error("a traffic entry is not an object") end;
+                  .[] | (try .metadata.name catch null) as $svc
+                  | [ ((try .status.traffic catch null) | traffic | tnames),
+                      ((try .spec.traffic catch null) | traffic | tnames),
+                      ((try .status.latestReadyRevisionName catch null) | if . == null or . == "" then empty else okname end) ]
+                  | .[] | [., ($svc | if type == "string" then gsub("[\u0000-\u001f\u007f]"; "?") else "?" end)]
+                  | join("\u001f")' "$WORK/items-services.json" > "$WORK/named.raw" 2>"$WORK/err"; then
+              problem "$where" "the revisions named by the services" "$sa" "$(cat "$WORK/err")"
+              return 1
+            fi
+            sort -u -t $'\037' -k1,1 "$WORK/named.raw" > "$WORK/named.tsv"
+            cut -d $'\037' -f1 "$WORK/named.tsv" > "$WORK/names.txt"
+          }
+
+          # Every container of every named revision. Rows: revision, container name, spec image, digest
+          # reference Google reports, flag. The digest of a container comes from status.containerStatuses,
+          # matched by name; a container with no name only when it is the only one, and then
+          # status.imageDigest serves too. A status entry whose container is not in the spec is a row of its own.
+          revision_rows() {
+            jq -r --rawfile names "$WORK/names.txt" '
+              def san: if type == "string" then gsub("[\u0000-\u001f\u007f]"; "?") else "" end;
+              def bad: type == "string" and test("[\u0000- \u007f]");
+              def arr: if type == "array" then . else [] end;
+              def isref: type == "string" and contains("@sha256:");
+              def nm: (try .name catch null) | if type == "string" then . else "" end;
+              ($names | split("\n") | map(select(length > 0))) as $w
+              | .[] | select((try .metadata.name catch null) as $n | $n != null and ($w | index($n)))
+              | .metadata.name as $rev
+              | ((try .spec.containers catch null) | arr) as $cs
+              | ((try .status.containerStatuses catch null) | arr | map(select(type == "object"))) as $st
+              | (try .status.imageDigest catch null) as $top
+              | ($cs | length) as $nc
+              | ([$cs[] | nm | select(. != "")]) as $sn
+              | ( ($cs | if length == 0 then [null] else . end)[]
+                  | . as $c | ($c | nm) as $cn | ((try $c.image catch null) // "") as $img
+                  | (if $cn != "" then ([$st[] | select(nm == $cn) | .imageDigest | select(isref)] | first)
+                     elif $nc == 1 then (([$st[] | select(nm == "") | .imageDigest | select(isref)] | first) // (if $top | isref then $top else null end))
+                     else null end) as $d
+                  | [$rev, $cn, $img, $d] ),
+                ( $st[] | select(nm as $x | ($x != "" and ($sn | index($x) | not))
+                                         or ($x == "" and ((($nc == 1 and ($sn | length) == 0)) | not)))
+                  | select(.imageDigest | isref) | [$rev, nm, "", .imageDigest] )
+              | (.[2] | bad) as $b1 | ((.[3] // "") | bad) as $b2
+              | [(.[0] | san), (.[1] | san), (.[2] | san), ((.[3] // "") | san), (if $b1 or $b2 then "bad" else "" end)]
+              | join("\u001f")' "$WORK/items-revisions.json"
+          }
+
+          # The named revisions are in the list, and every container of them is recorded. A named revision that
+          # is not in the list may be a deploy between the two reads: read the services and the revisions once
+          # more, and fail only if it is still missing.
+          revisions_pass() {
+            local proj="$1" region="$2" tok="$3" sa="$4" where="${1}/${2}" attempt missing rv svc im dr fl got want
+            for attempt in 1 2; do
+              named_revisions "$where" "$sa" || return 1
+              [ -s "$WORK/names.txt" ] || return 0
+              read_list "$proj" "$region" revisions "$tok" "$sa" "$WORK/items-revisions.json" || return 1
+              if ! missing=$(jq -r --rawfile names "$WORK/names.txt" '
+                               ([.[] | (try .metadata.name catch null)]) as $have
+                               | ($names | split("\n") | map(select(length > 0)))[]
+                               | select(. as $n | $have | index($n) | not)' "$WORK/items-revisions.json" 2>"$WORK/err"); then
+                problem "$where" "the list of revisions" "$sa" "$(cat "$WORK/err")"
+                return 1
+              fi
+              [ -n "$missing" ] || break
+              if [ "$attempt" = 1 ]; then
+                read_list "$proj" "$region" services "$tok" "$sa" "$WORK/items-services.json" || return 1
+              else
+                while IFS= read -r rv; do
+                  svc=$(awk -F $'\037' -v r="$rv" '$1 == r { print $2; exit }' "$WORK/named.tsv")
+                  problem "$where" "revision ${rv} of service ${svc}" "$sa" "it is named by the service and is not in the list of revisions"
+                done <<< "$missing"
+                return 1
+              fi
+            done
+            if ! revision_rows > "$WORK/rev-rows.tsv" 2>"$WORK/err"; then
+              problem "$where" "the list of revisions" "$sa" "$(cat "$WORK/err")"
+              return 1
+            fi
+            want=$(wc -l < "$WORK/names.txt" | tr -d ' ')
+            got=$(cut -d $'\037' -f1 "$WORK/rev-rows.tsv" | sort -u | wc -l | tr -d ' ')
+            if [ "$want" != "$got" ]; then
+              problem "$where" "the list of revisions" "$sa" "${got} of ${want} named revisions could be read"
+              return 1
+            fi
+            while IFS=$'\037' read -r rv _ im dr fl; do
+              svc=$(awk -F $'\037' -v r="$rv" '$1 == r { print $2; exit }' "$WORK/named.tsv")
+              record revision "${rv} of service ${svc}" "$im" "$where" "$sa" "$fl" "$dr"
+            done < "$WORK/rev-rows.tsv"
           }
 
           # Read one project: services, then jobs. $4 is the credentials file ('' = the main login).
           read_project() {
             local proj="$1" region="$2" sa="$3" cred="$4" allow_empty="$5" is_main="$6"
-            local where="${proj}/${region}" before="$PROBLEMS" tok kind name img n_svc=0 n_job=0
+            local where="${proj}/${region}" before="$PROBLEMS" tok kind name img flag n_svc=0 n_job=0
             IMAGES=0
             if [ -n "$cred" ]; then
               tok=$(CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$cred" gcloud auth print-access-token 2>"$WORK/err") || tok=""
@@ -540,27 +670,42 @@ jobs:
             fi
             for kind in services jobs; do
               if read_list "$proj" "$region" "$kind" "$tok" "$sa" "$WORK/items-$kind.json"; then
-                local one=${kind%s} rows="$WORK/rows-$kind.tsv" want_rows got_rows
+                local one=${kind%s} rows="$WORK/rows-$kind.tsv" want_rows got_rows entries
+                # The revisions services name come before the services' own rows: a read that fails
+                # there is already counted, and the services are still read for their own problems.
+                if [ "$kind" = services ]; then
+                  revisions_pass "$proj" "$region" "$tok" "$sa" || true
+                fi
                 # Rows go to a file first, so jq's own status is seen and a gcloud call cannot read them.
                 rm -f "$rows.failed"
-                # Fields are joined with the unit separator, a character `read` does not treat as blank,
-                # so an empty name cannot slide the image into its place.
-                jq -r --arg kind "$kind" '
+                # One row per container; an entry with no container is one row with no image, which is a
+                # problem below. Fields are joined with the unit separator, a character `read` does not
+                # treat as blank, so an empty name cannot slide the image into its place.
+                jq -r --arg kind "$kind" --arg k "$kind" '
                   def s: if type == "string" then gsub("[\u0000-\u001f\u007f]"; "?") else "" end;
-                  .[] | [((try .metadata.name catch "") // "" | s),
-                         ((try (if $kind == "services" then .spec.template.spec.containers[0].image
-                                else .spec.template.spec.template.spec.containers[0].image end) catch "") // "" | s)]
+                  def bad: type == "string" and test("[\u0000- \u007f]");
+                  def cs: (try (if $k == "services" then .spec.template.spec.containers
+                                else .spec.template.spec.template.spec.containers end) catch null)
+                          | if type == "array" and length > 0 then . else [null] end;
+                  .[] | ((try .metadata.name catch "") // "" | s) as $n
+                  | cs[] | ((try .image catch null) // "") as $i
+                  | [$n, ($i | s), (if ($i | bad) then "bad" else "" end)]
                   | join("\u001f")' "$WORK/items-$kind.json" > "$rows" || : > "$rows.failed"
-                want_rows=$(jq 'length' "$WORK/items-$kind.json") || want_rows=-1
+                want_rows=$(jq --arg k "$kind" '
+                  def cs: (try (if $k == "services" then .spec.template.spec.containers
+                                else .spec.template.spec.template.spec.containers end) catch null)
+                          | if type == "array" and length > 0 then . else [null] end;
+                  [.[] | cs | length] | add // 0' "$WORK/items-$kind.json") || want_rows=-1
+                entries=$(jq 'length' "$WORK/items-$kind.json") || entries=-1
                 got_rows=$(wc -l < "$rows" | tr -d ' ')
                 if [ -e "$rows.failed" ] || [ "$want_rows" != "$got_rows" ]; then
                   problem "$where" "the list of ${kind}" "$sa" "${got_rows} of ${want_rows} entries could be read"
                   continue
                 fi
-                while IFS=$'\037' read -r name img; do
-                  record "$one" "$name" "$img" "$where" "$sa"
-                  if [ "$kind" = services ]; then n_svc=$((n_svc + 1)); else n_job=$((n_job + 1)); fi
+                while IFS=$'\037' read -r name img flag; do
+                  record "$one" "$name" "$img" "$where" "$sa" "$flag"
                 done < "$rows"
+                if [ "$kind" = services ]; then n_svc=$entries; else n_job=$entries; fi
               fi
             done
             echo "- \`${proj}\` (${region}): ${n_svc} service(s), ${n_job} job(s), ${IMAGES} image(s) from this repository" >> "$WORK/summary.txt"

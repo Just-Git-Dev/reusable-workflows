@@ -1,8 +1,8 @@
 {
   "live_digests": [
-    "sha256:build-old",
-    "sha256:rel2",
-    "sha256:webdig"
+    "sha256:71eaff5bd96e98f5fffea804972ea13ee66b7c32d65f9373fc214e8b78ab0be6",
+    "sha256:7e4b6f47b22164a124cab12e2e7a91f7798b72ac459a4872437c81d0b9bc99c8",
+    "sha256:cbecbb7a61dd45634805a6b1188bd70288100ef4a47063af0c25efafc7b55fbe"
   ],
   "plan": {
     "blocked_by_parent": [],
@@ -52,8 +52,8 @@
     "to_delete": [
       {
         "age_days": 118,
-        "digest": "sha256:build-extra",
-        "image": "api@sha256:build-extra",
+        "digest": "sha256:bd7ae45e24981101b182340869cb6d56d3e053ae23fe45a601f2ecb927ddbc1b",
+        "image": "api@sha256:bd7ae45e24981101b182340869cb6d56d3e053ae23fe45a601f2ecb927ddbc1b",
         "package": "api",
         "reason": "outside the keep-set and older than the retention cutoff 2026-11-01",
         "tags": [
@@ -62,8 +62,8 @@
       },
       {
         "age_days": 137,
-        "digest": "sha256:build-dead",
-        "image": "api@sha256:build-dead",
+        "digest": "sha256:d583928327e9a0fc6222d2098a5ec6229ab49d15beff1722d1fdc97aaed92b06",
+        "image": "api@sha256:d583928327e9a0fc6222d2098a5ec6229ab49d15beff1722d1fdc97aaed92b06",
         "package": "api",
         "reason": "outside the keep-set and older than the retention cutoff 2026-11-01",
         "tags": [
@@ -72,8 +72,8 @@
       },
       {
         "age_days": 168,
-        "digest": "sha256:web-dead",
-        "image": "web@sha256:web-dead",
+        "digest": "sha256:34bf10680fc6df398e7b82a323ba3e0bb8bfa01d153fc09f892132a6d7c4dfe6",
+        "image": "web@sha256:34bf10680fc6df398e7b82a323ba3e0bb8bfa01d153fc09f892132a6d7c4dfe6",
         "package": "web",
         "reason": "outside the keep-set and older than the retention cutoff 2026-11-02",
         "tags": [

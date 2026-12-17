@@ -4,10 +4,10 @@
   "region": "asia-southeast1",
   "service_account": "sweeper@proj-main.iam.gserviceaccount.com",
   "tags": {
-    "asia-southeast1-docker.pkg.dev/proj-main/backend/api:v2.0.0": "sha256:rel2",
-    "asia-southeast1-docker.pkg.dev/proj-main/backend/api:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "sha256:build-old",
-    "asia-southeast1-docker.pkg.dev/proj-main/backend/api:ffffffffffffffffffffffffffffffffffffffff": "sha256:build-extra",
-    "asia-southeast1-docker.pkg.dev/proj-main/backend/web:v1.1.0": "sha256:web-rel2"
+    "asia-southeast1-docker.pkg.dev/proj-main/backend/api:v2.0.0": "sha256:cbecbb7a61dd45634805a6b1188bd70288100ef4a47063af0c25efafc7b55fbe",
+    "asia-southeast1-docker.pkg.dev/proj-main/backend/api:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "sha256:71eaff5bd96e98f5fffea804972ea13ee66b7c32d65f9373fc214e8b78ab0be6",
+    "asia-southeast1-docker.pkg.dev/proj-main/backend/api:ffffffffffffffffffffffffffffffffffffffff": "sha256:bd7ae45e24981101b182340869cb6d56d3e053ae23fe45a601f2ecb927ddbc1b",
+    "asia-southeast1-docker.pkg.dev/proj-main/backend/web:v1.1.0": "sha256:de9ac40aa5b02cf2cc482b83deb243f04fb5120808ffd6f4ca13dbac41fb8a6b"
   },
   "main": {
     "services": [
@@ -17,7 +17,7 @@
       },
       {
         "name": "svc-web",
-        "image": "asia-southeast1-docker.pkg.dev/proj-main/backend/web@sha256:webdig"
+        "image": "asia-southeast1-docker.pkg.dev/proj-main/backend/web@sha256:7e4b6f47b22164a124cab12e2e7a91f7798b72ac459a4872437c81d0b9bc99c8"
       },
       {
         "name": "svc-ext",
@@ -34,7 +34,7 @@
   "images": [
     {
       "package": "api",
-      "version": "sha256:rel2",
+      "version": "sha256:cbecbb7a61dd45634805a6b1188bd70288100ef4a47063af0c25efafc7b55fbe",
       "tags": [
         "v2.0.0"
       ],
@@ -44,7 +44,7 @@
     },
     {
       "package": "api",
-      "version": "sha256:rel1",
+      "version": "sha256:4ee7ba09e1c8f7740b9ca0405cfdb357e5970caa01f2168c23df7f2eb93b3a58",
       "tags": [
         "v1.0.0"
       ],
@@ -54,7 +54,7 @@
     },
     {
       "package": "api",
-      "version": "sha256:build-new",
+      "version": "sha256:a36a015eab51bc1bf63324cfec6db83825c414c18f595c87793c2916a409f314",
       "tags": [
         "cccccccccccccccccccccccccccccccccccccccc"
       ],
@@ -64,7 +64,7 @@
     },
     {
       "package": "api",
-      "version": "sha256:build-mid",
+      "version": "sha256:7358a5753efd56254afff3af2d89d62658c62e79adbc452e72569e0fddef48aa",
       "tags": [
         "dddddddddddddddddddddddddddddddddddddddd"
       ],
@@ -74,7 +74,7 @@
     },
     {
       "package": "api",
-      "version": "sha256:build-old",
+      "version": "sha256:71eaff5bd96e98f5fffea804972ea13ee66b7c32d65f9373fc214e8b78ab0be6",
       "tags": [
         "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
       ],
@@ -84,7 +84,7 @@
     },
     {
       "package": "api",
-      "version": "sha256:build-extra",
+      "version": "sha256:bd7ae45e24981101b182340869cb6d56d3e053ae23fe45a601f2ecb927ddbc1b",
       "tags": [
         "ffffffffffffffffffffffffffffffffffffffff"
       ],
@@ -94,7 +94,7 @@
     },
     {
       "package": "api",
-      "version": "sha256:build-dead",
+      "version": "sha256:d583928327e9a0fc6222d2098a5ec6229ab49d15beff1722d1fdc97aaed92b06",
       "tags": [
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       ],
@@ -104,7 +104,7 @@
     },
     {
       "package": "web",
-      "version": "sha256:web-rel2",
+      "version": "sha256:de9ac40aa5b02cf2cc482b83deb243f04fb5120808ffd6f4ca13dbac41fb8a6b",
       "tags": [
         "v1.1.0"
       ],
@@ -114,7 +114,7 @@
     },
     {
       "package": "web",
-      "version": "sha256:web-rel1",
+      "version": "sha256:a6c54e4c01f8dfd39b7df80df50459af8dde0d0ca0ff029872933574786d445b",
       "tags": [
         "v1.0.0"
       ],
@@ -124,7 +124,7 @@
     },
     {
       "package": "web",
-      "version": "sha256:webdig",
+      "version": "sha256:7e4b6f47b22164a124cab12e2e7a91f7798b72ac459a4872437c81d0b9bc99c8",
       "tags": [],
       "createTime": "2026-08-15T10:00:00Z",
       "uploadTime": "2026-08-15T10:00:00Z",
@@ -132,7 +132,7 @@
     },
     {
       "package": "web",
-      "version": "sha256:web-dead",
+      "version": "sha256:34bf10680fc6df398e7b82a323ba3e0bb8bfa01d153fc09f892132a6d7c4dfe6",
       "tags": [
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
       ],

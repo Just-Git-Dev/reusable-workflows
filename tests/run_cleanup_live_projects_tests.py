@@ -9,6 +9,7 @@ digests and the delete plan that the UNCHANGED v8.1.0 workflow made from tests/f
 
 Usage:  python3 tests/run_cleanup_live_projects_tests.py
 """
+import hashlib
 import json
 import os
 import shutil
@@ -30,6 +31,15 @@ COLLECT = "Collect live image digests (all Services + Jobs)"
 PLAN = "Compute delete-set (all images in repo)"
 FAILURES = []
 RAN = 0
+
+
+def D(name):
+    """A digest of the shape Google returns: sha256: plus 64 lower-case hex digits. The fixtures use readable names;
+    this makes one digest of each."""
+    return "sha256:" + hashlib.sha256(name.encode()).hexdigest()
+
+
+
 WORLD = json.loads((FIX / "world.json").read_text())
 V810 = json.loads((FIX / "v810-result.json").read_text())
 R = WORLD["repo_path"]
@@ -66,7 +76,9 @@ a = sys.argv[1:]
 cfg = sys.stdin.read() if "-K" in a else ""
 out = a[a.index("-o") + 1] if "-o" in a else None
 url = [x for x in a if x.startswith("http")][-1]
-with open(os.environ["STUB_DIR"] + "/calls.log", "a") as fh:
+log = os.environ["STUB_DIR"] + "/calls.log"
+before = sum(1 for ln in open(log) if json.loads(ln).get("url") == url) if os.path.exists(log) else 0
+with open(log, "a") as fh:
     fh.write(json.dumps({"tool": "curl", "argv": a, "url": url, "cfg": cfg}) + "\\n")
 rest = url.split("://", 1)[1]
 host, path = rest.split("/", 1)
@@ -77,8 +89,10 @@ parts = path.split("/")
 proj, kind = parts[-2], parts[-1]
 tok = urllib.parse.parse_qs(q).get("continue", [""])[0]
 key = "/".join([proj, region, kind, tok])
-group = {"services": "serving.knative.dev", "jobs": "run.googleapis.com"}.get(kind)
+group = {"services": "serving.knative.dev", "revisions": "serving.knative.dev", "jobs": "run.googleapis.com"}.get(kind)
 ent = S["pages"].get(key)
+if isinstance(ent, dict) and "seq" in ent:  # a different answer for each read of the same page
+    ent = ent["seq"][min(before, len(ent["seq"]) - 1)]
 if parts[:4] != ["apis", group, "v1", "namespaces"]:
     ent = {"code": 404, "body": {"error": {"message": "wrong API path " + path}}}
 if ent is None:
@@ -157,7 +171,7 @@ def svc_noimg(name):
 def lst(items, cont=None, kind="ServiceList", **more):
     # The shape real answers have (read live 2026-12-17 for an empty list): apiVersion, a selfLink, and no
     # `items` key when the list is empty.
-    api = "serving.knative.dev/v1" if kind == "ServiceList" else "run.googleapis.com/v1"
+    api = "run.googleapis.com/v1" if kind == "JobList" else "serving.knative.dev/v1"
     b = {"kind": kind, "apiVersion": api, "metadata": {"selfLink": "/apis/" + api + "/namespaces/x/list"}}
     if items:
         b["items"] = items
@@ -197,9 +211,9 @@ def stage_pages(svcs, jobs, project="proj-stage", region=REGION):
             f"{project}/{region}/jobs/": jlst([job(n, i) for n, i in jobs])}
 
 
-def run_sh(name, scn, env=None, creds=(), stub_cred=True):
+def run_sh(name, scn, env=None, creds=(), stub_cred=True, sh=None):
     """Run one step body. `creds`: slot numbers whose credentials file exists (non-empty)."""
-    sh = body(name)
+    sh = sh if sh is not None else body(name)
     if sh is None:
         return {"rc": -1, "out": f"step '{name}' not found", "calls": [], "digests": None, "summary": "", "outputs": "",
                 "dir": None}
@@ -330,7 +344,7 @@ def case4_5():
     pages[f"{PROJECT}/{REGION}/services/tok1"] = lst([svc("svc-two", a)])
     r = run_sh(COLLECT, scenario(pages))
     check("4 two pages: exit 0", r["rc"] == 0, r["out"][-400:])
-    check("4 two pages: the image only page 2 holds is kept", r["digests"] is not None and "sha256:build-extra" in r["digests"],
+    check("4 two pages: the image only page 2 holds is kept", r["digests"] is not None and D("build-extra") in r["digests"],
           str(r["digests"]))
     urls = [c["url"] for c in r["calls"] if c["tool"] == "curl" and "/services" in c["url"]]
     check("4 two pages: second call carries continue=<token>", len(urls) == 2 and urls[1].endswith("?continue=tok1"), str(urls))
@@ -380,13 +394,14 @@ def case6_10():
     check("7 service and image named", err_line(PROJECT, REGION, f"service svc-x, image {bad}") in r["out"], r["out"][-500:])
     check("7 job and image named", err_line(PROJECT, REGION, f"job job-y, image {bad}") in r["out"])
     check("7 the registry's own error is shown", "NOT_FOUND" in r["out"])
-    # 8: other repo skipped, only the first container read
+    # 8: other repo skipped; every container is read since v8.2.0 (cases 24)
     pages = main_pages(svcs=[], jobs=[])
     pages[f"{PROJECT}/{REGION}/services/"] = lst([svc("svc-a", f"{R}/api:v2.0.0", extra=[{"image": f"{R}/api:{'f' * 40}"}]),
                                                   svc("svc-o", "other-docker.pkg.dev/x/y/z:1")])
     r = run_sh(COLLECT, scenario(pages))
     check("8 other repository: skipped, exit 0", r["rc"] == 0 and "skip (other repo): service/svc-o" in r["out"], r["out"][-300:])
-    check("8 only the first container's image is read (documented limit)", r["digests"] == ["sha256:rel2"], str(r["digests"]))
+    check("8 every container's image is read since v8.2.0 (was: only the first)",
+          r["digests"] == sorted([D("rel2"), D("build-extra")]), str(r["digests"]))
     # 9
     r = run_sh(COLLECT, scenario(main_pages(jobs=[])))
     check("9 services and no jobs: passes", r["rc"] == 0, r["out"][-300:])
@@ -468,14 +483,14 @@ STAGE_IMG = f"{R}/api:{'f' * 40}"
 def case12_16():
     env1 = slot_env(1, "proj-stage", REGION, "stage-sa@proj-stage.iam.gserviceaccount.com")
     pages = main_pages()
-    pages.update(stage_pages([("stg-api", STAGE_IMG)], [("stg-job", f"{R}/web@sha256:webdig")]))
+    pages.update(stage_pages([("stg-api", STAGE_IMG)], [("stg-job", f"{R}/web@{D('webdig')}")]))
     r = run_sh(COLLECT, scenario(pages), env=env1, creds=(1,))
     check("12 extra project: exit 0", r["rc"] == 0, r["out"][-400:])
-    check("12 the image only the listed project runs is kept", r["digests"] is not None and "sha256:build-extra" in r["digests"],
+    check("12 the image only the listed project runs is kept", r["digests"] is not None and D("build-extra") in r["digests"],
           str(r["digests"]))
     plan = run_plan(r["digests"] or [])
     gone = sorted(i["image"] for i in plan["to_delete"]) if plan else None
-    check("12 and the plan does not delete it", plan is not None and "api@sha256:build-extra" not in gone, str(gone))
+    check("12 and the plan does not delete it", plan is not None and f"api@{D('build-extra')}" not in gone, str(gone))
     check("12 summary names every project read, with services, jobs, images",
           "### Projects read for running images" in r["summary"]
           and f"- `{PROJECT}` ({REGION}): 3 service(s), 1 job(s), 3 image(s) from this repository" in r["summary"]
@@ -551,7 +566,7 @@ def case12_16():
     pg = main_pages()
     for n, (p, rg) in enumerate((("proj-a", "r1"), ("proj-a", "r2"), ("proj-b", REGION)), 1):
         env3.update(slot_env(n, p, rg, f"sa{n}@{p}.iam.gserviceaccount.com"))
-        pg.update(stage_pages([(f"s{n}", f"{R}/web@sha256:webdig")], [], project=p, region=rg))
+        pg.update(stage_pages([(f"s{n}", f"{R}/web@{D('webdig')}")], [], project=p, region=rg))
         pg[f"{p}/{rg}/jobs/"] = jlst([])
     r = run_sh(COLLECT, scenario(pg), env=env3, creds=(1, 2, 3))
     check("12 three listed projects are all read and all named", r["rc"] == 0 and r["summary"].count("- `") == 4, r["summary"] + r["out"][-300:])
@@ -664,8 +679,8 @@ def odd_entries():
         pages[f"{PROJECT}/{REGION}/services/"] = lst([first, svc("svc-after", tag_b)])
         r = run_sh(COLLECT, scenario(pages))
         check(f"20 {label}: the entry after it is still read", "live: service/svc-after" in r["out"], r["out"][-400:])
-        check(f"20 {label}: its own image is kept", r["rc"] == 0 and "sha256:rel2" in (r["digests"] or []), r["out"][-300:])
-        check(f"20 {label}: the later image is kept", "sha256:build-extra" in (r["digests"] or []))
+        check(f"20 {label}: its own image is kept", r["rc"] == 0 and D("rel2") in (r["digests"] or []), r["out"][-300:])
+        check(f"20 {label}: the later image is kept", D("build-extra") in (r["digests"] or []))
     bad_spec = {"metadata": {"name": "svc-odd"}, "spec": "text"}
     pages = main_pages(svcs=[], jobs=[])
     pages[f"{PROJECT}/{REGION}/services/"] = lst([bad_spec, svc("svc-after", tag_b)])
@@ -708,7 +723,7 @@ def three_slots():
         env, pg = {}, main_pages()
         for n, (p, rg) in enumerate(slots, 1):
             env.update(slot_env(n, p, rg, sas[n], "true" if n in allow else "false"))
-            items = [] if n in empty else [(f"s{n}", f"{R}/web@sha256:slot{n}dig")]
+            items = [] if n in empty else [(f"s{n}", f"{R}/web@{D(f"slot{n}dig")}")]
             pg.update(stage_pages(items, [], project=p, region=rg))
             pg[f"{p}/{rg}/jobs/"] = jlst([])
             if fail == n:
@@ -718,7 +733,7 @@ def three_slots():
     env, pg = build()
     r = run_sh(COLLECT, scenario(pg), env=env, creds=(1, 2, 3))
     check("21 three slots: every slot's image is kept",
-          r["rc"] == 0 and all(f"sha256:slot{n}dig" in (r["digests"] or []) for n in (1, 2, 3)), r["out"][-300:])
+          r["rc"] == 0 and all(D(f"slot{n}dig") in (r["digests"] or []) for n in (1, 2, 3)), r["out"][-300:])
     for n, (p, rg) in enumerate(slots, 1):
         mine = [c for c in r["calls"] if c["tool"] == "curl" and f"//{rg}-run.googleapis.com" in c["url"] and f"/namespaces/{p}/" in c["url"]]
         check(f"21 slot {n}: read at its own project and region, with its own token",
@@ -760,9 +775,9 @@ def other_reads():
     pages[f"{PROJECT}/{REGION}/services/"] = lst([svc("svc-one", f"{R}/api:v2.0.0")], cont=tok)
     pages[f"{PROJECT}/{REGION}/services/{tok}"] = lst([svc("svc-two", f"{R}/api:{'f' * 40}")])
     r = run_sh(COLLECT, scenario(pages))
-    check("22 a token with & + = is sent URL-encoded and page 2 is read", r["rc"] == 0 and "sha256:build-extra" in (r["digests"] or []),
+    check("22 a token with & + = is sent URL-encoded and page 2 is read", r["rc"] == 0 and D("build-extra") in (r["digests"] or []),
           r["out"][-300:])
-    check("22 the image only page 1 holds is kept too", "sha256:rel2" in (r["digests"] or []), str(r["digests"]))
+    check("22 the image only page 1 holds is kept too", D("rel2") in (r["digests"] or []), str(r["digests"]))
     # 22: a registry answer with no digest
     tags = dict(WORLD["tags"])
     tags[f"{R}/api:v2.0.0"] = ""
@@ -784,9 +799,345 @@ def other_reads():
           None not in (ours, fake, start, end) and ours < start < fake < end and len(token) >= 16, "\n".join(lines[:12]))
 
 
+# ---------------------------------------------------------------- cases 24 to 33 (every container, every revision)
+def rev(name, containers, statuses=None, image_digest=None):
+    """A revision as Google returns it. containers: [(name or None, image)]. statuses: [(name or None, digest ref)]."""
+    cs = [dict({"image": img}, **({"name": n} if n else {})) for n, img in containers]
+    st = {}
+    if statuses is not None:
+        st["containerStatuses"] = [dict({"imageDigest": d}, **({"name": n} if n else {})) for n, d in statuses]
+    if image_digest:
+        st["imageDigest"] = image_digest
+    return {"metadata": {"name": name}, "spec": {"containers": cs}, "status": st}
+
+
+def rlst(items, cont=None, **more):
+    return lst(items, cont, kind="RevisionList", **more)
+
+
+def svc_t(name, image, status=None, spec=None, ready=None, extra=None):
+    """A service with traffic. status / spec: lists of traffic entries; ready: status.latestReadyRevisionName."""
+    s = svc(name, image, extra)
+    s["status"] = {}
+    if status is not None:
+        s["status"]["traffic"] = status
+    if ready is not None:
+        s["status"]["latestReadyRevisionName"] = ready
+    if spec is not None:
+        s["spec"]["traffic"] = spec
+    return s
+
+
+def dref(pkg, name):
+    return f"{R}/{pkg}@{D(name)}"
+
+
+def with_services(items, revisions=None, rev_pages=None):
+    pages = main_pages(svcs=[], jobs=[])
+    pages[f"{PROJECT}/{REGION}/services/"] = lst(items)
+    if revisions is not None:
+        pages[f"{PROJECT}/{REGION}/revisions/"] = rlst(revisions)
+    if rev_pages:
+        pages.update(rev_pages)
+    return pages
+
+
+def calls_to(r, kind):
+    return [c["url"] for c in r["calls"] if c["tool"] == "curl" and c["url"].split("?")[0].endswith("/" + kind)]
+
+
+def every_container():
+    tag_a, tag_b = f"{R}/api:v2.0.0", f"{R}/api:{'f' * 40}"
+    pages = main_pages(svcs=[], jobs=[])
+    pages[f"{PROJECT}/{REGION}/services/"] = lst([svc("svc-a", tag_a, extra=[{"image": tag_b}, {"image": "other-docker.pkg.dev/x/y/z:1"}])])
+    r = run_sh(COLLECT, scenario(pages))
+    check("24 a service with three containers: both images of this repository are kept, the other is skipped",
+          r["rc"] == 0 and r["digests"] == sorted([D("rel2"), D("build-extra")]) and "skip (other repo): service/svc-a" in r["out"], r["out"][-300:])
+    pages = main_pages(svcs=[{"name": "svc-api", "image": tag_a}], jobs=[])
+    j = job("job-two", f"{R}/api:{'e' * 40}")
+    j["spec"]["template"]["spec"]["template"]["spec"]["containers"].append({"image": tag_b})
+    pages[f"{PROJECT}/{REGION}/jobs/"] = jlst([j])
+    r = run_sh(COLLECT, scenario(pages))
+    check("24 a job with two containers: the second image is kept", r["rc"] == 0 and D("build-extra") in (r["digests"] or []), r["out"][-300:])
+    s = svc("svc-b", tag_a, extra=[{}])
+    pages = main_pages(svcs=[], jobs=[])
+    pages[f"{PROJECT}/{REGION}/services/"] = lst([s])
+    r = run_sh(COLLECT, scenario(pages))
+    failed_clean("24 a second container with no image", r)
+    check("24 a second container with no image: the service is named", err_line(PROJECT, REGION, "service svc-b") in r["out"], r["out"][-300:])
+    j2 = job("job-three", f"{R}/api:{'e' * 40}")
+    j2["spec"]["template"]["spec"]["template"]["spec"]["containers"].append({})
+    pages = main_pages()
+    pages[f"{PROJECT}/{REGION}/jobs/"] = jlst([j2])
+    r = run_sh(COLLECT, scenario(pages))
+    failed_clean("24 a job's second container with no image", r)
+    check("24 a job's second container with no image: the job is named", err_line(PROJECT, REGION, "job job-three") in r["out"], r["out"][-300:])
+    # a service with two entries and the count in the summary stays one service
+    env1 = slot_env(1, "proj-stage", REGION, "stage-sa@proj-stage.iam.gserviceaccount.com")
+    pages = main_pages()
+    pages.update(stage_pages([("stg-api", STAGE_IMG)], []))
+    pages[f"proj-stage/{REGION}/services/"] = lst([svc("stg-api", STAGE_IMG, extra=[{"image": tag_a}])])
+    r = run_sh(COLLECT, scenario(pages), env=env1, creds=(1,))
+    check("24 the summary counts services, not containers",
+          f"- `proj-stage` ({REGION}): 1 service(s), 0 job(s), 2 image(s) from this repository" in r["summary"], r["summary"])
+
+
+def revisions_with_traffic():
+    old, new = dref("api", "build-old"), dref("api", "build-extra")
+    tmpl = f"{R}/api:v2.0.0"
+    # 25 traffic on an older revision after a rollback: the template runs rel2, traffic is on the older revision
+    s = svc_t("svc-api", tmpl, status=[{"revisionName": "r-old", "percent": 100, "latestRevision": False}], ready="r-new")
+    pages = with_services([s], [rev("r-old", [(None, old)], image_digest=old), rev("r-new", [(None, tmpl)], image_digest=dref("api", "rel2"))])
+    r = run_sh(COLLECT, scenario(pages))
+    check("25 traffic on an older revision: its image is kept", r["rc"] == 0 and D("build-old") in (r["digests"] or []), r["out"][-300:])
+    plan = run_plan(r["digests"] or [])
+    check("25 and the plan does not delete it", plan is not None and f"api@{D('build-old')}" not in [i["image"] for i in plan["to_delete"]])
+    # a split, and spec.traffic with a 0 percent tag
+    s = svc_t("svc-api", tmpl, status=[{"revisionName": "r-a", "percent": 60}, {"revisionName": "r-b", "percent": 40}],
+              spec=[{"revisionName": "r-tag", "percent": 0, "tag": "canary"}, {"latestRevision": True, "percent": 100}])
+    pages = with_services([s], [rev("r-a", [(None, dref("api", "build-old"))], image_digest=dref("api", "build-old")),
+                                rev("r-b", [(None, dref("web", "webdig"))], image_digest=dref("web", "webdig")),
+                                rev("r-tag", [(None, new)], image_digest=new)])
+    r = run_sh(COLLECT, scenario(pages))
+    check("25 a split and a 0 percent tag in spec.traffic: all three images are kept",
+          r["rc"] == 0 and {D("build-old"), D("webdig"), D("build-extra")} <= set(r["digests"] or []), r["out"][-300:])
+    # latestReadyRevisionName with no traffic entry for it, and a latestRevision entry with no name
+    s = svc_t("svc-api", tmpl, status=[{"latestRevision": True, "percent": 100}], ready="r-ready")
+    pages = with_services([s], [rev("r-ready", [(None, new)], image_digest=new)])
+    r = run_sh(COLLECT, scenario(pages))
+    check("25 latestReadyRevisionName is protected, and an entry with no revisionName is no error",
+          r["rc"] == 0 and D("build-extra") in (r["digests"] or []), r["out"][-300:])
+    # a revision named twice (status and spec, and by two services) is protected and read once
+    s2 = svc_t("svc-b", f"{R}/web@{D('webdig')}", status=[{"revisionName": "r-ready", "percent": 100}])
+    pages = with_services([s, s2], [rev("r-ready", [(None, new)], image_digest=new)])
+    r = run_sh(COLLECT, scenario(pages))
+    check("25 a revision named by two services: fine", r["rc"] == 0 and len(calls_to(r, "revisions")) == 1, r["out"][-300:])
+    # 26 one call; none without a name; none without a service; a second page
+    check("26 one revisions call for the whole project", len(calls_to(r, "revisions")) == 1 and len(calls_to(r, "services")) == 1, str(r["calls"]))
+    r = run_sh(COLLECT, scenario())
+    check("26 no service names a revision: the list is not read", r["rc"] == 0 and calls_to(r, "revisions") == [], str(calls_to(r, "revisions")))
+    r = run_sh(COLLECT, scenario(main_pages(svcs=[])))
+    check("26 no service at all: the list is not read", r["rc"] == 0 and calls_to(r, "revisions") == [], str(calls_to(r, "revisions")))
+    s = svc_t("svc-api", tmpl, status=[{"revisionName": "r-p2", "percent": 100}, {"revisionName": "r-p1", "percent": 0}])
+    pages = with_services([s])
+    pages[f"{PROJECT}/{REGION}/revisions/"] = rlst([rev("r-p1", [(None, old)], image_digest=old)], cont="rt1")
+    pages[f"{PROJECT}/{REGION}/revisions/rt1"] = rlst([rev("r-p2", [(None, new)], image_digest=new)])
+    r = run_sh(COLLECT, scenario(pages))
+    urls = calls_to(r, "revisions")
+    check("26 revisions on two pages: both images kept, second call carries the token",
+          r["rc"] == 0 and {D("build-old"), D("build-extra")} <= set(r["digests"] or []) and len(urls) == 2 and urls[1].endswith("?continue=rt1"), str(urls))
+    # a listed project's revisions are read with its own token
+    env1 = slot_env(1, "proj-stage", REGION, "stage-sa@proj-stage.iam.gserviceaccount.com")
+    pages = main_pages()
+    pages[f"proj-stage/{REGION}/services/"] = lst([svc_t("stg-api", STAGE_IMG, status=[{"revisionName": "r-s", "percent": 100}])])
+    pages[f"proj-stage/{REGION}/jobs/"] = jlst([])
+    pages[f"proj-stage/{REGION}/revisions/"] = rlst([rev("r-s", [(None, dref("web", "webdig"))], image_digest=dref("web", "webdig"))])
+    r = run_sh(COLLECT, scenario(pages), env=env1, creds=(1,))
+    cfgs = [c["cfg"] for c in r["calls"] if c["tool"] == "curl" and c["url"].endswith("/proj-stage/revisions")]
+    check("26 a listed project's revisions are read with its slot's token", r["rc"] == 0 and len(cfgs) == 1 and "tok-cred-1.json" in cfgs[0], str(cfgs))
+    # 27 a named revision missing
+    s = svc_t("svc-api", tmpl, status=[{"revisionName": "r-late", "percent": 100}])
+    present = rev("r-late", [(None, new)], image_digest=new)
+    pages = with_services([s])
+    pages[f"{PROJECT}/{REGION}/revisions/"] = {"seq": [rlst([]), rlst([present])]}
+    r = run_sh(COLLECT, scenario(pages))
+    check("27 missing at first, there on the second read: kept, services and revisions read twice",
+          r["rc"] == 0 and D("build-extra") in (r["digests"] or []) and len(calls_to(r, "revisions")) == 2 and len(calls_to(r, "services")) == 2, r["out"][-300:])
+    pages[f"{PROJECT}/{REGION}/revisions/"] = rlst([])
+    r = run_sh(COLLECT, scenario(pages))
+    failed_clean("27 still missing after the second read", r)
+    check("27 still missing: the revision and the service are named, both lists read exactly twice",
+          err_line(PROJECT, REGION, "revision r-late of service svc-api") in r["out"] and count_errs(r["out"]) == 1
+          and len(calls_to(r, "revisions")) == 2 and len(calls_to(r, "services")) == 2, r["out"][-400:])
+    # the second read of the services shows the revision is no longer named (a deploy in between)
+    pages = with_services([s])
+    pages[f"{PROJECT}/{REGION}/services/"] = {"seq": [lst([s]), lst([svc_t("svc-api", tmpl, status=[{"revisionName": "r-x", "percent": 100}])])]}
+    pages[f"{PROJECT}/{REGION}/revisions/"] = {"seq": [rlst([]), rlst([rev("r-x", [(None, old)], image_digest=old)])]}
+    r = run_sh(COLLECT, scenario(pages))
+    check("27 a deploy between the reads: what the second read names is used", r["rc"] == 0 and D("build-old") in (r["digests"] or []), r["out"][-300:])
+    # 28 the revisions list is read as strictly as the others
+    s = svc_t("svc-api", tmpl, status=[{"revisionName": "r-a", "percent": 100}])
+    for label, ent in (("fails", err()), ("is the wrong kind", {"code": 200, "body": {"kind": "ServiceList", "items": []}}),
+                       ("has an unreachable", rlst([], unreachable=["x"])), ("has items that is text", {"code": 200, "body": {"kind": "RevisionList", "items": "x"}})):
+        pages = with_services([s])
+        pages[f"{PROJECT}/{REGION}/revisions/"] = ent
+        r = run_sh(COLLECT, scenario(pages))
+        failed_clean(f"28 the revisions list {label}", r)
+        check(f"28 the revisions list {label}: named", err_line(PROJECT, REGION, "the list of revisions") in r["out"], r["out"][-300:])
+    for label, st in (("a revisionName that is a number", {"revisionName": 5, "percent": 100}), ("a revisionName that is an object", {"revisionName": {"a": 1}})):
+        pages = with_services([svc_t("svc-api", tmpl, status=[st])], [])
+        r = run_sh(COLLECT, scenario(pages))
+        failed_clean(f"28 {label}", r)
+        check(f"28 {label}: named", err_line(PROJECT, REGION, "the revisions named by the services") in r["out"], r["out"][-300:])
+    for label, sv in (("traffic that is text", svc_t("svc-api", tmpl, status="x")),
+                      ("a latestReadyRevisionName that is a list", svc_t("svc-api", tmpl, ready=["x"]))):
+        r = run_sh(COLLECT, scenario(with_services([sv], [])))
+        failed_clean(f"28 {label}", r)
+
+
+def revision_digests():
+    tmpl = f"{R}/web@{D('webdig')}"
+    tag_a, tag_b = f"{R}/api:v2.0.0", f"{R}/web:v1.1.0"
+
+    def one(revision, name="r1"):
+        s = svc_t("svc-api", tmpl, status=[{"revisionName": name, "percent": 100}])
+        return run_sh(COLLECT, scenario(with_services([s], [revision])))
+
+    r = one(rev("r1", [(None, tag_a)], statuses=[(None, dref("api", "build-old"))]))
+    check("29 the digest Google reports is used, not the spec's tag",
+          r["rc"] == 0 and D("build-old") in r["digests"] and D("rel2") not in r["digests"], r["out"][-300:])
+    r = one(rev("r1", [("a", tag_a), ("b", tag_b)], statuses=[("b", dref("api", "build-extra")), ("a", dref("api", "build-old"))]))
+    check("29 two containers: digests are matched by name, in any order",
+          r["rc"] == 0 and {D("build-old"), D("build-extra")} <= set(r["digests"]) and not {D("rel2"), D("web-rel2")} & set(r["digests"]), r["out"][-300:])
+    r = one(rev("r1", [(None, tag_a)], image_digest=dref("api", "build-old")))
+    check("29 one unnamed container: status.imageDigest serves", r["rc"] == 0 and D("build-old") in r["digests"] and D("rel2") not in r["digests"], r["out"][-300:])
+    r = one(rev("r1", [(None, tag_a), (None, tag_b)], image_digest=dref("api", "build-old")))
+    check("29 two unnamed containers: status.imageDigest is not used, the spec images are resolved",
+          r["rc"] == 0 and {D("rel2"), D("web-rel2")} <= set(r["digests"]) and D("build-old") not in r["digests"], r["out"][-300:])
+    r = one(rev("r1", [(None, tag_a)]))
+    check("29 no digest in the answer: the spec's image is resolved", r["rc"] == 0 and D("rel2") in r["digests"], r["out"][-300:])
+    r = one(rev("r1", [("a", tag_a)], statuses=[("a", dref("api", "build-old")), ("side", dref("api", "build-extra"))]))
+    check("29 a status entry whose container is not in the spec is kept too", r["rc"] == 0 and {D("build-old"), D("build-extra")} <= set(r["digests"]), r["out"][-300:])
+    r = one(rev("r1", [(None, tag_a)], statuses=[(None, "other-docker.pkg.dev/x/y/z@" + D("zz"))]))
+    check("29 a digest of another repository: skipped, the spec is not resolved instead",
+          r["rc"] == 0 and "skip (other repo): revision/r1" in r["out"] and D("zz") not in r["digests"] and D("rel2") not in r["digests"], r["out"][-300:])
+    r = one(rev("r1", [(None, "")]))
+    failed_clean("29 a revision container with no image and no digest", r)
+    check("29 a revision container with no image and no digest: named", err_line(PROJECT, REGION, "revision r1 of service svc-api") in r["out"], r["out"][-300:])
+    r = one(rev("r1", [(None, f"{R}/api:gone")]))
+    failed_clean("29 a revision whose tag does not resolve", r)
+    check("29 a revision whose tag does not resolve: named with the image",
+          err_line(PROJECT, REGION, f"revision r1 of service svc-api, image {R}/api:gone") in r["out"] and "NOT_FOUND" in r["out"], r["out"][-300:])
+    r = one(rev("r1", [(None, tag_a)], statuses=[(None, f"{R}/api@sha256:abc")]))
+    failed_clean("29 a revision digest that is not sha256 plus 64 hex", r)
+
+
+# Random worlds: what v8.1.0's step keeps is kept now, and for the simple world the plan is the same.
+OLD_COLLECT = (FIX / "collect-before-w4.sh").read_text()
+TAGS = {"api:v2.0.0": "rel2", "api:" + "e" * 40: "build-old", "api:" + "f" * 40: "build-extra", "web:v1.1.0": "web-rel2"}
+POOL = ["rel2", "build-old", "build-extra", "web-rel2", "webdig", "web-dead"]
+
+
+def digest_ref(img):
+    """What Google reports for an image of this repository: path@digest, the digest the image resolves to."""
+    if "@" in img:
+        return img
+    return f"{img.rsplit(':', 1)[0]}@{D(TAGS[img[len(R) + 1:]])}"
+
+
+def random_image(rnd):
+    if rnd.random() < 0.5:
+        return f"{R}/{rnd.choice(list(TAGS))}"
+    return dref(rnd.choice(["api", "web"]), rnd.choice(POOL))
+
+
+def random_world(rnd, simple):
+    pages, svcs = main_pages(svcs=[], jobs=[]), []
+    first = f"{R}/api:v2.0.0"
+    revs = []
+    for i in range(rnd.randint(1, 3)):
+        imgs = [first if i == 0 else random_image(rnd)] + ([] if simple else [random_image(rnd) for _ in range(rnd.randint(0, 2))])
+        names = [f"r{i}-{k}" for k in range(rnd.randint(1, 3))]
+        newest = names[-1]
+        if simple:
+            traffic = [{"revisionName": newest, "percent": 100}]
+            revs.append(rev(newest, [(None, imgs[0])], image_digest=digest_ref(imgs[0])))
+            s = svc_t(f"s{i}", imgs[0], status=traffic, ready=newest)
+        else:
+            named = rnd.sample(names, rnd.randint(0, len(names)))
+            for n in names:
+                ims = [random_image(rnd) for _ in range(rnd.randint(1, 2))]
+                revs.append(rev(n, [(f"c{k}", im) for k, im in enumerate(ims)],
+                                statuses=[(f"c{k}", dref("api", rnd.choice(POOL))) for k, _ in enumerate(ims)] if rnd.random() < 0.7 else None))
+            s = svc_t(f"s{i}", imgs[0], status=[{"revisionName": n, "percent": 10} for n in named] or None,
+                      spec=[{"latestRevision": True, "percent": 100}], ready=rnd.choice(names + [None]), extra=[{"image": x} for x in imgs[1:]])
+            if not s["status"].get("traffic"):
+                s["status"].pop("traffic", None)
+        svcs.append(s)
+    pages[f"{PROJECT}/{REGION}/services/"] = lst(svcs)
+    pages[f"{PROJECT}/{REGION}/revisions/"] = rlst(revs)
+    jobs = [job(f"j{k}", random_image(rnd)) for k in range(rnd.randint(0, 2))]
+    pages[f"{PROJECT}/{REGION}/jobs/"] = jlst(jobs)
+    tags = {f"{R}/{t}": D(d) for t, d in TAGS.items()}
+    return scenario(pages, tags=tags)
+
+
+def random_worlds():
+    import random
+    rnd = random.Random(20261217)
+    bad, same, ran = [], 0, 0
+    for n in range(60):
+        simple = n % 2 == 0
+        scn = random_world(rnd, simple)
+        old = run_sh(COLLECT, scn, sh=OLD_COLLECT)
+        new = run_sh(COLLECT, scn)
+        ran += 1
+        if old["rc"] != 0 or new["rc"] != 0 or not set(old["digests"]) <= set(new["digests"]):
+            bad.append((n, old["rc"], new["rc"], old["out"][-200:], new["out"][-300:]))
+        elif simple and old["digests"] == new["digests"] and run_plan(old["digests"]) == run_plan(new["digests"]):
+            same += 1
+    check("30 60 random worlds: both steps run, and v8.1.0's live set is inside the new one", ran == 60 and not bad, str(bad[:2]))
+    check("30 30 simple worlds (one container, traffic on the newest revision): same digests and the same delete plan", same == 30, f"{same} of 30")
+
+
+def pages_and_keys():
+    ent = [dict(VALID)]
+    raw = '[{"project": "proj-a", "project": "proj-b", "wif_provider": "w", "service_account": "s@x"}]'
+    r = validate(raw)
+    failed_clean("31 a key written twice", r)
+    check("31 a key written twice: the entry and the key are named", PFX + "entry 1: repeated key 'project'" in r["out"].splitlines(), r["out"][-300:])
+    check("31 a key written twice: no slot output", "project_1=" not in r["outputs"])
+    raw2 = '[{"project": "proj-a", "wif_provider": "w", "service_account": "s@x"}, {"project": "proj-b", "region": "r", "region": "q", "wif_provider": "w", "service_account": "s@x"}]'
+    r = validate(raw2)
+    check("31 the second entry's repeated key is named with its number", PFX + "entry 2: repeated key 'region'" in r["out"].splitlines(), r["out"][-300:])
+    # 32 jobs on two pages
+    pages = main_pages(svcs=[], jobs=[])
+    pages[f"{PROJECT}/{REGION}/services/"] = lst([svc("svc-api", f"{R}/api:v2.0.0")])
+    pages[f"{PROJECT}/{REGION}/jobs/"] = jlst([job("job-one", f"{R}/api:v2.0.0")], cont="jt1")
+    pages[f"{PROJECT}/{REGION}/jobs/jt1"] = jlst([job("job-two", f"{R}/api:{'f' * 40}")])
+    r = run_sh(COLLECT, scenario(pages))
+    urls = calls_to(r, "jobs")
+    check("32 jobs on two pages: the image only page 2 holds is kept, the second call carries the token",
+          r["rc"] == 0 and D("build-extra") in (r["digests"] or []) and len(urls) == 2 and urls[1].endswith("?continue=jt1"), str(urls) + r["out"][-200:])
+    pages[f"{PROJECT}/{REGION}/jobs/jt1"] = err(500, "Internal error")
+    r = run_sh(COLLECT, scenario(pages))
+    failed_clean("32 jobs page 2 fails", r)
+    check("32 jobs page 2 fails: named", err_line(PROJECT, REGION, "the list of jobs") in r["out"])
+    # 33 the shape of digests and images
+    tag = f"{R}/api:v2.0.0"
+    odd_digests = {"short": "sha256:abc", "upper case": "sha256:" + "A" * 64, "too long": "sha256:" + "a" * 65, "other algorithm": "sha512:" + "a" * 64}
+    for label, dg in odd_digests.items():
+        tags = dict(WORLD["tags"])
+        tags[tag] = dg
+        r = run_sh(COLLECT, scenario(tags=tags))
+        failed_clean(f"33 the registry answers a digest that is {label}", r)
+        check(f"33 {label}: named", err_line(PROJECT, REGION, f"service svc-api, image {tag}") in r["out"], r["out"][-300:])
+    for label, img in (("a short digest in the image", f"{R}/api@sha256:abc"), ("an upper-case digest in the image", f"{R}/api@sha256:{'A' * 64}"),
+                       ("a space in the image", f"{R}/api:v2.0.0 x"), ("a leading space", f" {R}/api:v2.0.0"), ("a tab", f"{R}/api:v2\t.0.0"),
+                       ("a trailing newline", f"{R}/api:v2.0.0\n"), ("a capital letter in the host", "Asia-southeast1-docker.pkg.dev/proj-main/backend/api:v2.0.0"),
+                       ("a capital letter in the host of another repository", "Other-docker.pkg.dev/x/y/z:1")):
+        pages = main_pages(svcs=[{"name": "svc-api", "image": img}], jobs=[])
+        r = run_sh(COLLECT, scenario(pages))
+        failed_clean(f"33 {label}", r)
+        check(f"33 {label}: the run says it could not read the service", "could not read running images in" in r["out"] and "service svc-api" in r["out"], r["out"][-300:])
+    # the same checks apply to a revision's digest and image
+    s = svc_t("svc-api", tag, status=[{"revisionName": "r1", "percent": 100}])
+    r = run_sh(COLLECT, scenario(with_services([s], [rev("r1", [(None, f"{R}/api@sha256:abc")])])))
+    failed_clean("33 a revision's image with a short digest", r)
+    r = run_sh(COLLECT, scenario(with_services([s], [rev("r1", [(None, f"{R}/api:v2.0.0 x")])])))
+    failed_clean("33 a revision's image with a space", r)
+    # unreachable: any type but a list stops the run
+    for label, val in (("true", True), ("null", None), ("text", "x"), ("an object", {"a": 1}), ("a number", 0)):
+        pages = main_pages()
+        pages[f"{PROJECT}/{REGION}/jobs/"] = jlst([], unreachable=val)
+        r = run_sh(COLLECT, scenario(pages))
+        failed_clean(f"33 unreachable is {label}", r)
+        check(f"33 unreachable is {label}: named", err_line(PROJECT, REGION, "the list of jobs") in r["out"], r["out"][-300:])
+
+
 def main():
     for fn in (case1, case2_3, case4_5, case6_10, case11, case12_16, case17, case18, bad_answers, odd_entries, three_slots,
-               other_reads):
+               other_reads, every_container, revisions_with_traffic, revision_digests, random_worlds, pages_and_keys):
         fn()
     print(f"{RAN} checks run, {len(FAILURES)} failed")
     if RAN == 0 or FAILURES:
