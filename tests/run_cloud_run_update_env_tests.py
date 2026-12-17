@@ -188,7 +188,7 @@ def manifest_cases():
           and "value" not in keys.get("DB_PASSWORD", {"value": 1}), str(keys))
     steps = load()["jobs"]["update"]["steps"]
     check("a step uploads the config-manifest artifact",
-          any(s.get("with", {}).get("name") == "config-manifest" for s in steps))
+          any(str(s.get("with", {}).get("name", "")).startswith("config-manifest-update-") for s in steps))
 
 
 def main():

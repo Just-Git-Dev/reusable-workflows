@@ -360,6 +360,12 @@ def case_off():
             for f in ("id", "uses", "with", "shell"):
                 if f == "id" and (o["uses"] or "").startswith("docker/setup-buildx"):
                     continue   # v8.3.0 gives the first Buildx step `id: buildx`; run_docker_hub_fallback_tests.py (T2) pins it
+                if f == "with" and o["name"] == "Upload config manifest":
+                    # v8.3.0 names the artifact per target and sets overwrite; run_manifest_artifact_name_tests.py pins both
+                    nw = {k: v for k, v in (n.get("with") or {}).items() if k not in ("name", "overwrite")}
+                    ow = {k: v for k, v in (o["with"] or {}).items() if k != "name"}
+                    check(f"{lab}: with unchanged but for the artifact name and overwrite", ow == nw, (ow, nw))
+                    continue
                 check(f"{lab}: {f} unchanged", o[f] == n.get(f), (o[f], n.get(f)))
             if o["name"] == RESOLVE:
                 oe, ne = o["env"] or {}, n.get("env") or {}
