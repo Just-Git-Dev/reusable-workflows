@@ -538,7 +538,7 @@ def test_11_to_14():
     r = run(env=base_env(REQUIRED_PROVIDERS="google.com", DRY_RUN="true"), state=base_state(google={"enabled": False, "clientSecret": CLIENT_SECRET}))
     check("12: client secret absent on the failing path too", CLIENT_SECRET not in r["all"], r["all"][:300])
     r = run(env=base_env(), state=base_state())
-    check("12: not read when not required", not any("google.com" in c["url"] for c in r["calls"]), r["calls"])
+    check("12: not read when not required", not any("/defaultSupportedIdpConfigs" in c["url"] for c in r["calls"]), r["calls"])
     # 13: permissions
     for label, perms in (("one missing", PERMS[:-1]), ("all missing", [])):
         r = run(state=base_state(perms=perms))

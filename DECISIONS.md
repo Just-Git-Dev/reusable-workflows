@@ -219,7 +219,7 @@
 
 - **What.** v8.2.0 adds `bootstrap-pubsub` and `ensure-firebase-auth` (both new, so the stamp test now counts 50
   reusables, not 48), the register mode `defaults.accounts: project-owned`, a private mode for `bootstrap-r2-bucket`, a
-  job Environment and an image digest for `deploy-cloud-run` and `run-db-job`, and the new inputs of `sync-bundle-key` and
+  job Environment for `deploy-cloud-run` and `run-db-job`, image reuse in `deploy-cloud-run`, and the new inputs of `sync-bundle-key` and
   `rotate-signing-keypair`. Everything is off until a caller sets a new input or the register key.
 - **`rotate-signing-keypair` got an `environment` input** (review finding B25; it is not in the plan's unit list). Why: an
   account that may log in only from an Environment could otherwise never use that workflow.
