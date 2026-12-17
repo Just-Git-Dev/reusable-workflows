@@ -49,6 +49,11 @@ on:
         required: false
         type: string
         default: 'repos.yaml'
+      report_only:
+        description: 'Never write, never wait, and fail on a finding (a drift, or in the mode accounts: project-owned an extra login line). Meant for the weekly run.'
+        required: false
+        type: boolean
+        default: false
       environment:
         description: 'GitHub environment the job runs in (holds the approval gate for the repo-admin identity).'
         required: false
@@ -125,10 +130,20 @@ jobs:
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
       - name: Fetch live state
+        env:
+          REPORT_ONLY: ${{ inputs.report_only }}
+          SERVICE_ACCOUNT: ${{ inputs.service_account }}
         run: |
-          python3 - <<'PY'
+          # -I: the caller's checkout (the working directory) never reaches sys.path, so a root file named
+          # json.py or pathlib.py is not imported in place of the standard module. The shared scripts are
+          # put on the path by their absolute location.
+          python3 -I - <<'PY'
           import json, os, subprocess, sys
           import yaml
+
+          sys.path.insert(0, os.path.join(os.getcwd(), ".repos-src", "scripts"))
+          import repos_plan
+          import repos_wait
 
           project, pool = os.environ["PROJECT_ID"], os.environ["POOL"]
           reg = yaml.safe_load(open(os.environ["REGISTER"]))
@@ -148,6 +163,42 @@ jobs:
                   if sa not in wanted:
                       wanted.append(sa)
           state = {"project_number": number, "pool": pool, "service_accounts": {}}
+          if repos_plan.accounts_mode(reg):
+              # The mode `accounts: project-owned`: every <d>-deployer of every cloud_run is examined, linked or
+              # not. One account list (it must hold repo-admin itself); in a normal run it is read again until
+              # every name is in it (22 tries, 20 s apart); report_only reads once and never waits.
+              ro = os.environ.get("REPORT_ONLY") == "true"
+              wanted = list(dict.fromkeys(
+                  d["cloud_run"] + "-deployer" for r in reg.get("repos") or [] if isinstance(r, dict)
+                  for d in r.get("deploys") or [] if isinstance(d, dict) and isinstance(d.get("cloud_run"), str)))
+              found = repos_wait.wait_for_accounts(project, os.environ["SERVICE_ACCOUNT"], wanted, wait=not ro)
+              for sa in wanted:
+                  if sa not in found:
+                      state["service_accounts"][sa] = {"exists": False}
+                      continue
+                  email = "%s@%s.iam.gserviceaccount.com" % (sa, project)
+                  cmd = ["gcloud", "iam", "service-accounts", "get-iam-policy", email, "--project", project,
+                         "--format=json"]
+                  if not ro:      # W1: the account is listed but its policy is not readable yet
+                      cmd = [sys.executable, os.path.join(".repos-src", "scripts", "repos_wait.py"), "run",
+                             "--for", "W1", "--email", email, "--"] + cmd
+                  p = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)   # stdout is data; stderr passes through
+                  if p.returncode != 0:
+                      sys.exit(p.returncode)
+                  try:
+                      pol = json.loads(p.stdout)
+                  except ValueError:
+                      pol = None
+                  if not isinstance(pol, dict):
+                      sys.exit("error: register: gcloud iam service-accounts get-iam-policy %s gave no readable policy" % sa)
+                  if any(isinstance(b, dict) and "condition" in b for b in pol.get("bindings") or []):
+                      sys.exit("error: %s: the policy carries an IAM condition; repos-wif-link cannot manage "
+                               "conditional bindings, nothing was changed" % sa)
+                  state["service_accounts"][sa] = {"exists": True, "description": found[sa]["description"],
+                                                   "policy": {"etag": pol.get("etag"),
+                                                              "bindings": [{"role": b["role"], "members": b.get("members", [])}
+                                                                           for b in pol.get("bindings", [])]}}
+              wanted = []
           for sa in wanted:
               email = "%s@%s.iam.gserviceaccount.com" % (sa, project)
               pol = gcloud("iam", "service-accounts", "get-iam-policy", email, "--project", project,
@@ -164,18 +215,35 @@ jobs:
           PY
 
       - name: Plan
+        env:
+          REPORT_ONLY: ${{ inputs.report_only }}
         run: |
+          ro=()
+          if [ "$REPORT_ONLY" = "true" ]; then ro=(--report-only); fi
           python3 .repos-src/scripts/repos_wif_plan.py --feature wif-link \
-            --register "$REGISTER" --state state.json > plan.json
+            --register "$REGISTER" --state state.json "${ro[@]+"${ro[@]}"}" > plan.json
           echo "actions: $(jq length plan.json)"
+          # The second check before writing reads the register and the live state, not the planner's output:
+          # the links the register asks for, in the mode; {} without the key.
+          python3 .repos-src/scripts/repos_wif_plan.py --feature wif-link \
+            --register "$REGISTER" --state state.json --owned > owned.json
 
       - name: Report
+        env:
+          REPORT_ONLY: ${{ inputs.report_only }}
         run: |
           examined=$(jq '[.[].repo] | unique | length' plan.json)
+          if [ "$REPORT_ONLY" = "true" ]; then
+            diffs=$(jq '[.[] | select(.action=="drift")] | length' plan.json)
+            extra=$(jq '[.[] | select(.action=="unregistered-binding")] | length' plan.json)
+            first="Examined **${examined}** repo(s); **$(jq length plan.json)** plan entr(ies); report_only: **${diffs}** difference(s), **${extra}** extra."
+          else
+            first="Examined **${examined}** repo(s); **$(jq length plan.json)** plan entr(ies)."
+          fi
           {
             echo "## repos-wif-link"
             echo
-            echo "Examined **${examined}** repo(s); **$(jq length plan.json)** plan entr(ies)."
+            echo "$first"
             echo
             echo "| repo | action | details |"
             echo "|---|---|---|"
@@ -185,6 +253,7 @@ jobs:
           jq -r '.[] | select(.action=="unregistered-binding") | "::warning::\(.repo): \(.details.service_account) has a binding the register does not list: \(.details.role) \(.details.member)"' plan.json
 
       - name: Apply (add-wif-binding only, in order)
+        if: ${{ !inputs.report_only }}
         run: |
           writes=$(jq '[.[] | select(.action=="add-wif-binding")] | length' plan.json)
           echo "write actions to apply: $writes"
@@ -197,6 +266,20 @@ jobs:
           # plan before the first write (\z, not $: `$` would accept a trailing newline).
           baddep=$(jq '[.[] | select(.action=="add-wif-binding") | select((.details.service_account | type == "string" and test("\\A[a-z][a-z0-9-]*-deployer\\z")) | not)] | length' plan.json)
           [ "$baddep" = "0" ] || { echo "::error::refusing $baddep binding(s) on a service account that is not a <deployable>-deployer; nothing applied"; exit 1; }
+          # The mode (owned.json carries `links`, even an empty one): every planned link must be one the register
+          # asks for, on an account that carries the marker. Without the file, or without `links`, today's checks
+          # above are the only ones. An unreadable file is an error, never "no file".
+          waits=0
+          if [ -f owned.json ]; then
+            jq -e 'type == "object"' owned.json >/dev/null || { echo "::error::owned.json is not a JSON object; nothing applied"; exit 1; }
+            if jq -e 'has("links")' owned.json >/dev/null; then
+              waits=1
+              badlink=$(jq --slurpfile own owned.json '[.[] | select(.action=="add-wif-binding")
+                  | .details as $d | select((($own[0].links[$d.service_account] // null) as $l
+                      | $l != null and $l.marked == true and (($l.members // []) | index($d.member) != null)) | not)] | length' plan.json)
+              [ "$badlink" = "0" ] || { echo "::error::refusing $badlink login link(s) that the register does not ask for, or on an account without the marker; nothing applied"; exit 1; }
+            fi
+          fi
           [ "$writes" -gt 0 ] || exit 0
           # fd 3, not a pipe: gcloud would otherwise eat the loop's stdin.
           while read -r a <&3; do
@@ -206,6 +289,28 @@ jobs:
             # defence in depth: the planner can only emit this role, the workflow re-checks it
             [ "$role" = "roles/iam.workloadIdentityUser" ] || { echo "::error::refusing role $role"; exit 1; }
             echo "add-wif-binding $sa <- $mem"
-            gcloud iam service-accounts add-iam-policy-binding "${sa}@${PROJECT_ID}.iam.gserviceaccount.com" \
-              --member="$mem" --role="$role" --project="$PROJECT_ID" --quiet
+            email="${sa}@${PROJECT_ID}.iam.gserviceaccount.com"
+            if [ "$waits" = "1" ]; then
+              # W1: the account is listed but not yet known to its policy (22 tries, 20 s apart)
+              python3 .repos-src/scripts/repos_wait.py run --for W1 --email "$email" -- \
+                gcloud iam service-accounts add-iam-policy-binding "$email" \
+                --member="$mem" --role="$role" --project="$PROJECT_ID" --quiet
+            else
+              gcloud iam service-accounts add-iam-policy-binding "$email" \
+                --member="$mem" --role="$role" --project="$PROJECT_ID" --quiet
+            fi
           done 3< <(jq -c '.[] | select(.action=="add-wif-binding")' plan.json)
+
+      - name: Fail on a finding (report_only)
+        if: ${{ inputs.report_only }}
+        run: |
+          diffs=$(jq '[.[] | select(.action=="drift")] | length' plan.json)
+          extra=$(jq '[.[] | select(.action=="unregistered-binding")] | length' plan.json)
+          # an extra line fails the run only in the mode accounts: project-owned; the access side still checks it otherwise
+          mode=$(python3 .repos-src/scripts/repos_plan.py --accounts-mode --register "$REGISTER")
+          fail=$diffs
+          if [ "$mode" = "project-owned" ]; then fail=$((diffs + extra)); fi
+          if [ "$fail" -gt 0 ]; then
+            echo "::error::report_only: ${diffs} difference(s), ${extra} extra"
+            exit 1
+          fi

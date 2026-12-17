@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Step-body tests for F5 (repos-wif-link.yml), F7 (repos-deploy-scope.yml) and F8 (repos-secrets.yml) in the mode
+`accounts: project-owned` and with `report_only` (docs/repos-register.md 12.9, cases 11 to 22).
+
+Each `run:` body is extracted as shipped and run under `bash -eo pipefail` in a scratch dir, with a stub `gcloud` on
+PATH (it logs argv, answers `iam service-accounts list` from list.json and `get-iam-policy <email>` from
+pol-<name>.json) and the repo linked as `.repos-src`, the way the workflow checks the planner out. The sleep of the
+propagation wait is 0 here (REPOS_RETRY_SLEEP_SECONDS); the messages still say 20 s.
+
+This file holds the F5 cases; F7 and F8 are added by the same file as their units land (see .scratch/w2c-remaining.md).
+W2C_ROOT=<dir> runs the suite against another checkout of the repo (the red run against the unchanged files).
+
+Usage:  python3 tests/run_repos_mode_step_tests.py
+"""
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(os.environ.get("W2C_ROOT") or Path(__file__).resolve().parent.parent)
+FIX = Path(__file__).resolve().parent / "fixtures-mode-access"
+SEP = "\x1f"
+PROJECT = "example-proj"
+ADMIN = f"repo-admin@{PROJECT}.iam.gserviceaccount.com"
+MK = "[project-owned] "
+POOL, NUM = "example-pool", "123456789"
+FAILURES = []
+RAN = 0
+
+STUB = """#!/bin/bash
+{ printf '%s\\x1f' "$(basename "$0")" "$@"; echo; } >> "$STUB_DIR/calls.log"
+if [ "$1 $2 $3" = "iam service-accounts list" ]; then
+  [ -n "${LIST_FAIL:-}" ] && { echo "$LIST_FAIL" >&2; exit 1; }
+  cat "$STUB_DIR/list.json"
+elif [ "$1 $2 $3" = "iam service-accounts get-iam-policy" ]; then
+  n="${4%%@*}"
+  [ -n "${POL_EMPTY:-}" ] && exit 0
+  if [ -f "$STUB_DIR/pol-$n.json" ]; then cat "$STUB_DIR/pol-$n.json"; else echo '{"etag": "e"}'; fi
+elif [ "$1 $2 $3" = "iam service-accounts add-iam-policy-binding" ]; then
+  [ -n "${ADD_FAIL:-}" ] && { echo "$ADD_FAIL" >&2; exit 1; }
+fi
+exit 0
+"""
+
+
+def check(name, cond, detail=""):
+    global RAN
+    RAN += 1
+    if not cond:
+        FAILURES.append(name)
+        print(f"FAIL {name}\n     {str(detail)[:600]}")
+
+
+class Workflow:
+    def __init__(self, filename, job):
+        self.doc = yaml.safe_load((ROOT / ".github" / "workflows" / filename).read_text())
+        self.steps = self.doc["jobs"][job]["steps"]
+        self.name = filename
+
+    def step(self, name):
+        return next((s for s in self.steps if s.get("name") == name), None)
+
+    def run(self, name, files=None, env=None, live=None, pols=None):
+        """Run a step body; rc, output, stub calls, summary and the work dir's files as text."""
+        s = self.step(name)
+        if s is None:
+            return {"rc": -1, "out": f"step '{name}' not found in {self.name}", "calls": [], "summary": "", "files": {}}
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for d in ("bin", "stub", "work"):
+                (tmp / d).mkdir()
+            (tmp / "bin" / "gcloud").write_text(STUB)
+            (tmp / "bin" / "gcloud").chmod(0o755)
+            work = tmp / "work"
+            (work / ".repos-src").symlink_to(ROOT)
+            (tmp / "stub" / "list.json").write_text(json.dumps(live if live is not None else []))
+            for n, pol in (pols or {}).items():
+                (tmp / "stub" / f"pol-{n}.json").write_text(json.dumps(pol))
+            for fn, content in (files or {}).items():
+                (work / fn).write_text(content if isinstance(content, str) else json.dumps(content))
+            e = dict(os.environ)
+            e.update({"PATH": f"{tmp / 'bin'}:{Path(sys.executable).parent}:{e['PATH']}", "STUB_DIR": str(tmp / "stub"),
+                      "RUNNER_TEMP": str(work), "GITHUB_STEP_SUMMARY": str(tmp / "summary.md"),
+                      "PROJECT_ID": PROJECT, "REGISTER": "repos.yaml", "SERVICE_ACCOUNT": ADMIN, "REPORT_ONLY": "false",
+                      "POOL": POOL, "PROJECT_NUMBER": NUM, "REPOS_RETRY_SLEEP_SECONDS": "0"})
+            e.update(env or {})
+            p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s["run"]],
+                               capture_output=True, text=True, env=e, cwd=work)
+            log = tmp / "stub" / "calls.log"
+            calls = [l.split(SEP)[:-1] for l in log.read_text().splitlines()] if log.exists() else []
+            summ = (tmp / "summary.md").read_text() if (tmp / "summary.md").exists() else ""
+            return {"rc": p.returncode, "out": p.stdout + p.stderr, "calls": calls, "summary": summ,
+                    "files": {x.name: x.read_text() for x in work.iterdir() if x.is_file()}}
+
+
+def acct(name, desc=None):
+    a = {"email": f"{name}@{PROJECT}.iam.gserviceaccount.com"}
+    if desc is not None:
+        a["description"] = desc
+    return a
+
+
+def member(repo):
+    return ("principalSet://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/"
+            "attribute.repository/Example-Org/%s" % (NUM, POOL, repo))
+
+
+MODE_REG = (FIX / "register-mode.yaml").read_text()
+_off = yaml.safe_load(MODE_REG)
+del _off["defaults"]["accounts"], _off["service_accounts"]
+for _r in _off["repos"]:
+    for _d in _r["deploys"]:
+        _d.pop("also_deployed_by", None)
+        _d.pop("invokers", None)
+OFF_REG = yaml.safe_dump(_off)
+ALL = ["payments-api-run", "payments-api-deployer", "ledger-worker-run", "ledger-worker-deployer", "repo-admin"]
+LIVE = [acct(n, MK + "x") for n in ALL[:4]] + [acct("repo-admin", "the admin")]
+PAY, LED = "payments-api-deployer", "ledger-worker-deployer"
+UNREG = {"role": "roles/iam.workloadIdentityUser", "members": ["user:someone@example.com"]}
+
+
+def state(pay_desc=MK + "x", led_desc=MK + "x", pay_bind=None, led_bind=None, exists=True):
+    def sa(d, b):
+        return {"exists": exists, "description": d, "policy": {"etag": "e", "bindings": b or []}}
+    return {"project_number": NUM, "pool": POOL, "service_accounts": {PAY: sa(pay_desc, pay_bind), LED: sa(led_desc, led_bind)}}
+
+
+LINK = {"role": "roles/iam.workloadIdentityUser", "members": [member("payments-api")]}
+
+
+def f5():
+    wf = Workflow("repos-wif-link.yml", "wif-link")
+    F, P, R = "Fetch live state", "Plan", "Report"
+    A, L = "Apply (add-wif-binding only, in order)", "Fail on a finding (report_only)"
+
+    # ---- fetch, in the mode
+    r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE)
+    st = json.loads(r["files"].get("state.json", "{}"))
+    check("F5 fetch: mode reads the list once and both deployers' policies, exit 0",
+          r["rc"] == 0 and sum(c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"]) == 1
+          and sum(c[1:4] == ["iam", "service-accounts", "get-iam-policy"] for c in r["calls"]) == 2, r["out"])
+    check("F5 fetch: state holds the description and the unlinked deployer",
+          st.get("service_accounts", {}).get(LED, {}).get("description") == MK + "x"
+          and st["service_accounts"][PAY]["exists"] is True, st)
+    r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE,
+               pols={PAY: {"etag": "e", "bindings": [{"role": "roles/iam.workloadIdentityUser", "members": ["user:a@example.com"],
+                                                       "condition": {"title": "t", "expression": "true"}}]}})
+    check("F5 fetch: a condition on a deployer stops the run, nothing written",
+          r["rc"] == 1 and "error: payments-api-deployer: the policy carries an IAM condition; repos-wif-link cannot manage "
+          "conditional bindings, nothing was changed" in r["out"] and "state.json" not in r["files"], r["out"])
+    r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE, env={"POL_EMPTY": "1"})
+    check("F5 fetch: an empty policy answer is an error, never 'no bindings'",
+          r["rc"] == 1 and "state.json" not in r["files"], r["out"])
+    r = wf.run(F, {"repos.yaml": MODE_REG}, live=LIVE[:-1])
+    check("F5 fetch: the list without repo-admin cannot be trusted",
+          r["rc"] == 1 and f"does not hold {ADMIN}" in r["out"], r["out"])
+    r = wf.run(F, {"repos.yaml": MODE_REG}, live=[a for a in LIVE if not a["email"].startswith(LED)])
+    check("F5 fetch: a deployer F6 did not create waits 22 tries, then the propagation message",
+          r["rc"] == 1 and sum(c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"]) == 22
+          and f"::error::{LED}@{PROJECT}.iam.gserviceaccount.com: still refused after 22 tries, 20 s apart" in r["out"], r["out"])
+    r = wf.run(F, {"repos.yaml": MODE_REG}, live=[a for a in LIVE if not a["email"].startswith(LED)],
+               env={"REPORT_ONLY": "true"})
+    check("F5 fetch: report_only never waits (case 22): one read, the account is absent from the state",
+          sum(c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"]) == 1
+          and json.loads(r["files"]["state.json"])["service_accounts"][LED] == {"exists": False}, r["out"])
+    # a policy that is not readable yet is waited for (W1) in a normal run
+    # ---- fetch, off: today's reads
+    r = wf.run(F, {"repos.yaml": OFF_REG}, pols={PAY: {"etag": "e", "bindings": [
+        {"role": "roles/x", "members": ["user:a@example.com"], "condition": {"title": "t"}}]}})
+    check("F5 fetch off: no list, no condition look, no new line, exit 0",
+          r["rc"] == 0 and not any(c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"])
+          and "condition" not in r["out"] and "waiting" not in r["out"], r["out"])
+
+    # ---- plan
+    def plan(reg, st, ro=False):
+        return wf.run(P, {"repos.yaml": reg, "state.json": st}, env={"REPORT_ONLY": "true" if ro else "false"})
+    r = plan(MODE_REG, state(pay_desc="someone else's"))
+    check("F5 plan: an unmarked deployer is refused, exit 1, no plan (case 13)",
+          r["rc"] == 1 and "error: payments-api-deployer: not marked [project-owned]: F5 links only accounts that F6 created"
+          in r["out"], r["out"])
+    r = plan(MODE_REG, state(led_desc="not ours"))
+    check("F5 plan: an unmarked deployer that no repo links is refused too",
+          r["rc"] == 1 and "error: ledger-worker-deployer: not marked [project-owned]" in r["out"], r["out"])
+    r = plan(MODE_REG, state(exists=False))
+    check("F5 plan: a missing deployer is the planner's 'does not exist' error",
+          r["rc"] == 1 and "service account does not exist" in r["out"], r["out"])
+    r = plan(MODE_REG, state(pay_bind=[LINK], led_bind=[UNREG]))
+    p = json.loads(r["files"].get("plan.json", "[]"))
+    check("F5 plan: an extra line on an unlinked deployer is one unregistered-binding of the repo that deploys it, "
+          "exit 0, and that repo gets no in-sync (case 14)",
+          r["rc"] == 0 and [(a["repo"], a["action"]) for a in p] == [("payments-api", "in-sync"), ("ledger-worker", "unregistered-binding")]
+          and p[1]["details"]["service_account"] == LED, r["out"] + json.dumps(p))
+    r = plan(MODE_REG, state(pay_bind=[LINK]))
+    p = json.loads(r["files"].get("plan.json", "[]"))
+    check("F5 plan: second run on the finished state plans no write (case 19)",
+          r["rc"] == 0 and [a["action"] for a in p] == ["in-sync"], r["out"])
+    check("F5 plan: owned.json holds the links, the marker and the members",
+          json.loads(r["files"].get("owned.json", "null")) ==
+          {"links": {PAY: {"marked": True, "members": [member("payments-api")]}}}, r["files"].get("owned.json"))
+    r = plan(OFF_REG, state(pay_desc="plain", led_desc="plain"))
+    check("F5 plan off: owned.json is {} and an unregistered line on a plain account is not asked for",
+          json.loads(r["files"].get("owned.json", "null")) == {} and r["rc"] == 0, r["out"])
+    r = plan(MODE_REG, state(), ro=True)
+    p = json.loads(r["files"].get("plan.json", "[]"))
+    check("F5 plan report_only: an enforce register plans a drift, never a write verb (case 20)",
+          [a["action"] for a in p if a["repo"] == "payments-api"] == ["drift"]
+          and not any(a["action"] == "add-wif-binding" for a in p), r["out"])
+
+    # ---- apply
+    wr = {"feature": "wif-link", "repo": "payments-api", "action": "add-wif-binding",
+          "details": {"service_account": PAY, "role": "roles/iam.workloadIdentityUser", "member": member("payments-api")}}
+    own = {"links": {PAY: {"marked": True, "members": [member("payments-api")]}}}
+
+    def apply(plan_json, owned, env=None):
+        files = {"plan.json": plan_json}
+        if owned is not None:
+            files["owned.json"] = owned
+        return wf.run(A, files, env=env)
+
+    def writes(r):
+        return [c for c in r["calls"] if c[1:4] == ["iam", "service-accounts", "add-iam-policy-binding"]]
+    r = apply([wr], own)
+    check("F5 apply: a link the register asks for, on a marked account, is written once",
+          r["rc"] == 0 and len(writes(r)) == 1, r["out"])
+    r = apply([wr], own, env={"ADD_FAIL": "ERROR: NOT_FOUND: Service account x does not exist"})
+    check("F5 apply: a write refused as not found is tried 22 times (W1), then the propagation message, exit 1",
+          r["rc"] == 1 and len(writes(r)) == 22 and "still refused after 22 tries, 20 s apart" in r["out"], r["out"])
+    refuse = "refusing 1 login link(s) that the register does not ask for, or on an account without the marker; nothing applied"
+    for label, o in (("a link not in owned.json", {"links": {PAY: {"marked": True, "members": [member("other")]}}}),
+                     ("an unmarked account", {"links": {PAY: {"marked": False, "members": [member("payments-api")]}}}),
+                     ("an empty links", {"links": {}})):
+        r = apply([wr], o)
+        check(f"F5 apply: {label} refuses the whole plan, no call (case 16)", r["rc"] == 1 and refuse in r["out"]
+              and not r["calls"], r["out"])
+    r = apply([wr], "not json{")
+    check("F5 apply: an unreadable owned.json is an error, nothing applied", r["rc"] == 1 and not r["calls"], r["out"])
+    r = apply([wr], {})
+    check("F5 apply: owned.json without links = today's checks only", r["rc"] == 0 and len(writes(r)) == 1, r["out"])
+    r = apply([wr], None)
+    check("F5 apply: no owned.json = today's checks only", r["rc"] == 0 and len(writes(r)) == 1, r["out"])
+    bad = dict(wr, details=dict(wr["details"], service_account="payments-api-run"))
+    r = apply([bad], own)
+    check("F5 apply: today's -deployer check still runs first in the mode", r["rc"] == 1 and "not a <deployable>-deployer" in r["out"]
+            and not r["calls"], r["out"])
+
+    # ---- report and the last step
+    plan_ro = [{"feature": "wif-link", "repo": "a", "action": "drift", "details": {"would": "add-wif-binding"}},
+               {"feature": "wif-link", "repo": "a", "action": "unregistered-binding", "details": {}}]
+    r = wf.run(R, {"plan.json": plan_ro}, env={"REPORT_ONLY": "true"})
+    check("F5 report_only: the first line ends with the two numbers",
+          "Examined **1** repo(s); **2** plan entr(ies); report_only: **1** difference(s), **1** extra." in r["summary"], r["summary"])
+    r = wf.run(R, {"plan.json": plan_ro})
+    check("F5 report without report_only: today's first line",
+          "Examined **1** repo(s); **2** plan entr(ies).\n" in r["summary"] and "report_only" not in r["summary"], r["summary"])
+    clean = [{"feature": "wif-link", "repo": "a", "action": "in-sync", "details": {}}]
+    extra = [{"feature": "wif-link", "repo": "a", "action": "unregistered-binding", "details": {}}]
+    drift = [{"feature": "wif-link", "repo": "a", "action": "drift", "details": {}}]
+    for label, pl, reg, rc in (("in sync", clean, MODE_REG, 0), ("a drift", drift, OFF_REG, 1),
+                               ("an extra line in the mode", extra, MODE_REG, 1), ("an extra line off", extra, OFF_REG, 0)):
+        r = wf.run(L, {"plan.json": pl, "repos.yaml": reg})
+        check(f"F5 last step: {label} gives exit {rc} (cases 20, 21)", r["rc"] == rc, r["out"])
+    r = wf.run(L, {"plan.json": drift, "repos.yaml": OFF_REG})
+    check("F5 last step: the error text", "::error::report_only: 1 difference(s), 0 extra" in r["out"], r["out"])
+    check("F5: the last step and the apply step are conditioned on report_only",
+          (wf.step(L) or {}).get("if") == "${{ inputs.report_only }}"
+          and (wf.step(A) or {}).get("if") == "${{ !inputs.report_only }}")
+
+
+def main():
+    f5()
+    print(f"repos_mode_step: {RAN} checks, {len(FAILURES)} failed")
+    for f in FAILURES:
+        print("  FAIL " + f)
+    return 1 if FAILURES or RAN == 0 else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
