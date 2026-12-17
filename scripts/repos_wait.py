@@ -9,8 +9,11 @@ env-up try again when, and only when, Google gives one of three refusals:
     repos_wait.py run --for W1 [--for W2] [--for W3] --email <email> [--member <email>] -- <command...>
     repos_wait.py numbers                      # prints "22 20" (the second number follows the variable)
     repos_wait.py list-accounts --project <project> --must-hold <email>     # list_accounts as JSON on stdout
+    repos_wait.py read-account --project <project> --email <email> -- <command...>
+                              # one account read; a denied answer is settled by the account list (exit 4 = missing)
 
-and, from Python, `list_accounts(project, must_hold)` and `wait_for_accounts(project, must_hold, names, wait)`.
+and, from Python, `list_accounts(project, must_hold)`, `wait_for_accounts(project, must_hold, names, wait)`,
+`read_account(command, project, email)` and `read_account_json(args, project, email)` (docs 12.5a).
 
 22 tries, 20 seconds apart. The constants are not workflow inputs; tests set REPOS_RETRY_SLEEP_SECONDS=0, which
 changes only how long the helper sleeps, never the text of a message. Every line the helper prints itself goes to
@@ -149,6 +152,81 @@ def list_accounts(project, must_hold):
     return found
 
 
+READ_TRIES = 10                                       # docs/repos-register.md 12.5a: the first read counts
+
+
+def _gcloud_list_emails(project):
+    """(set of emails, None) or (None, why) for `gcloud iam service-accounts list` of one project."""
+    try:
+        p = subprocess.run(["gcloud", "iam", "service-accounts", "list", f"--project={project}", "--format=json"],
+                           capture_output=True, text=True)
+    except OSError as e:
+        return None, f"cannot run gcloud: {e.strerror or e}"
+    if p.returncode != 0:
+        return None, (p.stderr.strip() or p.stdout.strip() or f"exit {p.returncode}")
+    try:
+        items = json.loads(p.stdout or "[]")
+    except ValueError:
+        items = None
+    if not isinstance(items, list):
+        return None, "the answer is not a JSON list"
+    return {a["email"] for a in items if isinstance(a, dict) and isinstance(a.get("email"), str)}, None
+
+
+def read_account(command, project, email):
+    """One read of ONE service account (describe, or its policy), settled by the rule of
+    docs/repos-register.md 12.5a. Returns (verdict, stdout, text): "ok" with the answer, "missing", or "error" with
+    the text to show. A NOT_FOUND is missing. PERMISSION_DENIED (only that) is settled by the project's account
+    list: the account is in it, a real fault; the list holds others, missing; the list is empty, no evidence, so
+    the same read is asked again, READ_TRIES times in all; the list cannot be read, both errors."""
+    def run():
+        try:
+            return subprocess.run(command, capture_output=True, text=True)
+        except OSError as e:
+            return None, f"cannot run {command[0]}: {e.strerror or e}"
+    p = run()
+    if isinstance(p, tuple):
+        return "error", "", p[1]
+    if p.returncode == 0:
+        return "ok", p.stdout, p.stderr
+    low = p.stderr.lower()
+    if "not_found" in low or "not found" in low:
+        return "missing", "", p.stderr
+    if "permission_denied" not in low:
+        return "error", "", p.stderr
+    original = p.stderr
+    listed, why = _gcloud_list_emails(project)
+    if listed is None:
+        return "error", "", original.rstrip("\n") + "\nand the account list of " + project + " cannot be read either: " + why
+    if email in listed:
+        return "error", "", original
+    if listed:
+        return "missing", "", f"NOT_FOUND: {email} is not in the account list of {project} (the read was answered PERMISSION_DENIED)"
+    for _ in range(READ_TRIES - 1):                  # an empty list is no evidence: the same read, again
+        p = run()
+        if isinstance(p, tuple):
+            return "error", "", p[1]
+        if p.returncode == 0:
+            return "ok", p.stdout, p.stderr
+        low = p.stderr.lower()
+        if "not_found" in low or "not found" in low:
+            return "missing", "", p.stderr
+        if "permission_denied" not in low:
+            return "error", "", p.stderr
+    return "error", "", original
+
+
+def read_account_json(args, project, email):
+    """read_account for the fetch steps: the parsed answer of `gcloud <args> --project <project> --format=json`, or None
+    when the account is missing; any stop is the one-line error the steps already gave."""
+    verdict, out, text = read_account(["gcloud", *args, "--project", project, "--format=json"], project, email)
+    if verdict == "ok":
+        return json.loads(out or "null")
+    if verdict == "missing":
+        return None
+    sys.exit("error: register: gcloud %s failed: %s" % (" ".join(args[:4]), text.strip()[:800]))
+
+
 def wait_for_accounts(project, must_hold, names, wait=True):
     """The map of `list_accounts` once every short name in `names` is in it; else the final message per missing
     name and exit 1. With wait=False: one read, whatever it found."""
@@ -182,6 +260,9 @@ def main(argv=None):
     la = sub.add_parser("list-accounts")
     la.add_argument("--project", required=True)
     la.add_argument("--must-hold", required=True)
+    ra = sub.add_parser("read-account")
+    ra.add_argument("--project", required=True)
+    ra.add_argument("--email", required=True)
     command = []
     if "--" in argv:
         i = argv.index("--")
@@ -194,6 +275,15 @@ def main(argv=None):
     if args.cmd == "list-accounts":
         print(json.dumps(list_accounts(args.project, args.must_hold)))
         return 0
+    if args.cmd == "read-account":
+        if not command:
+            ap.error("read-account needs a command after --")
+        verdict, out, text = read_account(command, args.project, args.email)
+        sys.stdout.write(out)
+        sys.stdout.flush()
+        if text.strip():
+            say(text.rstrip("\n"))
+        return {"ok": 0, "missing": 4}.get(verdict, 1)
     if not args.fors:
         ap.error("run needs at least one --for")
     if "W2" in args.fors and not args.member:

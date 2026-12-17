@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WAIT = ROOT / "scripts" / "repos_wait.py"
+WAIT = Path(os.environ.get("REPOS_WAIT_PATH") or ROOT / "scripts" / "repos_wait.py")   # a mutated copy, for mutation runs
 FAILURES = []
 RAN = 0
 
@@ -107,6 +107,9 @@ import repos_wait
 fn = os.environ["FN"]
 if fn == "list":
     r = repos_wait.list_accounts("example-proj", os.environ["MUST_HOLD"])
+elif fn == "read":
+    r = [repos_wait.read_account(["cmd", "iam", "service-accounts", "describe", e], "example-proj", e)[0]
+         for e in json.loads(os.environ["NAMES"])]
 else:
     r = repos_wait.wait_for_accounts("example-proj", os.environ["MUST_HOLD"], json.loads(os.environ["NAMES"]),
                                      wait=os.environ.get("WAIT", "1") == "1")
@@ -117,7 +120,7 @@ print(json.dumps(r, sort_keys=True))
 def run_fn(scenario, fn, must_hold=ADMIN, names=None, wait=True):
     e = Env(scenario)
     try:
-        e.env.update(SCRIPTS=str(ROOT / "scripts"), FN=fn, MUST_HOLD=must_hold, NAMES=json.dumps(names or []),
+        e.env.update(SCRIPTS=str(WAIT.parent), FN=fn, MUST_HOLD=must_hold, NAMES=json.dumps(names or []),
                      WAIT="1" if wait else "0")
         p = subprocess.run([sys.executable, "-c", DRIVER], capture_output=True, text=True, env=e.env, timeout=60)
         return p.returncode, p.stdout, p.stderr, e.calls()
@@ -304,7 +307,7 @@ def run_sleeps(scenario, kind, argv=None, names=None, wait=True):
     try:
         e.env.pop("REPOS_RETRY_SLEEP_SECONDS", None)
         rec = e.t / "rec.json"
-        e.env.update(SCRIPTS=str(ROOT / "scripts"), KIND=kind, ARGV=json.dumps(argv or []), MUST_HOLD=ADMIN,
+        e.env.update(SCRIPTS=str(WAIT.parent), KIND=kind, ARGV=json.dumps(argv or []), MUST_HOLD=ADMIN,
                      NAMES=json.dumps(names or []), WAIT="1" if wait else "0", REC=str(rec))
         p = subprocess.run([sys.executable, "-c", SLEEP_DRIVER], capture_output=True, text=True, env=e.env, timeout=60)
         return p.returncode, (json.loads(rec.read_text()) if rec.exists() else None), p.stderr
@@ -382,12 +385,91 @@ def more_cases():
     check("list-accounts: no --project is a wrong command line, exit 2", rc == 2 and calls == [], (rc, calls))
 
 
+DENIED = {"rc": 1, "err": ("ERROR: (gcloud.iam.service-accounts.describe) PERMISSION_DENIED: Permission "
+                            "'iam.serviceAccounts.get' denied on resource (or it may not exist). This command is "
+                            "authenticated as repo-admin\n")}
+NF_DESCRIBE = {"rc": 1, "err": "ERROR: (gcloud.iam.service-accounts.describe) NOT_FOUND: Unknown service account\n"}
+LIST_FAILED = {"rc": 1, "err": "ERROR: (gcloud.iam.service-accounts.list) PERMISSION_DENIED: no list for you\n"}
+
+
+def accounts_json(*names):
+    return json.dumps([{"email": f"{n}@{PROJECT}.iam.gserviceaccount.com"} for n in names])
+
+
+def read_account_cases():
+    """docs/repos-register.md 12.5a: a denied read of ONE account is settled by the account list."""
+    ra = ["read-account", "--project", PROJECT, "--email", RUN_EMAIL, "--", "cmd", "iam", "service-accounts", "describe", RUN_EMAIL]
+    LIST_OTHER = {"rc": 0, "out": accounts_json("repo-admin", "other")}
+    LIST_HOLDS = {"rc": 0, "out": accounts_json("repo-admin", "payments-api-run")}
+    LIST_EMPTY = {"rc": 0, "out": "[]"}
+    # a good answer, a NOT_FOUND
+    rc, out, err, calls = run_cli([OK], *ra)
+    check("read-account: a good answer is used, exit 0, one call", rc == 0 and out == OK["out"] and len(calls) == 1, (rc, out, calls))
+    rc, out, err, calls = run_cli([NF_DESCRIBE], *ra)
+    check("read-account: NOT_FOUND is missing: exit 4, no list read", rc == 4 and out == "" and len(calls) == 1 and "NOT_FOUND" in err, (rc, err, calls))
+    # PERMISSION_DENIED + list holds it: a real fault, the original error
+    rc, out, err, calls = run_cli([DENIED, LIST_HOLDS], *ra)
+    check("read-account: denied and the list holds the account: exit 1, the original error",
+          rc == 1 and DENIED["err"].strip() in err and len(calls) == 2 and calls[1][:3] == ["iam", "service-accounts", "list"], (rc, err, calls))
+    # PERMISSION_DENIED + non-empty list without it: missing
+    rc, out, err, calls = run_cli([DENIED, LIST_OTHER], *ra)
+    check("read-account: denied and a non-empty list without it: missing, exit 4, two calls",
+          rc == 4 and "NOT_FOUND" in err and RUN_EMAIL in err and len(calls) == 2, (rc, err, calls))
+    check("read-account: the list is asked for the project of the account", len(calls) > 1 and f"--project={PROJECT}" in calls[1], calls)
+    # empty list: ask again
+    rc, out, err, calls = run_cli([DENIED, LIST_EMPTY, DENIED, NF_DESCRIBE], *ra)
+    check("read-account: denied, empty list, then NOT_FOUND: missing", rc == 4 and len(calls) == 4, (rc, err, calls))
+    rc, out, err, calls = run_cli([DENIED, LIST_EMPTY, DENIED, OK], *ra)
+    check("read-account: denied, empty list, then a good answer: the answer is used",
+          rc == 0 and out == OK["out"] and len(calls) == 4, (rc, out, calls))
+    rc, out, err, calls = run_cli([DENIED, LIST_EMPTY, DENIED], *ra)
+    reads = [c for c in calls if c[:3] != ["iam", "service-accounts", "list"]]
+    check("read-account: denied every time: 10 reads in all (the first counts) and one list read, exit 1, the original error",
+          rc == 1 and len(reads) == 10 and len(calls) == 11 and DENIED["err"].strip() in err, (rc, len(reads), len(calls), err))
+    rc, out, err, calls = run_cli([DENIED, LIST_EMPTY, DENIED, DENIED, DENIED, DENIED, DENIED, DENIED, DENIED, DENIED, NF_DESCRIBE], *ra)
+    check("read-account: the tenth read can still say NOT_FOUND; there is no eleventh", rc == 4 and len(calls) == 11, (rc, len(calls)))
+    # the list cannot be read
+    rc, out, err, calls = run_cli([DENIED, LIST_FAILED], *ra)
+    check("read-account: denied and the list cannot be read: exit 1, both errors shown",
+          rc == 1 and "PERMISSION_DENIED: Permission 'iam.serviceAccounts.get'" in err and "no list for you" in err and len(calls) == 2, (rc, err, calls))
+    rc, out, err, calls = run_cli([DENIED, {"rc": 0, "out": "not json"}], *ra)
+    check("read-account: denied and the list is not JSON: exit 1, both errors, no traceback",
+          rc == 1 and "Traceback" not in err and "get' denied" in err and "not a JSON list" in err, (rc, err))
+    rc, out, err, calls = run_cli([DENIED, {"rc": 0, "out": '{"a": 1}'}], *ra)
+    check("read-account: denied and the list is an object, not a list: a failed list read", rc == 1 and "not a JSON list" in err, (rc, err))
+    # rules 3 and 4: nothing else is "missing"
+    maybe = {"rc": 1, "err": "ERROR: something odd (or it may not exist)\n"}
+    rc, out, err, calls = run_cli([maybe, LIST_OTHER], *ra)
+    check("read-account: 'may not exist' without PERMISSION_DENIED is a hard stop, no list read",
+          rc == 1 and len(calls) == 1 and "may not exist" in err, (rc, err, calls))
+    rc, out, err, calls = run_cli([{"rc": 1, "err": "ERROR: UNAVAILABLE: try later\n"}, LIST_OTHER], *ra)
+    check("read-account: any other error is a hard stop with its text, no list read", rc == 1 and len(calls) == 1 and "UNAVAILABLE" in err, (rc, err, calls))
+    rc, out, err, calls = run_cli([{"rc": 1, "err": "ERROR: NOT_FOUND: Unknown service account\nERROR: PERMISSION_DENIED x\n"}], *ra)
+    check("read-account: NOT_FOUND wins when both words are in the text", rc == 4, (rc, err))
+    # the command line
+    rc, out, err, calls = run_cli([OK], "read-account", "--project", PROJECT, "--email", RUN_EMAIL)
+    check("read-account: no command is a wrong command line, exit 2, nothing run", rc == 2 and calls == [], (rc, calls))
+    # several accounts, mixed answers, both orders: each decided on its own
+    emails = [f"{n}@{PROJECT}.iam.gserviceaccount.com" for n in ("a-run", "b-run", "c-run", "d-run", "e-run")]
+    scenario = [NF_DESCRIBE,                                 # a: NOT_FOUND
+                DENIED, LIST_OTHER,                          # b: denied, the list lacks it
+                DENIED, LIST_EMPTY, DENIED, NF_DESCRIBE,     # c: denied, empty list, then NOT_FOUND
+                OK,                                          # d: a live one
+                DENIED, LIST_OTHER]                          # e: denied, the list lacks it
+    rc, out, err, calls = run_fn(scenario, "read", names=emails)
+    check("read-account: five accounts, mixed answers, each decided alone", rc == 0 and json.loads(out) == ["missing"] * 3 + ["ok", "missing"], (rc, out, err))
+    scenario = [DENIED, LIST_OTHER, NF_DESCRIBE, DENIED, LIST_HOLDS]
+    rc, out, err, calls = run_fn(scenario, "read", names=emails[:2] + [RUN_EMAIL])
+    check("read-account: denied-first then NOT_FOUND, then a real fault", rc == 0 and json.loads(out) == ["missing", "missing", "error"], (rc, out, err))
+
+
 def main():
     if not WAIT.is_file():
         check("scripts/repos_wait.py exists", False, f"{WAIT} is missing")
     else:
         cases()
         more_cases()
+        read_account_cases()
     print(f"repos_wait: {RAN} checks, {len(FAILURES)} failed")
     return 1 if FAILURES else 0
 

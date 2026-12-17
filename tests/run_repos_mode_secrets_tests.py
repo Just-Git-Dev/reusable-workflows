@@ -37,6 +37,8 @@ open(d + "/calls.log", "a").write(chr(31).join(["gcloud"] + a) + chr(31) + "\\n"
 if a[:3] == ["iam", "service-accounts", "list"]:
     print(open(d + "/list.json").read())
 elif a[:3] == ["iam", "service-accounts", "describe"]:
+    if os.environ.get("DESC_DENIED"):
+        sys.stderr.write("ERROR: PERMISSION_DENIED: Permission 'iam.serviceAccounts.get' denied on resource (or it may not exist).\\n"); sys.exit(1)
     live = json.load(open(d + "/list.json"))
     if any(x["email"] == a[3] for x in live):
         print("{}")
@@ -315,6 +317,14 @@ def main():
     r = wf.run(F, {"repos.yaml": OFF_REG}, live=missing, secrets=SECRETS_OK)
     check("F8 fetch off: a missing <d>-run is left out of the state (needs-jgd later), exit 0, no wait",
           r["rc"] == 0 and "payments-api-run" not in json.loads(r["files"]["state.json"])["service_accounts"], r["out"])
+    # off: a denied read of one account is settled by the account list (docs/repos-register.md 12.5a)
+    r = wf.run(F, {"repos.yaml": OFF_REG}, live=[acct("repo-admin"), acct("other")], secrets=SECRETS_OK, env={"DESC_DENIED": "1"})
+    check("F8 fetch off: denied on missing accounts, the list lacks them: treated as missing, exit 0, the list was read",
+          r["rc"] == 0 and any(c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"])
+          and json.loads(r["files"]["state.json"])["service_accounts"] == {}, (r["rc"], r["out"][-300:]))
+    r = wf.run(F, {"repos.yaml": OFF_REG}, live=LIVE, secrets=SECRETS_OK, env={"DESC_DENIED": "1"})
+    check("F8 fetch off: denied on a listed account: stops with Google's text, no state",
+          r["rc"] == 1 and "PERMISSION_DENIED" in r["out"] and "state.json" not in r["files"], (r["rc"], r["out"][-300:]))
 
     # ---- plan step
     r = wf.run(P, {"repos.yaml": MODE_REG, "state.json": sec_state(SECRETS_EXTRA)}, env={"REPORT_ONLY": "true", "PRUNE": "true"})

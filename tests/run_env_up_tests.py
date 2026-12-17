@@ -290,6 +290,17 @@ def doctor_cases():
     fails("7 B5 denied", r, "B5", "")
     check("7 B5 denied is CANNOT-VERIFY, never 'does not exist'",
           "CANNOT-VERIFY" in " ".join(errors(r)) and "does not exist" not in " ".join(errors(r)), errors(r))
+    # 12.5a: a denied read of one account is settled by the project's account list
+    den = {"m": "service-accounts describe issuer-run", "rc": 1,
+           "err": "ERROR: PERMISSION_DENIED: Permission 'iam.serviceAccounts.get' denied on resource (or it may not exist)."}
+    fails("12.5a B5 denied, the list lacks the account: missing", gcp([den, {"m": "service-accounts list", "out": json.dumps(
+        [{"email": SA}])}]), "B5", "declare `issuer-run`")
+    r = gcp([den, {"m": "service-accounts list", "out": json.dumps([{"email": SA}, {"email": "issuer-run@proj.iam.gserviceaccount.com"}])}])
+    check("12.5a B5 denied, the list holds the account: CANNOT-VERIFY with the original text",
+          "CANNOT-VERIFY" in " ".join(errors(r)) and "PERMISSION_DENIED" in " ".join(errors(r)) and "does not exist" not in " ".join(errors(r)), errors(r))
+    r = gcp([den, {"m": "service-accounts list", "rc": 1, "err": "ERROR: list denied"}])
+    check("12.5a B5 denied, the list cannot be read: CANNOT-VERIFY with both errors",
+          "CANNOT-VERIFY" in " ".join(errors(r)) and "PERMISSION_DENIED" in " ".join(errors(r)) and "list denied" in " ".join(errors(r)), errors(r))
     nf_svc = {"m": "run services describe issuer", "rc": 1, "err": "NOT_FOUND"}
     lacking = {"m": "get-iam-policy issuer-run", "out": '{"bindings":[]}'}
     fails("2/8 B6 service missing, policy lacks SA", gcp([nf_svc, lacking]), "B6", "act_as: repo-admin")

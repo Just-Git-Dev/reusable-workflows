@@ -38,6 +38,7 @@ if [ "$k" = "iam service-accounts list" ]; then
   cat "$STUB_DIR/list.json"
 elif [ "$k" = "iam service-accounts get-iam-policy" ]; then
   n="${4%%@*}"
+  [ -n "${POL_DENIED:-}" ] && { echo "ERROR: (gcloud.iam.service-accounts.get-iam-policy) PERMISSION_DENIED: Permission 'iam.serviceAccounts.getIamPolicy' denied on resource (or it may not exist)." >&2; exit 1; }
   [ -n "${POL_FAIL:-}" ] && { echo "ERROR: NOT_FOUND: Service account $n not found" >&2; exit 1; }
   if [ -f "$STUB_DIR/pol-$n.json" ]; then cat "$STUB_DIR/pol-$n.json"; else echo '{"etag": "e"}'; fi
 elif [ "$k" = "run services describe" ]; then
@@ -379,6 +380,15 @@ def step_cases():
               "pol-payments-api-run.json": cond}))
     check("15 off: no list call, no condition look, no warning", r["rc"] == 0 and "condition" not in r["out"] and not any(
         c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"]), r["out"][-300:])
+    # off: a denied read of one account is settled by the account list (docs/repos-register.md 12.5a)
+    den = {"POL_DENIED": "1"}
+    r = wf.run(FETCH, files={"repos.yaml": OFF_REG}, live=[acct("repo-admin"), acct("other")], stubs=fetch_stubs(), env=den)
+    check("F7 fetch off: denied on a missing account, the list lacks it: treated as missing, exit 0, the list was read",
+          r["rc"] == 0 and any(c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"])
+          and json.loads(r["files"]["state.json"])["service_accounts"].get("payments-api-run") == {}, (r["rc"], r["out"][-300:]))
+    r = wf.run(FETCH, files={"repos.yaml": OFF_REG}, live=LIVE, stubs=fetch_stubs(), env=den)
+    check("F7 fetch off: denied on a listed account: stops with Google's text, no state",
+          r["rc"] == 1 and "PERMISSION_DENIED" in r["out"] and "state.json" not in r["files"], (r["rc"], r["out"][-300:]))
     # plan step: owned.json and public.json
     sfile = finished()
     r = wf.run(PLAN, files={"repos.yaml": MODE_REG, "state.json": sfile})

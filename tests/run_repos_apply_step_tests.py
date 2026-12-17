@@ -430,6 +430,7 @@ def fetch_run(policy):
         tmp = Path(tmp)
         (tmp / "bin").mkdir()
         (tmp / "work").mkdir()
+        (tmp / "work" / ".repos-src").symlink_to(ROOT)    # the step reads the shared helper from the checkout, as shipped
         g = tmp / "bin" / "gcloud"
         g.write_text(FETCH_STUB)
         g.chmod(0o755)

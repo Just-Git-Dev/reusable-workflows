@@ -210,8 +210,8 @@ jobs:
               wanted = []
           for sa in wanted:
               email = "%s@%s.iam.gserviceaccount.com" % (sa, project)
-              pol = gcloud("iam", "service-accounts", "get-iam-policy", email, "--project", project,
-                           missing_ok=True)
+              # a denied answer is settled by the account list (docs/repos-register.md 12.5a)
+              pol = repos_wait.read_account_json(["iam", "service-accounts", "get-iam-policy", email], project, email)
               if pol is None:
                   state["service_accounts"][sa] = {"exists": False}
               else:

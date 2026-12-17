@@ -104,13 +104,13 @@ while read -r d R env_secret _; do
   [ -n "$d" ] || continue
   if [ "$MODE" != project-owned ]; then
     # V1: the deployer exists
-    probe gcloud iam service-accounts describe "${d}-deployer@${P}.${DOM}" --project "$P"
+    probe_sa "$P" "${d}-deployer@${P}.${DOM}" gcloud iam service-accounts describe "${d}-deployer@${P}.${DOM}" --project "$P"
     if [ "$PROBE_RC" -ne 0 ]; then
       missing && fail V1 "\`${d}-deployer\` does not exist in $P" "F6 did not create it: read the f6 job log"
       cannot_verify V1 "${d}-deployer in $P" "read the f6 job log"
     fi
     # V2: the deployed_by line is live
-    probe gcloud iam service-accounts get-iam-policy "${d}-run@${P}.${DOM}" --project "$P" --format=json
+    probe_sa "$P" "${d}-run@${P}.${DOM}" gcloud iam service-accounts get-iam-policy "${d}-run@${P}.${DOM}" --project "$P" --format=json
     [ "$PROBE_RC" -eq 0 ] || cannot_verify V2 "the policy of ${d}-run" "access-provisioning repo: re-run its Provision for \`$P\`, then re-run env-up"
     printf '%s' "$PROBE_OUT" | jq -e --arg m "serviceAccount:${d}-deployer@${P}.${DOM}" \
       'any(.bindings[]?; .role == "roles/iam.serviceAccountUser" and ((.members // []) | index($m)))' > /dev/null \

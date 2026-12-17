@@ -40,6 +40,7 @@ if [ "$1 $2 $3" = "iam service-accounts list" ]; then
 elif [ "$1 $2 $3" = "iam service-accounts get-iam-policy" ]; then
   n="${4%%@*}"
   [ -n "${POL_EMPTY:-}" ] && exit 0
+  [ -n "${POL_DENIED:-}" ] && { echo "ERROR: (gcloud.iam.service-accounts.get-iam-policy) PERMISSION_DENIED: Permission 'iam.serviceAccounts.getIamPolicy' denied on resource (or it may not exist)." >&2; exit 1; }
   [ -n "${POL_FAIL:-}" ] && { echo "ERROR: NOT_FOUND: Service account $n not found" >&2; exit 1; }
   if [ -f "$STUB_DIR/pol-$n.json" ]; then cat "$STUB_DIR/pol-$n.json"; else echo '{"etag": "e"}'; fi
 elif [ "$1 $2 $3" = "iam service-accounts add-iam-policy-binding" ]; then
@@ -219,6 +220,15 @@ def f5():
     check("F5 fetch off: no list, no condition look, no new line, exit 0",
           r["rc"] == 0 and not any(c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"])
           and "condition" not in r["out"] and "waiting" not in r["out"], r["out"])
+    # ---- fetch, off: a denied read of one account is settled by the list (12.5a)
+    denied = {"POL_DENIED": "1"}
+    r = wf.run(F, {"repos.yaml": OFF_REG}, live=[acct("repo-admin"), acct("other")], env=denied)
+    check("F5 fetch off: denied on a missing account, the list lacks it: missing, exit 0",
+          r["rc"] == 0 and '"exists": false' in r["files"].get("state.json", "")
+          and any(c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"]), (r["rc"], r["out"][-300:]))
+    r = wf.run(F, {"repos.yaml": OFF_REG}, live=LIVE, env=denied)
+    check("F5 fetch off: denied on an account the list holds: a real fault, exit 1, Google's text",
+          r["rc"] == 1 and "PERMISSION_DENIED" in r["out"], (r["rc"], r["out"][-300:]))
 
     # ---- plan
     def plan(reg, st, ro=False):

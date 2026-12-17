@@ -353,6 +353,15 @@ the table means "gcloud says the resource is absent", whatever its wording: the 
 (for example `ERROR: (gcloud.run.services.describe) Cannot find service [issuer].`). Any other
 failed read is `CANNOT-VERIFY`.
 
+**One exception: a read of one service account** (B5, B6, V1 and V2 in the default layout). For a
+missing account Google answers, at random, `NOT_FOUND` or `PERMISSION_DENIED ... (or it may not exist)`.
+So a denied answer there is settled by the project's account list before it is called a fault: the
+account is in the list, `CANNOT-VERIFY` with the original text; the list holds others, `NOT_FOUND`; the
+list is empty, the same read is asked again (10 times in all); the list cannot be read, `CANNOT-VERIFY`
+with both errors. The whole rule is in [repos-register.md §12.5a](repos-register.md#125a-a-denied-read-of-one-account-a-missing-account-can-look-like-a-permission-fault).
+It needs `iam.serviceAccounts.list`, which `repo-admin` holds through `roles/iam.serviceAccountCreator`.
+The helper is `scripts/repos_wait.py read-account`, called by `probe_sa` in `actions/env-up/lib.sh`.
+
 Notation: `P` = `project_id`, `SA` = `service_account`, `R` = region of a `deploys` entry,
 `d` = a `cloud_run` name from the deploy register, `<root>` = the calling repo. The **environment
 register** is `register_path`; the **deploy register** is `deploy_register_path`, or `register_path`

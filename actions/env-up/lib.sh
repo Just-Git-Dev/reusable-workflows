@@ -44,6 +44,20 @@ probe() {
   rm -f "$o" "$e"
 }
 
+# probe_sa <project> <email> <cmd...>: probe for a read of ONE service account (describe, or its policy). A
+# PERMISSION_DENIED is settled by the project's account list (docs/repos-register.md 12.5a): a missing account
+# leaves PROBE_ERR as a NOT_FOUND text (so `missing` is true); every stop keeps the text to show.
+probe_sa() {
+  local project="$1" email="$2" o e rc=0
+  shift 2
+  o="$(mktemp)"; e="$(mktemp)"
+  python3 -I "$HERE/../../scripts/repos_wait.py" read-account --project "$project" --email "$email" -- "$@" >"$o" 2>"$e" || rc=$?
+  PROBE_RC=0
+  [ "$rc" -eq 0 ] || PROBE_RC=1
+  PROBE_OUT="$(cat "$o")"; PROBE_ERR="$(cat "$e")"
+  rm -f "$o" "$e"
+}
+
 # missing: gcloud says the resource is absent. gcloud run words it "Cannot find service [x]",
 # never NOT_FOUND (docs/env-up.md, the paragraph above the B-check table).
 missing() { printf '%s' "$PROBE_ERR" | /usr/bin/grep -qiE 'NOT_FOUND|was not found|not found|Cannot find [a-z -]+ \['; }

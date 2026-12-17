@@ -1137,6 +1137,63 @@ minutes. Both fit inside today's 30 with the commands' own time. F7 can wait fiv
 an account policy, the act-as lines, the first new service, then service and registry lines): 105
 sleeps, 35 minutes, so `repos-deploy-scope.yml` gets `timeout-minutes: 60`. F6 does not wait and keeps 30. env-up's own jobs: [D10](env-up.md#design-decisions).
 
+### 12.5a A denied read of one account (a missing account can look like a permission fault)
+
+Read live on 2026-12-17, as the project Owner and as a reader login: for a service account that does
+**not exist**, `gcloud iam service-accounts describe` and `get-iam-policy` answer, at random and about half
+each, either `NOT_FOUND: Unknown service account ...` or `PERMISSION_DENIED: Permission
+'iam.serviceAccounts.get' denied on resource ... (or it may not exist)`. Names that were never created do
+it too, not only the 30 days after a delete. A live account answered right every time, and
+`gcloud iam service-accounts list` was steady. So a "denied" on one account does not say whether the
+permission is missing or the account is. Treating it as a hard failure stopped a first run on a new
+project at random.
+
+Every read of **one** service account (describe, or its policy) goes through one helper,
+`read_account` in `scripts/repos_wait.py` (shell: `repos_wait.py read-account`). Its rule:
+
+1. The read succeeds: the answer is used. `NOT_FOUND` or `not found`: the account is **missing**, as before.
+2. `PERMISSION_DENIED` on that read: the helper reads the account list of the project the account lives in
+   (`gcloud iam service-accounts list`), once for this decision (a list is never kept from an earlier
+   decision, so an account made by this run is seen).
+   - the account is in the list: a real permission fault. The run stops with the original error.
+   - the list is not empty and does not hold the account: **missing**.
+   - the list is empty (exit 0, nothing in it): that is no evidence by itself. The same read is asked
+     again, **10 times in all** (the first one counts). Any `NOT_FOUND`: missing. Any good answer: used.
+     All ten denied: stop with the original error. No pause between the asks: this is Google answering
+     at random, not a change that has not spread yet (that is §12.5).
+   - the list cannot be read (the call fails, or is not a JSON list): stop, and show both errors, the
+     original one and the list's.
+3. `PERMISSION_DENIED` on anything that is **not** a read of one service account (a secret, a service, a
+   registry, a pool, the account list itself) stays a hard stop. `PERMISSION_DENIED`, or `may not exist`,
+   is never added to a general list of "absent" texts.
+4. Any other error stays a hard stop, with its own text.
+5. A missing account is never taken as "exists with no grants" where the code told these apart before.
+
+The W1 wait of §12.5 is unchanged: it still retries an account that is in the list but whose policy is
+refused with `may not exist`, up to 22 tries, for a new account: a just-created account is listed before
+its reads work, so a "denied" there is the lag W1 exists for, while the rule above ("in the list: stop")
+applies to the reads that do not wait (the default layout and the env-up checks).
+
+`repos_wait.py read-account --project <project> --email <email> -- <read command...>` is the shell form:
+the accepted answer on stdout and exit `0`; exit `4` with `NOT_FOUND: <email> ...` on stderr when the
+account is missing; exit `1` with the text to show (both errors when the list could not be read) for every
+stop; `2` for a wrong command line.
+
+Which step reads one account, and what the helper changes there:
+
+| Step | Read | Uses the helper |
+|---|---|---|
+| F5 `repos-wif-link`, F7 `repos-deploy-scope`, F8 `repos-secrets`, default layout | one `describe` or `get-iam-policy` per account | yes |
+| F5, F7 in the mode | `get-iam-policy` of an account **the list holds** | no: the list already answered, and W1 waits for it |
+| env-up doctor B5, B6 and verdict V1, V2 (default layout) | `describe`, `get-iam-policy` | yes |
+| env-up doctor B3 | one `describe`, only to see `SERVICE_DISABLED` | no: it never reads a verdict from the answer |
+| `bootstrap-pubsub`, `rotate-signing-keypair`, `sync-bundle-key` | `testIamPermissions` over REST | no: not a read of the account, and a denied answer there already refuses |
+
+**Permission.** The list read needs `iam.serviceAccounts.list`. The login of every step above is
+`repo-admin`, which holds it through `roles/iam.serviceAccountCreator` (§12.6). The list is read only after a
+denied answer, so a login that lacks the permission stops exactly as it did before, with both errors
+shown.
+
 ### 12.6 Permissions each step needs
 
 `repo-admin` holds two roles: the predefined `roles/iam.serviceAccountCreator` and the custom role

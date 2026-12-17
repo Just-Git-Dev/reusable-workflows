@@ -135,7 +135,7 @@ else
 # B5: every runtime account exists
 if [ -z "$SERVICES" ]; then skip B5; else
   while read -r d _ _ _; do
-    probe gcloud iam service-accounts describe "${d}-run@${P}.${RUN_DOMAIN}" --project "$P"
+    probe_sa "$P" "${d}-run@${P}.${RUN_DOMAIN}" gcloud iam service-accounts describe "${d}-run@${P}.${RUN_DOMAIN}" --project "$P"
     if [ "$PROBE_RC" -ne 0 ]; then
       missing && fail B5 "\`${d}-run\` does not exist in $P" "access-provisioning repo: declare \`${d}-run\` in \`$P\`'s config (copy of prod) and run its Provision"
       cannot_verify B5 "${d}-run in $P" "access-provisioning repo: grant SA the right to read service accounts in $P"
@@ -150,7 +150,7 @@ if [ -z "$SERVICES" ]; then skip B6; else
     probe gcloud run services describe "$d" --region "$R" --project "$P"
     [ "$PROBE_RC" -ne 0 ] || continue
     missing || cannot_verify B6 "service $d in $P" "access-provisioning repo: grant SA the right to read Cloud Run services in $P"
-    probe gcloud iam service-accounts get-iam-policy "${d}-run@${P}.${RUN_DOMAIN}" --project "$P" --format=json
+    probe_sa "$P" "${d}-run@${P}.${RUN_DOMAIN}" gcloud iam service-accounts get-iam-policy "${d}-run@${P}.${RUN_DOMAIN}" --project "$P" --format=json
     [ "$PROBE_RC" -eq 0 ] || cannot_verify B6 "the policy of ${d}-run" "access-provisioning repo: grant SA the right to read the policy of ${d}-run"
     printf '%s' "$PROBE_OUT" | jq -e --arg m "serviceAccount:$SA" \
       'any(.bindings[]?; .role == "roles/iam.serviceAccountUser" and ((.members // []) | index($m)))' > /dev/null \

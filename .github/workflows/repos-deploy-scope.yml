@@ -265,7 +265,8 @@ jobs:
                                                            "iam": iam(pol)}
                   else:
                       email = "%s@%s.iam.gserviceaccount.com" % (rt, project)
-                      pol = gcloud("iam", "service-accounts", "get-iam-policy", email, missing_ok=True)
+                      # a denied answer is settled by the account list (docs/repos-register.md 12.5a)
+                      pol = repos_wait.read_account_json(["iam", "service-accounts", "get-iam-policy", email], project, email)
                       state["service_accounts"][rt] = {"iam": iam(pol)} if pol is not None else {}
                   gar = d.get("image_repository")
                   if gar:
