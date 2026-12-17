@@ -232,7 +232,7 @@ jobs:
           SERVICE_ACCOUNT: ${{ inputs.service_account }}
           WEB_APP_NAME: ${{ inputs.web_app_name }}
           DRY_RUN: ${{ inputs.dry_run }}
-          TEST_PHONE_NUMBERS: ${{ secrets.test_phone_numbers }}
+        # The secret is not given to this step: the checked numbers come from the file the first step wrote.
         # The access token and the request body reach curl as its own config text on standard input
         # (the way actions/ensure-turnstile does it), never on a command line. A response body is never
         # printed: only the HTTP code and Google's error.status. Nothing here prints a test number or code.
@@ -472,6 +472,9 @@ jobs:
                   body["smsRegionConfig"] = {"allowlistOnly": {"allowedRegions": want["regions"]}}
               code, doc = call("PATCH", IDT + "/config?updateMask=" + ",".join(mask), body)
               if code != "200":
+                  # No answer (timeout) or a 5xx: Google may have applied it, so `changed` is true. A 4xx refused it.
+                  if code == "000" or code.startswith("5"):
+                      STATE["changed"] = True
                   fail("could not update the sign-in settings (HTTP %s, %s). Re-running is safe." % (code, status(doc)))
               doc = None
               STATE["changed"] = True
@@ -507,3 +510,10 @@ jobs:
                       f.write("### Firebase sign-in settings\n\n" + "\n".join("- " + l for l in SUMMARY) + "\n")
           sys.exit(rc)
           PY
+
+      # The first step wrote the checked numbers to a file. If the login or the gcloud set-up fails, or the run is
+      # cancelled before the last step, nothing else removes it. always() runs the removal in every case.
+      - name: Remove the input file
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/firebase-auth-input.json"

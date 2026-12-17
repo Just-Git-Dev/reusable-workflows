@@ -86,7 +86,7 @@ if body is not None:
 
 def answer(code, doc):
     if out:
-        open(out, "w").write(json.dumps(doc))
+        open(out, "w").write("" if doc == "@EMPTY" else json.dumps(doc))
     sys.stdout.write(str(code))
     json.dump(st, open(sd + "/state.json", "w"))
     sys.exit(0)
@@ -97,6 +97,9 @@ for o in st.get("overrides", []):
     if o["method"] == method and o["contains"] in url:
         when = o.get("after_patch")
         if when is None or when == bool(st.get("patched")):
+            if o.get("transport"):
+                sys.stderr.write("curl: (28) CURL-ERR-TEXT-55 Operation timed out\n")
+                sys.exit(28)
             answer(o["code"], o["body"])
 base = "https://firebase.googleapis.com/v1beta1/projects/" + st["project_id"]
 idt = "https://identitytoolkit.googleapis.com/v2/projects/" + st["project_id"]
@@ -137,6 +140,9 @@ if method == "PATCH" and path == idt + "/config":
                     cfgd["smsRegionConfig"] = {"allowByDefault": {"disallowedRegions": []}}
                 else:
                     cfgd["smsRegionConfig"] = body["smsRegionConfig"]
+    if mode == "wrong_code":
+        for n in st["config"]["signIn"]["phoneNumber"]["testPhoneNumbers"]:
+            st["config"]["signIn"]["phoneNumber"]["testPhoneNumbers"][n] = "000000"
     answer(200, st["config"])
 answer(404, {"error": {"status": "NOT_FOUND", "message": "stub has no route for " + method + " " + url}})
 '''
@@ -199,14 +205,14 @@ def base_env(**kw):
     return e
 
 
-def run(env=None, state=None, secret_values=None):
+def run(env=None, state=None, secret_values=None, only_validate=False):
     """Run the validate step, then (when it passes) the ensure step, in one scratch dir.
     Returns a dict: rc, out (validate+ensure stdout and stderr), outputs, summary, calls, bodies, argv, all."""
     env = env if env is not None else base_env()
     state = state if state is not None else base_state()
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        for d in ("bin", "stub", "work", "rt"):
+        for d in ("bin", "stub", "work", "rt", "tmpd"):
             (tmp / d).mkdir()
         (tmp / "bin" / "gcloud").write_text(STUB_GCLOUD)
         (tmp / "bin" / "curl").write_text(STUB_CURL)
@@ -215,26 +221,45 @@ def run(env=None, state=None, secret_values=None):
         (tmp / "stub" / "state.json").write_text(json.dumps(state))
         e = dict(os.environ)
         e.update({"PATH": f"{tmp / 'bin'}:{Path(sys.executable).parent}:{e['PATH']}", "STUB_DIR": str(tmp / "stub"),
-                  "FAKE_TOKEN": TOKEN, "RUNNER_TEMP": str(tmp / "rt"),
+                  "FAKE_TOKEN": TOKEN, "RUNNER_TEMP": str(tmp / "rt"), "TMPDIR": str(tmp / "tmpd"),
                   "GITHUB_OUTPUT": str(tmp / "output.txt"), "GITHUB_STEP_SUMMARY": str(tmp / "summary.md")})
         e.update(env)
         out, rc = "", None
-        for name in (VALIDATE, ENSURE):
+        input_file = tmp / "rt" / "firebase-auth-input.json"
+        input_mode = None
+        for name in (VALIDATE,) if only_validate else (VALIDATE, ENSURE):
+            # a step sees only the env it declares: the last step is not given the secret
+            ee = dict(e)
+            if name == ENSURE and "TEST_PHONE_NUMBERS" not in step(name).get("env", {}):
+                ee.pop("TEST_PHONE_NUMBERS", None)
             p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step(name)["run"]],
-                               capture_output=True, text=True, env=e, cwd=tmp / "work")
+                               capture_output=True, text=True, env=ee, cwd=tmp / "work")
             out += p.stdout + p.stderr
             rc = p.returncode
+            if name == VALIDATE and input_file.exists():
+                input_mode = oct(input_file.stat().st_mode & 0o777)
             if rc != 0:
                 break
+        cleanup = None
+        if only_validate or rc != 0:
+            # a step marked always() runs whatever happened before (login failed, run cancelled, step failed)
+            for s_ in STEPS:
+                if s_.get("if") == "always()" and s_.get("run"):
+                    cleanup = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s_["run"]],
+                                             capture_output=True, text=True, env=e, cwd=tmp / "work")
         rd = lambda n: (tmp / n).read_text() if (tmp / n).exists() else ""
         outputs = dict(l.split("=", 1) for l in rd("output.txt").splitlines() if "=" in l)
         calls = [json.loads(l) for l in rd("stub/calls.log").splitlines()]
         bodies = [json.loads(l) for l in rd("stub/bodies.log").splitlines()]
         argv = rd("stub/argv.log")
         files = "".join(f.read_text() for f in (tmp / "work").rglob("*") if f.is_file())
+        left = [f for d in ("rt", "tmpd", "work") for f in (tmp / d).rglob("*") if f.is_file()]
+        leftover = "".join(f.read_text() for f in left)
         shown = "\n".join(l for l in out.splitlines() if not l.startswith("::add-mask::"))
         allout = "\n".join([shown, rd("summary.md"), rd("output.txt"), argv, files])
-        return {"rc": rc, "out": out, "shown": shown, "outputs": outputs, "summary": rd("summary.md"),
+        return {"rc": rc, "out": out, "input_mode": input_mode, "left": [str(f.relative_to(tmp)) for f in left],
+                "leftover": leftover, "cleanup": cleanup, "dirs_left": [str(f.relative_to(tmp)) for f in (tmp / "tmpd").iterdir()],
+                 "shown": shown, "outputs": outputs, "summary": rd("summary.md"),
                 "calls": calls, "bodies": bodies, "argv": argv, "all": allout,
                 "masks": [l[len("::add-mask::"):] for l in out.splitlines() if l.startswith("::add-mask::")],
                 "patches": [c for c in calls if c["method"] == "PATCH"],
@@ -256,8 +281,8 @@ M_DOM, M_PHONE, M_SMS = "authorizedDomains", "signIn.phoneNumber.testPhoneNumber
 
 def test_wiring():
     steps = [s.get("name") for s in STEPS]
-    check("order: validate, auth, gcloud, ensure",
-          steps == [VALIDATE, "Authenticate to GCP via WIF", "Set up gcloud", ENSURE], steps)
+    check("order: validate, auth, gcloud, ensure, remove the input file",
+          steps == [VALIDATE, "Authenticate to GCP via WIF", "Set up gcloud", ENSURE, "Remove the input file"], steps)
     check("job environment is the exact form of the page",
           JOB.get("environment") == "${{ inputs.environment != '' && inputs.environment || null }}", JOB.get("environment"))
     check("concurrency group, no cancel", DOC["concurrency"] == {"group": "ensure-firebase-auth-${{ inputs.gcp_project }}",
@@ -276,9 +301,18 @@ def test_wiring():
             check(f"'{s['name']}' declares shell: bash", s.get("shell") == "bash")
     for n in (VALIDATE, ENSURE):
         env = step(n).get("env", {})
-        check(f"'{n}' passes the secret through env", env.get("TEST_PHONE_NUMBERS") == "${{ secrets.test_phone_numbers }}", env)
         check(f"'{n}' passes inputs through env",
               env.get("GCP_PROJECT") == "${{ inputs.gcp_project }}", env)
+    env = step(VALIDATE).get("env", {})
+    check(f"'{VALIDATE}' passes the secret through env", env.get("TEST_PHONE_NUMBERS") == "${{ secrets.test_phone_numbers }}", env)
+    # G1: the secret reaches the first step only; gcloud and curl of the last step never inherit it
+    check("the last step is not given the secret", "TEST_PHONE_NUMBERS" not in step(ENSURE).get("env", {})
+          and "secrets." not in json.dumps(step(ENSURE)), step(ENSURE).get("env"))
+    check("the secret is named in exactly one step",
+          sum("secrets.test_phone_numbers" in json.dumps(s) for s in STEPS) == 1)
+    alw = [s for s in STEPS if s.get("if") == "always()"]
+    check("one final always() step removes the input file", len(alw) == 1 and STEPS[-1] is alw[0]
+          and "firebase-auth-input.json" in alw[0].get("run", "") and "rm " in alw[0]["run"], alw)
     check("ensure step takes dry_run through env", step(ENSURE).get("env", {}).get("DRY_RUN") == "${{ inputs.dry_run }}")
     outs = JOB["outputs"]
     check("job outputs come from the ensure step",
@@ -636,6 +670,91 @@ def test_19_failed_patch():
     secrets_absent("19", r)
 
 
+def test_20_lost_patch_answer():
+    for label, ov in (("no answer (timeout)", {"transport": True}), ("500", {"code": 500, "body": {"error": {"status": "INTERNAL"}}}),
+                      ("503", {"code": 503, "body": {"error": {"status": "UNAVAILABLE"}}})):
+        r = run(state=base_state(overrides=[dict({"method": "PATCH", "contains": "/config"}, **ov)]))
+        check(f"20: PATCH {label}: exit 1", r["rc"] == 1 and len(r["patches"]) == 1, r["out"])
+        check(f"20: PATCH {label}: changed is true (Google may have applied it)", r["outputs"].get("changed") == "true", r["outputs"])
+        check(f"20: PATCH {label}: says re-running is safe", "Re-running is safe." in r["out"], r["out"])
+    r = run(state=base_state(overrides=[{"method": "PATCH", "contains": "/config", "code": 403, "body": {"error": {"status": "PERMISSION_DENIED"}}}]))
+    check("20: PATCH 403 (refused, nothing written): changed stays false", r["rc"] == 1 and r["outputs"].get("changed") == "false", r["outputs"])
+
+
+READS = [("permission check", "POST", ":testIamPermissions", None, {}),
+         ("Firebase project", "GET", "/v1beta1/projects/%s" % P, None, {}),
+         ("web apps", "GET", "/webApps?pageSize", None, {}),
+         ("web app config", "GET", "/webApps/%s/config" % APP_ID, None, {}),
+         ("sign-in settings", "GET", "/v2/projects/%s/config" % P, False, {}),
+         ("Google provider", "GET", "defaultSupportedIdpConfigs/google.com", None, {"REQUIRED_PROVIDERS": "google.com"}),
+         ("read-back", "GET", "/v2/projects/%s/config" % P, True, {})]
+
+
+def test_21_failed_read_is_not_empty():
+    for what, method, frag, after, extra in READS:
+        for label, ov in (("curl exits non-zero", {"transport": True}), ("200 with an empty body", {"code": 200, "body": "@EMPTY"})):
+            o = {"method": method, "contains": frag}
+            if after is not None:
+                o["after_patch"] = after
+            r = run(env=base_env(**extra), state=base_state(overrides=[dict(o, **ov)]))
+            check(f"21: {what}, {label}: exit 1 with a could-not message, not an unexpected error",
+                  r["rc"] == 1 and "::error::" in r["out"] and "could not" in r["out"] and "unexpected" not in r["out"], r["out"])
+            check(f"21: {what}, {label}: {'the PATCH was sent' if after else 'no PATCH'}",
+                  len(r["patches"]) == (1 if after else 0), r["patches"])
+
+
+def test_22_readback_compares_codes():
+    r = run(state=base_state(patch_mode="wrong_code"))
+    check("22: same count, wrong code after the write: exit 1, test phone numbers named",
+          r["rc"] == 1 and "::error::read-back differs: " in r["out"] and "test phone numbers" in r["out"], r["out"])
+    secrets_absent("22", r)
+
+
+def test_23_google_provider_errors():
+    for code, body in ((403, {"error": {"status": "PERMISSION_DENIED"}}), (500, {"error": {"status": "INTERNAL"}}),
+                       (200, "@EMPTY")):
+        r = run(env=base_env(REQUIRED_PROVIDERS="google.com"),
+                state=base_state(overrides=[{"method": "GET", "contains": "google.com", "code": code, "body": body}]))
+        check(f"23: Google provider answers {code}: exit 1, could not read, not 'off'",
+              r["rc"] == 1 and "::error::could not read the Google provider (HTTP %d, " % code in r["out"]
+              and "is off" not in r["out"] and r["patches"] == [], r["out"])
+    r = run(env=base_env(REQUIRED_PROVIDERS="google.com"),
+            state=base_state(overrides=[{"method": "GET", "contains": "google.com", "code": 404, "body": {"error": {"status": "NOT_FOUND"}}}]))
+    check("23: Google provider answers 404: it is off", r["rc"] == 1 and "sign-in provider google.com is off" in r["out"], r["out"])
+
+
+CRASH = {"signIn": "x", "authorizedDomains": []}
+
+
+def test_24_files():
+    r = run()
+    check("24: the input file has mode 600", r["input_mode"] == "0o600", r["input_mode"])
+    check("24: success: no file left in the run folder, RUNNER_TEMP or the work folder", r["left"] == [], r["left"])
+    check("24: success: the work folder is gone", r["dirs_left"] == [], r["dirs_left"])
+    bad = {"method": "PATCH", "contains": "/config", "code": 400, "body": {"error": {"status": "INVALID_ARGUMENT"}}}
+    for label, r in (("failed run", run(state=base_state(overrides=[bad]))), ("crash", run(state=base_state(config=CRASH))),
+                     ("dry run", run(env=base_env(DRY_RUN="true")))):
+        check(f"24: {label}: no file left", r["left"] == [] and r["dirs_left"] == [], (r["left"], r["dirs_left"]))
+        for v in list(NUMS) + list(NUMS.values()):
+            check(f"24: {label}: '{v[:4]}...' is in no file left", v not in r["leftover"])
+    r = run(only_validate=True)
+    check("24: the login failed after the first step: the always() step removes the file",
+          r["left"] == [] and r["cleanup"] is not None and r["cleanup"].returncode == 0, (r["left"], r["cleanup"]))
+    r = run(env=base_env(TEST_PHONE_NUMBERS=json.dumps({"+16505550100": "12345"})))
+    check("24: refused secret: no file written", r["rc"] == 1 and r["left"] == [], r["left"])
+
+
+def test_25_error_text():
+    r = run(state=base_state(config=CRASH))
+    check("25: unexpected error: only the type name, exact line",
+          "::error::unexpected AttributeError. Re-running is safe." in r["out"].splitlines(), r["out"])
+    check("25: unexpected error: the exception's own text is not printed",
+          "attribute" not in r["all"] and "has no" not in r["all"], r["all"][:300])
+    r = run(state=base_state(overrides=[{"method": "GET", "contains": "/webApps?pageSize", "transport": True}]))
+    check("25: curl's own error text is not printed", "CURL-ERR-TEXT-55" not in r["all"] and "timed out" not in r["all"], r["all"][:300])
+    check("25: the failure is still named", "::error::could not read the web apps (HTTP 000, UNKNOWN)" in r["out"], r["out"])
+
+
 def main():
     test_wiring()
     test_1_to_4()
@@ -650,6 +769,12 @@ def main():
     test_17_uppercase()
     test_18_allow_by_default()
     test_19_failed_patch()
+    test_20_lost_patch_answer()
+    test_21_failed_read_is_not_empty()
+    test_22_readback_compares_codes()
+    test_23_google_provider_errors()
+    test_24_files()
+    test_25_error_text()
     print(f"ensure-firebase-auth: {RAN} checks run, {len(FAILURES)} failed")
     if RAN == 0 or FAILURES:
         sys.exit(1)

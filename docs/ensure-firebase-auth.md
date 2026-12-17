@@ -61,6 +61,13 @@ masked before anything else runs, stay out of command lines (the request body go
 and a response body is never echoed, not even on an error: only the HTTP code and Google's
 `error.status` are. The log and summary show counts only. A bad entry is named by position, counted from 1.
 
+**The numbers sit on the runner's disk for a short time.** The first step writes the checked numbers and codes to
+a file in `RUNNER_TEMP` (mode 600) for the last step. The secret itself reaches only the first step, not the
+last one. The file is removed by the last step, and by a final step that runs `always()`, so also when the login
+fails or the run is cancelled. While it exists, the two Google actions (login, gcloud set-up) run on the same
+machine. The runner is a throwaway machine. The last step also removes its own work folder and every response
+file.
+
 **A test code must not occur inside an output.** The codes are masked, and GitHub drops a job output that
 contains a masked value. So a code `123456` would silently empty an `app_id` that happens to hold those six
 digits. The run checks every output against every number and code **before it writes**, and refuses:
@@ -165,7 +172,7 @@ caller passes them on.
 | `project_id` | `projectId` |
 | `app_id` | `appId` |
 | `messaging_sender_id` | `messagingSenderId` |
-| `changed` | `true` if the run wrote anything, else `false` |
+| `changed` | `true` if the run wrote anything, else `false`. It is also `true` when the `PATCH` was sent and its answer was lost (a timeout, no answer, or a 5xx), because Google may have applied it: the run then exits 1 and says so |
 
 An empty one of the first five fails the run: `web app config has no <field>`. On a dry run they are
 returned too. They must not be masked: GitHub drops a job output that contains a masked value.
@@ -208,6 +215,12 @@ by the first real run:
   read-back fails; it never passes quietly;
 - which HTTP code answers for a project where Firebase or Authentication was never started. The workflow
   treats `404` as "not started" and any other failure as "could not read", naming the code;
+- that Google returns `signIn.phoneNumber.testPhoneNumbers` to this role at all. Google hides some fields
+  from some roles (it does so for hash settings), and the discovery text does not say this one is shown. A
+  missing field reads as "no numbers". With `allow_no_test_numbers: true` the run would then print
+  `unchanged test phone numbers: 0` while numbers are live. In every other case the read-back fails, it
+  does not pass. Check once by hand: set one number, run, and see that the next dry run prints
+  `unchanged test phone numbers: 1`;
 - the limit of 10 test numbers, and the console's button names;
 - that a secret held only in the calling repo's environment reaches this workflow when passed by name. GitHub
   documents it; the [proof run](deploy-cloud-run.md#the-proof-run) settles it earlier than the first real run.
@@ -277,4 +290,14 @@ extract it and run it against a fake `curl` and `gcloud` that record every call.
     and a bad region in one run print three lines.
 17. `Stage-App.example.com`: refused, not lowered.
 18. Live SMS policy `allowByDefault` with two blocked regions: the plan line above, and the `PATCH` sets none.
-19. A failed `PATCH`: exit 1, code and status shown, `changed` is `false`, the response body appears nowhere.
+19. A failed `PATCH` (a 4xx): exit 1, code and status shown, `changed` is `false`, the response body appears nowhere.
+20. A `PATCH` that times out or answers 5xx: exit 1, `changed` is `true`.
+21. A read that fails is never an empty result: a curl that exits non-zero, or a 200 with an empty body, stops the
+    run for each read (project, permissions, apps, app config, settings, Google provider, read-back).
+22. A read-back where the count matches but a code differs: exit 1, `test phone numbers` named.
+23. A Google provider read that answers 403, 500 or an empty 200: `could not read the Google provider ...`, exit 1.
+    A 404: the provider is off.
+24. The input file has mode 600; after success, after a failed run and after a crash no file holding a number or
+    code remains (run folder, `RUNNER_TEMP` and the work folder). When only the first step ran and the login
+    failed, the final `always()` step removes the file.
+25. An unexpected error prints only its type name; curl's own error text is never printed.
