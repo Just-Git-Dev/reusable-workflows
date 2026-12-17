@@ -218,11 +218,17 @@ tok = cfg.split("Bearer ")[1].split('"')[0] if "Bearer " in cfg else "none"
 ident = tok[4:] if tok.startswith("tok-") else tok
 with open(d / "calls", "a") as f:
     f.write(f"{ident}|curl {method} {url} {data}\n")
+with open(d / "argv", "a") as f:
+    f.write(" ".join(a) + "\n")
 rules = json.loads((d / "rules.json").read_text()) if (d / "rules.json").exists() else []
 code, body = 200, None
 for r in rules:
     if r["u"] in url and r.get("m", method) == method:
-        if "code" in r: code, body = r["code"], r.get("body", {"error": {"code": r["code"]}})
+        if "rc" in r:
+            if wfmt: sys.stdout.write("000")
+            sys.exit(r["rc"])
+        if "raw" in r: code, body = 200, r["raw"]
+        elif "code" in r: code, body = r["code"], r.get("body", {"error": {"code": r["code"]}})
         elif "deny" in r: body = ("deny", r["deny"])
         break
 if body is None or isinstance(body, tuple):
@@ -236,7 +242,7 @@ if body is None or isinstance(body, tuple):
         body = {"projectNumber": "123456"}
     else:
         body = {}
-if outf: open(outf, "w").write(json.dumps(body))
+if outf: open(outf, "w").write(body if isinstance(body, str) else json.dumps(body))
 if wfmt: sys.stdout.write(str(code))
 sys.exit(0)
 '''.replace("APP_SA", repr(APP_SA)).replace("IMAGE", repr("asia-southeast1-docker.pkg.dev/proj-1/repo-a/app:1"))
@@ -353,6 +359,7 @@ def run_chain(plan, env=None, *, creds="file", rules=None, probe=(), fail_update
         res = {"calls": [l.replace(str(tmp), "$T") for l in (tmp / "calls").read_text().splitlines() if l],
                "executed": executed,
                "rc": rc, "out": out, "missing": None}
+        res["argv"] = (tmp / "argv").read_text() if (tmp / "argv").exists() else ""
         res["probe"] = {rel: (tmp / rel).exists() for rel in probe}
         res["first_exists"] = first.exists()
         return res
@@ -703,6 +710,16 @@ def wiring_cases():
     rix = lambda n: rn.index(n) if n in rn else -1
     check("key pair order: first login < setup < second login < check < key generation",
           0 <= rix("Authenticate to GCP via WIF") < rix("Set up gcloud") < rix(LOGIN_STEP) < rix(CHECK_STEP) < rix(GEN), rn)
+    # X1: without project_id the auth action takes the project from the account's e-mail and exports it as
+    # GCP_PROJECT, which beats the job-level value for every later step. Model that rule for an account that
+    # belongs to another project than gcp_project: the project the later steps see must be gcp_project.
+    first = rs.get("Authenticate to GCP via WIF", {})
+    pid = first.get("with", {}).get("project_id")
+    seen = "proj-1" if pid == "${{ inputs.gcp_project }}" else "other-proj"   # account e-mail is @other-proj
+    check("key pair X1: the first login passes project_id: gcp_project (an account of another project cannot "
+          "move GCP_PROJECT)", seen == "proj-1", first.get("with"))
+    check("key pair X1: the second login exports nothing, so it cannot move the project either",
+          str(rs.get(LOGIN_STEP, {}).get("with", {}).get("export_environment_variables")).lower() == "false")
     rlogin = rs.get(LOGIN_STEP, {})
     check("key pair: second login uses the same auth SHA, export_environment_variables: false, id runlogin",
           rlogin.get("uses") == rs["Authenticate to GCP via WIF"]["uses"] and rlogin.get("id") == "runlogin"
@@ -828,9 +845,173 @@ def prefix_cases():
           ea)
 
 
+# --- the fix round (critic W2h: S1 to S4, M1 to M3, M6, and the curl rule) --------------------------
+
+def svc_rules(**bodies):
+    """GET rules for services: svc_rules(**{'svc-a': body, 'svc-b': body})."""
+    return [{"m": "GET", "u": f"services/{n}", "code": 200, "body": b} for n, b in bodies.items()]
+
+
+def svc_body(*images, sa=APP_SA):
+    t = {"containers": [{"image": i} for i in images]}
+    if sa:
+        t["serviceAccount"] = sa
+    return {"template": t}
+
+
+AR_A = "asia-southeast1-docker.pkg.dev/proj-1/repo-a/app:1"
+
+
+def run_body_alone(body, env, files=()):
+    with tempfile.TemporaryDirectory() as t:
+        for f in files:
+            (Path(t) / f).write_text("x")
+        e = dict(os.environ, **{k: v.replace("$T", t) for k, v in env.items()})
+        p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body], capture_output=True,
+                           text=True, env=e, cwd=t)
+        return p.returncode, p.stdout + p.stderr, {f: (Path(t) / f).exists() for f in files}
+
+
+def fix_round_cases():
+    print("\nS1: the wrapper refuses the new inputs while the action pin is the old one (case 9a)")
+    sdoc = yaml.safe_load(SYNC.read_text())
+    steps = sdoc["jobs"]["sync"]["steps"]
+    first = steps[0]
+    body = first.get("run") or ""
+    check("wrapper: the refusing step is the first step of the job, before the action (so before any login)",
+          "uses" not in first and steps[1].get("id") == "sync" and first.get("shell") == "bash", first.get("name"))
+    check("wrapper: it runs only when either new input is set, and gets them through env, not in the body",
+          first.get("if") == "inputs.run_service_account != '' || inputs.secret_name_prefix != ''"
+          and "${{" not in body, first.get("if"))
+    msg = ("::error::run_service_account or secret_name_prefix is set, but this copy of the workflow still calls "
+           "the action of v8.1.0, which does not have it. Use a release tag, or call the composite action by its "
+           "commit. Nothing was done.")
+    e = first.get("env", {})
+    check("wrapper: the step env carries both inputs, as RUN_SERVICE_ACCOUNT and SECRET_NAME_PREFIX",
+          e == {"RUN_SERVICE_ACCOUNT": "${{ inputs.run_service_account }}",
+                "SECRET_NAME_PREFIX": "${{ inputs.secret_name_prefix }}"}, e)
+    sa_k, px_k = ["RUN_SERVICE_ACCOUNT"], ["SECRET_NAME_PREFIX"]
+    base = {k: "" for k in (sa_k + px_k)}
+    for label, setv, ver, want_rc in (
+            ("run_service_account set, stamp v8.1.0", {sa_k[0]: RUN_SA}, "v8.1.0", 1),
+            ("secret_name_prefix set, stamp v8.1.0", {px_k[0]: "STAGE_"}, "v8.1.0", 1),
+            ("both set, stamp v8.1.0", {sa_k[0]: RUN_SA, px_k[0]: "STAGE_"}, "v8.1.0", 1),
+            ("run_service_account set, stamp v8.2.0", {sa_k[0]: RUN_SA}, "v8.2.0", 0),
+            ("secret_name_prefix set, stamp v9.0.0", {px_k[0]: "STAGE_"}, "v9.0.0", 0)):   # neither set: the step's if: skips it (asserted above)
+        rc, o, _ = run_body_alone(body, {**base, **setv, "WORKFLOW_VERSION": ver})
+        ok = rc == want_rc and ((msg in o) if want_rc else "::error::" not in o)
+        check(f"wrapper step, {label}: exit {want_rc}", ok, o)
+    check("wrapper: the workflow's own stamp line is still the single WORKFLOW_VERSION the step reads",
+          re.fullmatch(r"v\d+\.\d+\.\d+", str(sdoc["env"]["WORKFLOW_VERSION"])) is not None, sdoc.get("env"))
+
+    print("\nS2, M6 and the curl rule: an answer that cannot be read is a failed read (case 9b)")
+    CNT = lambda r: not any("versions add" in c for c in r["calls"])
+    bad = {
+        "curl exits non-zero (HTTP 000)": [{"m": "POST", "u": "services/svc-a:testIamPermissions", "rc": 7}],
+        "200 with an empty body, permission check": [{"m": "POST", "u": "services/svc-a:testIamPermissions", "raw": ""}],
+        "200 with an empty body, project permission check": [{"m": "POST", "u": "v1/projects/proj-1:testIamPermissions", "raw": ""}],
+        "200 with an empty body, service read": [{"m": "GET", "u": "services/svc-a", "raw": ""}],
+        "200 with a body that is not JSON": [{"m": "POST", "u": "services/svc-a:testIamPermissions", "raw": "<html>"}],
+        "200 with a JSON list": [{"m": "POST", "u": "services/svc-a:testIamPermissions", "raw": "[]"}],
+        "200 with JSON null": [{"m": "POST", "u": "services/svc-a:testIamPermissions", "raw": "null"}],
+        "service read is not JSON": [{"m": "GET", "u": "services/svc-a", "raw": "<html>"}],
+    }
+    for label, rules in bad.items():
+        for plan_label, plan_fn in (("sync", sync_plan), ("key pair", rotate_plan)):
+            r = run_chain(plan_fn(run_sa=True), SA_ENV, rules=rules)
+            check(f"{plan_label}, {label}: exit 1, 'could not check', nothing written",
+                  r["rc"] == 1 and "::error::could not check run_service_account" in r["out"]
+                  and "Nothing was written." in r["out"] and CNT(r), r["out"])
+    r = run_chain(sync_plan(run_sa=True), SA_ENV, rules=[{"u": "googleapis.com", "raw": ""}])
+    check("every answer empty: exit 1, not 0", r["rc"] == 1 and CNT(r), r["out"])
+    r = run_chain(sync_plan(run_sa=True), SA_ENV, rules=[{"u": "googleapis.com", "rc": 6}])
+    check("curl failing on every call: exit 1, HTTP 000 named", r["rc"] == 1 and "(HTTP 000)" in r["out"], r["out"])
+    nosa = svc_rules(**{"svc-a": svc_body(AR_A, sa=None), "svc-b": svc_body(AR_A)})
+    for label, crm in (("without projectNumber", {}), ("empty body", ""), ("projectNumber empty", {"projectNumber": ""})):
+        rules = nosa + [{"m": "GET", "u": "cloudresourcemanager", "code": 200, "body": crm}]
+        if crm == "":
+            rules[-1] = {"m": "GET", "u": "cloudresourcemanager", "raw": ""}
+        r = run_chain(sync_plan(run_sa=True), SA_ENV, rules=rules)
+        check(f"service with no account, project read answers 200 {label}: exit 1, 'could not check'",
+              r["rc"] == 1 and "could not check run_service_account" in r["out"] and CNT(r), r["out"])
+
+    print("\nM2, m16: each call has a time limit and a retry; the token is never on curl's command line")
+    r = run_chain(sync_plan(run_sa=True), SA_ENV)
+    lines = [l for l in r["argv"].splitlines() if l]
+    check("every curl call carries --max-time and --retry", lines and all("--max-time" in l and "--retry" in l for l in lines),
+          lines[:2])
+    check("no curl call has the token on its command line (GET and POST)", lines and "tok-" not in r["argv"]
+          and "Bearer" not in r["argv"], r["argv"][:200])
+    check("... and the GET and the POST forms both ran", any("-X GET" in l for l in lines) and any("-X POST" in l for l in lines),
+          lines[:3])
+
+    print("\nM3: services_csv with no name")
+    for csv in (" , ", ",", " "):
+        r = run_chain(sync_plan(run_sa=True), {**SA_ENV, "SERVICES_CSV": csv})
+        check(f"services_csv {csv!r}: exit 1 with its message, nothing written",
+              r["rc"] == 1 and "::error::services_csv holds no service name. Nothing was written." in r["out"]
+              and CNT(r), r["out"])
+    r = run_chain(rotate_plan(run_sa=True), {**SA_ENV, "SERVICES_CSV": " , ", "BOOTSTRAP": "true"})
+    check("bootstrap true with no service name: a warning (the roll does the same), not an error",
+          "::error::services_csv" not in r["out"] and "::warning::services_csv holds no service name" in r["out"], r["out"])
+
+    print("\nS3, m3, m4, m12, m13: which images and accounts are asked about (case 9c)")
+    notice = lambda img, svc: f"::notice::image {img} of service {svc} is not checked: not an Artifact Registry host the check reads."
+    for img in ("gcr.io/some-proj/app:1", "us.gcr.io/some-proj/app:1", "eu.gcr.io/some-proj/app:1",
+                "asia.gcr.io/some-proj/app:1", "docker.io/library/nginx:1"):
+        r = run_chain(sync_plan(run_sa=True), SA_ENV, rules=svc_rules(**{n: svc_body(img) for n in ("svc-a", "svc-b")}))
+        check(f"image {img}: a notice naming it, no registry call, exit 0",
+              r["rc"] == 0 and notice(img, "svc-a") in r["out"] and notice(img, "svc-b") in r["out"]
+              and not any("repositories" in c for c in r["calls"]), r["out"])
+    r = run_chain(sync_plan(run_sa=True), SA_ENV, rules=svc_rules(**{n: svc_body("us-docker.pkg.dev/cloudrun/container/hello") for n in ("svc-a", "svc-b")}))
+    check("Google's public sample: no registry call, no notice", not any("repositories" in c for c in r["calls"])
+          and "::notice::" not in r["out"], r["out"])
+    r = run_chain(sync_plan(run_sa=True), SA_ENV, rules=svc_rules(**{n: svc_body("europe-west1-docker.pkg.dev/cloudrun/container/hello") for n in ("svc-a", "svc-b")}))
+    check("a project called cloudrun in another location is asked about",
+          len([c for c in r["calls"] if "projects/cloudrun/locations/europe-west1/repositories/container" in c]) == 1, r["calls"])
+    two = "asia-southeast1-docker.pkg.dev/proj-1/repo-b/app:1"
+    r = run_chain(sync_plan(run_sa=True), SA_ENV, rules=svc_rules(**{n: svc_body(AR_A, two) for n in ("svc-a", "svc-b")}))
+    rc_ = [c for c in r["calls"] if "repositories" in c]
+    check("two containers: both images' repositories are asked about, each once for both services",
+          len(rc_) == 2 and any("repo-a" in c for c in rc_) and any("repo-b" in c for c in rc_), rc_)
+    other = "asia-southeast1-docker.pkg.dev/proj-9/repo-a/app:1"
+    r = run_chain(sync_plan(run_sa=True), SA_ENV, rules=svc_rules(**{"svc-a": svc_body(AR_A, other), "svc-b": svc_body(AR_A)}))
+    rc_ = [c for c in r["calls"] if "repositories" in c]
+    check("the same repository name in two projects: asked twice",
+          len(rc_) == 2 and any("projects/proj-9/" in c for c in rc_) and any("projects/proj-1/" in c for c in rc_), rc_)
+    sa2 = "other-sa@proj-1.iam.gserviceaccount.com"
+    r = run_chain(sync_plan(run_sa=True), SA_ENV, rules=svc_rules(**{"svc-a": svc_body(AR_A), "svc-b": svc_body(AR_A, sa=sa2)}))
+    check("actAs is asked for the account of every service, not only the first",
+          any(f"serviceAccounts/{APP_SA}:test" in c for c in r["calls"])
+          and any(f"serviceAccounts/{sa2}:test" in c for c in r["calls"]), r["calls"])
+
+    print("\nm18: the sync action never runs its check in bootstrap mode")
+    chk = [s for s in yaml.safe_load((ACTION / "action.yml").read_text())["runs"]["steps"] if s.get("name") == CHECK_STEP][0]
+    check("action.yml: the check step's BOOTSTRAP is the literal 'false'", chk["env"].get("BOOTSTRAP") == "false", chk["env"])
+    r = run_chain(sync_plan(run_sa=True), {**SA_ENV, "BOOTSTRAP": chk["env"].get("BOOTSTRAP", "true")},
+                  rules=[{"m": "GET", "u": "services/svc-a", "code": 404}])
+    check("a missing service with the action's BOOTSTRAP value: an error, not a warning",
+          r["rc"] == 1 and "::error::service svc-a not found" in r["out"], r["out"])
+
+    print("\nS4: the undo step's condition is read from the file, not re-implemented")
+    rb = rotate_steps().get(ROLLBACK, {})
+    want = ("failure() && inputs.dry_run == false && steps.new_version.outputs.new_version != '' "
+            "&& steps.cur.outputs.current_version != '' && steps.roll.outcome != 'success'")
+    check("key pair: the undo step's if: is the spec's text, whole", " ".join(str(rb.get("if", "")).split()) == want, rb.get("if"))
+    check("key pair: the roll step has id roll and the undo step runs after it",
+          rotate_steps().get(ROLL, {}).get("id") == "roll" and rotate_order().index(ROLLBACK) > rotate_order().index(ROLL))
+
+    print("\nM1: the clean-up removes only a gha-creds-*.json file (real file, no /etc/hosts)")
+    cb = body_of(sync_steps().get(CLEAN_STEP))
+    rc, o, ex = run_body_alone(cb, {"RUN_CREDENTIALS_FILE": "$T/precious.txt"}, files=["precious.txt"])
+    check("a file with another name is kept, with a warning", rc == 0 and ex["precious.txt"] and "::warning::not removing" in o, o)
+    rc, o, ex = run_body_alone(cb, {"RUN_CREDENTIALS_FILE": "$T/gha-creds-ab.json"}, files=["gha-creds-ab.json"])
+    check("control: a gha-creds-ab.json file is removed", rc == 0 and not ex["gha-creds-ab.json"], o)
+
+
 def main():
     for fn in (unset_cases, split_cases, missing_file_cases, check_table_cases, cleanup_cases, wiring_cases,
-               identical_cases, prefix_cases):
+               identical_cases, prefix_cases, fix_round_cases):
         fn()
     print(f"\n{CASES} checks ran, {len(FAILURES)} failed")
     if CASES == 0:

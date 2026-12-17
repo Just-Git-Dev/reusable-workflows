@@ -83,8 +83,12 @@ Only with `run_service_account`, on a dry run too, and before a secret version i
 | reading the service's image again | `artifactregistry.repositories.downloadArtifacts` | the registry repository of each container's image, **in whatever project it is** |
 
 The last two are there because a roll creates a new revision, and Cloud Run then checks the account
-that asked for it. Images outside Artifact Registry, and Google's public samples under
-`us-docker.pkg.dev/cloudrun/`, are not checked.
+that asked for it. Google's public samples under `us-docker.pkg.dev/cloudrun/` are not checked. Images
+outside Artifact Registry are not checked either, and neither are `gcr.io` hosts (`gcr.io`, `us.gcr.io`,
+`eu.gcr.io`, `asia.gcr.io`): they can be Artifact Registry repositories, but the check does not map them.
+Each such image is named in a `::notice::`, so the gap is visible and not silent:
+`::notice::image <image> of service <name> is not checked: not an Artifact Registry host the check reads.`
+If the account cannot read that image, the roll fails after the secret was written.
 
 The check asks Google's `testIamPermissions`, and prints every gap before it stops. Nothing has been
 written:
@@ -92,6 +96,21 @@ written:
 - `::error::run_service_account <account> lacks <permissions> on <resource>. Nothing was written.`
 - `::error::could not check run_service_account <account> on <resource> (HTTP <code>). Nothing was written.`
 - `::error::service <name> not found in <project>/<region>. Nothing was written.`
+
+An answer that cannot be read is a failed read, never "nothing missing". Each of these gives the second line
+above (`could not check`; the code reads `HTTP 000` when `curl` failed, and `HTTP 200, answer not readable`
+for the two 200 cases), and the run stops with nothing written:
+
+- `curl` itself fails (no connection, timeout): the code shown is `000`.
+- HTTP 200 with an empty body, or with a body that is not a JSON object.
+- The project read answers 200 without a `projectNumber`, for a service that names no account of its own.
+
+Each call has a 30 second limit and is retried twice on a transient answer (408, 429, 5xx), so one hiccup
+does not stop the run, and a hang cannot last to the job limit.
+
+`services_csv` with no service name in it (for example `" , "`) stops the check:
+`::error::services_csv holds no service name. Nothing was written.` With `bootstrap: true` (key pair only) it
+is a `::warning::`, as the roll treats it.
 
 Needs these APIs on in the project: Cloud Run, IAM, Cloud Resource Manager, Artifact Registry.
 
@@ -125,6 +144,9 @@ staging run with a missing `DB_PASSWORD` could ship production's. With the prefi
 - It needs `payload_source: environment`. With `caller` the caller already names each secret itself, so
   the run is refused: `::error::secret_name_prefix needs payload_source: environment.`
 - `remove_keys` always takes bundle names, without the prefix.
+- Prefixes can overlap between runs: prefix `STAGE_` with the key `EU_DB`, and prefix `STAGE_EU_` with the key
+  `DB`, both read the secret `STAGE_EU_DB`. Within one run two keys cannot collide. Keep the prefixes and
+  key names of one repository from overlapping this way.
 - It does not stop a repository- or organisation-level `STAGE_DB_PASSWORD` from being read. Keep the
   prefixed names in the environment only.
 
@@ -454,6 +476,22 @@ change, and they are chosen entirely by the caller:
          "FILE_STORAGE_SECRET_KEY": ${{ toJSON(secrets.S3_SECRET_ACCESS_KEY) }}}
 ```
 
+## Trying the new inputs before the release
+
+`run_service_account` and `secret_name_prefix` exist only in the action of the release that adds them. The
+wrapper workflow calls the action by a pinned commit, and the pin moves only at release. So a branch or a
+commit of the wrapper still calls the older action, which does not know these inputs and would ignore them
+with only a warning: the single login would make every Cloud Run call, no check would run, and a secret
+could be read from the unprefixed name.
+
+To stop that, the wrapper has a first step that runs when either input is set and the workflow's own version
+stamp is still `v8.1.0` (the release that does not have them):
+
+`::error::run_service_account or secret_name_prefix is set, but this copy of the workflow still calls the action of v8.1.0, which does not have it. Use a release tag, or call the composite action by its commit. Nothing was done.`
+
+It runs before any login. With both inputs empty the step is skipped. Release note: never trial these inputs
+through the wrapper before the tag; call the composite action by its commit SHA.
+
 ## Notes
 
 - Payload values must be JSON strings. Numbers and booleans are rejected up
@@ -484,6 +522,14 @@ Two logins:
 7. A dry run performs the check too.
 8. The second credentials file is gone after success, after a failed check and after a failed roll.
 9. The wrapper workflow passes both new inputs on, and its other inputs are unchanged.
+9a. The wrapper, with either new input set and the stamp `v8.1.0`: its first step fails with the message above,
+    before any login. With the stamp at another version, or both inputs empty: the step does not stop the run.
+9b. An answer that cannot be read stops the run with `could not check` and nothing written: `curl` exiting
+    non-zero, HTTP 200 with an empty body, with a body that is not an object, and a project read without a
+    `projectNumber`. `services_csv: " , "` stops with its message.
+9c. Every `gcr.io` host image gets a notice and no registry call. A `cloudrun` project outside `us-docker` is
+    still checked. Every container of a service is checked, one repository once per project, location and
+    name. The actAs check runs for every service. A bearer token is never on `curl`'s command line.
 
 Prefix:
 

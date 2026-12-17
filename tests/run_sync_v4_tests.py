@@ -746,7 +746,10 @@ def wrapper_cases():
     calls = [s for s in steps if WRAPPER_USES.match(s.get("uses", ""))]
     check("the wrapper job calls the action by its REMOTE vX.Y.Z ref (a ./ ref resolves to the caller)",
           len(calls) == 1, [s.get("uses") for s in steps])
-    check("the wrapper job has no inline run: steps", not any("run" in s for s in steps))
+    # The one inline step is the v8.2.0 refusal of the new inputs while the action pin is v8.1.0 (it goes
+    # away for good only when a later release drops it); any other inline run: is still a failure.
+    check("the wrapper job has no inline run: steps but the refusal of the new inputs",
+          [s["name"] for s in steps if "run" in s] == ["Refuse the new inputs while the action pin is v8.1.0"])
     raw = SYNC.read_text()
     m, ver = WRAPPER_RAW.search(raw), re.search(r"^  WORKFLOW_VERSION: (v\d+\.\d+\.\d+)$", raw, re.M)
     check("the action ref is `@<40 hex>  # <WORKFLOW_VERSION>` on the raw line (a tag name fails)",

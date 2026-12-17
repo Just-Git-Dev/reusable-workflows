@@ -121,6 +121,10 @@ here, with two differences:
   [Two logins](sync-bundle-key.md#two-logins-run_service_account). Both accounts must accept a login from
   the calling job's environment. While the action runs, a second `gha-creds-*.json` file sits in the
   workspace; the action deletes it in its last step, on failure too.
+- **Trial the two new inputs on the action by its commit SHA, not through the wrapper workflow.** The wrapper
+  pins the action of the last release until the next release moves the pin; the wrapper therefore stops a run
+  that sets either input while it still carries the older stamp. See
+  [Trying the new inputs before the release](sync-bundle-key.md#trying-the-new-inputs-before-the-release).
 - **A key that only a rotator writes needs no listing.** `secret_keys_file` only names the keys to
   read from the job's secrets, and the sync keeps every bundle key it was not given, so a
   rotator-owned key stays. See

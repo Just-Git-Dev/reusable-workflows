@@ -49,11 +49,16 @@ api() {
   : > "$RESP"
   if [ -n "${3:-}" ]; then
     API_CODE=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
-      | curl -sS -K - -X "$1" -H 'Content-Type: application/json' --data "$3" \
+      | curl -sS --max-time 30 --retry 2 -K - -X "$1" -H 'Content-Type: application/json' --data "$3" \
           -o "$RESP" -w '%{http_code}' "$2") || API_CODE=000
   else
     API_CODE=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
-      | curl -sS -K - -X "$1" -o "$RESP" -w '%{http_code}' "$2") || API_CODE=000
+      | curl -sS --max-time 30 --retry 2 -K - -X "$1" -o "$RESP" -w '%{http_code}' "$2") || API_CODE=000
+  fi
+  # A 200 whose body is not a JSON object (empty, text, a list, null) is a failed read, never "nothing
+  # missing": the code is changed so the callers' "not 200" branch stops the run and prints it.
+  if [ "$API_CODE" = "200" ] && ! jq -e 'type == "object"' "$RESP" > /dev/null 2>&1; then
+    API_CODE="200, answer not readable"
   fi
 }
 
@@ -87,10 +92,12 @@ check_perms "$CRM" "projects/${GCP_PROJECT}" \
 PROJECT_NUMBER=""
 SEEN_REPOS=" "
 IFS=',' read -ra SERVICES <<< "$SERVICES_CSV"
+NAMED=0
 for svc in "${SERVICES[@]}"; do
   svc="${svc#"${svc%%[![:space:]]*}"}"   # ltrim
   svc="${svc%"${svc##*[![:space:]]}"}"   # rtrim
   [ -z "$svc" ] && continue
+  NAMED=$((NAMED + 1))
   SVC_URL="https://run.googleapis.com/v2/projects/${GCP_PROJECT}/locations/${GCP_REGION}/services/${svc}"
   SVC_LABEL="projects/${GCP_PROJECT}/locations/${GCP_REGION}/services/${svc}"
   api GET "$SVC_URL"
@@ -123,6 +130,10 @@ for svc in "${SERVICES[@]}"; do
         ERRORS=$((ERRORS + 1))
       else
         PROJECT_NUMBER=$(jq -r '.projectNumber // ""' "$RESP")
+        if [ -z "$PROJECT_NUMBER" ]; then
+          echo "::error::could not check run_service_account ${RUN_SERVICE_ACCOUNT} on projects/${GCP_PROJECT} (HTTP 200, answer not readable). Nothing was written."
+          ERRORS=$((ERRORS + 1))
+        fi
       fi
     fi
     [ -n "$PROJECT_NUMBER" ] && SVC_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
@@ -143,9 +154,23 @@ for svc in "${SERVICES[@]}"; do
       res="projects/${proj}/locations/${loc}/repositories/${repo}"
       check_perms "https://artifactregistry.googleapis.com/v1/${res}" "$res" \
         artifactregistry.repositories.downloadArtifacts
+    else
+      # gcr.io hosts can be Artifact Registry repositories, but the check does not map them: say so.
+      echo "::notice::image ${img} of service ${svc} is not checked: not an Artifact Registry host the check reads."
     fi
   done <<< "$IMAGES"
 done
+
+# The roll refuses an empty list after the write: stop here, before it. Bootstrap mode lets the roll
+# continue with a warning, so the check does the same.
+if [ "$NAMED" -eq 0 ]; then
+  if [ "${BOOTSTRAP:-false}" = "true" ]; then
+    echo "::warning::services_csv holds no service name."
+  else
+    echo "::error::services_csv holds no service name. Nothing was written."
+    ERRORS=$((ERRORS + 1))
+  fi
+fi
 
 if [ "$ERRORS" -gt 0 ]; then
   echo "run_service_account ${RUN_SERVICE_ACCOUNT}: ${ERRORS} gap(s) in ${EXAMINED} resource(s) examined. Stopping before any write."

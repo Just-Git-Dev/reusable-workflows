@@ -61,6 +61,9 @@ Only what is particular to this workflow:
 - Every step that calls Cloud Run gets both `RUN_SERVICE_ACCOUNT` and `RUN_CREDENTIALS_FILE`, and fails with the
   sync's message when the account is set and the file is missing.
 - The second login and the check come right after the first login, **before** a key is generated.
+- The first login passes `project_id: ${{ inputs.gcp_project }}`. Without it the auth action takes the project
+  from the account's e-mail and exports it as `GCP_PROJECT`, which beats the job's own value for every later
+  step: the key would be rotated in the account's project, not the caller's. The second login exports nothing.
 - "Every Cloud Run call" includes the reads in the step that rolls the secret back after a failed roll.
   That step's secret calls stay with `service_account`.
 - With `bootstrap: true`, a service that does not exist yet is skipped by the check with a
@@ -206,6 +209,13 @@ In `tests/run_two_logins_tests.py`, shared with [sync-bundle-key](sync-bundle-ke
 5. `bootstrap: true` and a service that does not exist: a warning, and the run goes on. Another gap on the same
    run still stops it. `bootstrap: false`: `not found`, exit 1.
 6. The roll and keep-set bodies are identical to the sync's, `run_gcloud` included.
+6b. The first login passes `project_id` as `gcp_project` (an account of another project cannot move `GCP_PROJECT`).
+6a. The check body is identical to the sync's too, so it has the same rules for an answer that cannot be read
+    (`curl` failing, HTTP 200 with an empty body or a body that is not an object, a project read without a
+    `projectNumber`), for `gcr.io` images, and for an empty `services_csv`. The undo step's condition is the
+    text `failure() && inputs.dry_run == false && steps.new_version.outputs.new_version != '' &&
+    steps.cur.outputs.current_version != '' && steps.roll.outcome != 'success'` (the test reads it from the
+    file and compares it whole, so an inverted test cannot pass).
 7. The job's `environment:` is the expression in
    [Running in an environment](#running-in-an-environment-environment), character for character. Empty: the job
    has no environment, as today. Set: the job runs in it.
