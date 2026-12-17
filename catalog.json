@@ -1989,6 +1989,12 @@
           "required": false,
           "type": "boolean"
         },
+        "environment": {
+          "default": "",
+          "description": "The calling repo's environment the job runs in; needed when the caller's GCP service account is WIF-trusted to an environment subject. Empty = no environment.",
+          "required": false,
+          "type": "string"
+        },
         "gcp_project": {
           "default": null,
           "description": "GCP project id owning the secrets.",
@@ -5392,6 +5398,12 @@
           "description": "true = print the plan only, delete nothing.",
           "required": false,
           "type": "boolean"
+        },
+        "environment": {
+          "default": "",
+          "description": "The calling repo's environment the job runs in; needed when the caller's GCP service account is WIF-trusted to an environment subject. Empty = no environment.",
+          "required": false,
+          "type": "string"
         },
         "gar_repo": {
           "default": null,
