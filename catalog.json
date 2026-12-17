@@ -2688,6 +2688,12 @@
           "required": false,
           "type": "boolean"
         },
+        "github_environment": {
+          "default": "",
+          "description": "The GitHub Environment of the calling repo the job runs in. Empty = none, as before.",
+          "required": false,
+          "type": "string"
+        },
         "install_command": {
           "default": "",
           "description": "Optional install step, run before build_command. Empty (the default) keeps today's behaviour exactly \u2014 build_command installs as well as builds. Splitting the install out is what makes cache_node_modules possible: a build_command that still runs `npm ci` would delete the restored tree, since npm ci removes node_modules before installing. Set this to `npm ci` and reduce build_command to `npm run build`.",
@@ -2819,6 +2825,12 @@
           "description": "Run `wrangler deploy --dry-run`: builds and validates the worker and its bindings, uploads nothing. The default is FALSE because a caller wires this to a tag push and means it; pass true from a workflow_dispatch to rehearse.",
           "required": false,
           "type": "boolean"
+        },
+        "github_environment": {
+          "default": "",
+          "description": "The GitHub Environment of the calling repo the job runs in. Empty = none, as before. Not the same as `wrangler_environment`, which is the wrangler.toml environment.",
+          "required": false,
+          "type": "string"
         },
         "install_command": {
           "default": "npm ci || npm install",

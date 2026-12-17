@@ -156,6 +156,13 @@ on:
         type: number
         required: false
         default: 10
+      github_environment:
+        description: >-
+          The GitHub Environment of the calling repo the job runs in. Empty = none, as before. Not
+          the same as `wrangler_environment`, which is the wrangler.toml environment.
+        type: string
+        required: false
+        default: ''
     secrets:
       cloudflare_api_token:
         description: 'Cloudflare API token with "Workers Scripts: Edit" (plus Edit on any bound resource).'
@@ -192,6 +199,9 @@ env:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # The calling repo's Environment, or none. The object form switches off the deployment GitHub
+    # would write for the job. Null, not '', when empty: GitHub does not document ''.
+    environment: ${{ inputs.github_environment != '' && fromJSON(format('{{"name":{0},"deployment":false}}', toJSON(inputs.github_environment))) || null }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     # Skip bot-authored pushes (dependabot/renovate) — they can't hold deploy creds.
     if: |
