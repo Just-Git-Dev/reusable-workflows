@@ -110,8 +110,12 @@ scope is the caller's responsibility, and App mode stays the least-privilege opt
 ## GitHub App permissions
 
 In App mode, on `target_repo`: **Environments: write** (the secret) and **Actions: write** (dispatch and read the
-sync run). On the project repo: **Variables: write** (the state). Metadata: read. The workflow
-mints one token scoped to exactly those two repos.
+sync run). On the project repo: **Variables: write** (the state; token key `actions_variables`). Metadata: read. The workflow
+mints one token scoped to exactly those two repos. The runner warns about an unexpected input
+`permission-actions-variables`; that is expected, the permission is still requested.
+
+App mode needs v8.4.1 or later: earlier releases ask for a permission name GitHub does not have, and
+the mint fails with 422.
 
 ## Required service-side change
 

@@ -2,8 +2,9 @@
 
 ## Index
 
-214 entries total — 80 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+215 entries total — 81 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-18` — [rotate-external-secret App mode asked for a permission GitHub does not have (RCA, patch, v8.4.1)](#2026-12-18--rotate-external-secret-app-mode-asked-for-a-permission-github-does-not-have-rca-patch-v841)
 - `2026-12-17` — [cleanup-secret-versions and retire-gar-packages get the optional environment input (v8.3.0)](#2026-12-17--cleanup-secret-versions-and-retire-gar-packages-get-the-optional-environment-input-v830)
 - `2026-12-17` — [The config-manifest artifact is named per target and overwrites (v8.3.0)](#2026-12-17--the-config-manifest-artifact-is-named-per-target-and-overwrites-v830)
 - `2026-12-17` — [Docker Hub fallback for the Buildx setup of the three deploy workflows (v8.3.0, on by default)](#2026-12-17--docker-hub-fallback-for-the-buildx-setup-of-the-three-deploy-workflows-v830-on-by-default)
@@ -218,6 +219,15 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-18 — rotate-external-secret App mode asked for a permission GitHub does not have (RCA, patch, v8.4.1)
+
+- **Symptom.** A consumer's first run in App mode (a dry run, pinned to v8.2.0) stopped at `Mint App token` with 422 "The permissions requested are not granted to this installation", although its App holds every permission the docs ask for. The log also warned `Unexpected input(s) 'permission-variables'`.
+- **Root cause.** `actions/rotate-external-secret/action.yml` passed `permission-variables: write`. `create-github-app-token` turns every `permission-*` input into a permission of that name (`lib/get-permissions-from-inputs.js`, the same at both pins we use), so it asked for `variables`. GitHub's name is `actions_variables`. App mode of this action could not work in any release since v5.2.0 (bdb454a, 2026-10-26). Token mode mints nothing and was not affected.
+- **Why it wasn't caught.** `tests/run_rotate_external_tests.py` asserted the wrong name, so the test agreed with the bug. No test compared a name with the real list, the runner only warns, and App mode had never run against GitHub. `repos-variables` and `ensure-turnstile` already used the right name.
+- **Fix.** `permission-actions-variables: write`. The access is the one the docs already state (Variables: write). The runner still warns, because the action does not declare this input but does forward it; that warning is expected.
+- **Prevention.** `tests/run_auth_mode_tests.py` checks every mint in every workflow and composite action (21 and 1 today): each `permission-*` name must be one the mint action declares, or `actions-variables`, the one real permission it forwards without declaring. "Declared names only" was rejected: it would refuse the correct name. The declared list is a copy, so a new permission means adding it there.
+- **Not verified.** No token has been minted with the fix yet; the consumer's dry run on v8.4.1 is the proof.
 
 ## 2026-12-17 — cleanup-secret-versions and retire-gar-packages get the optional environment input (v8.3.0)
 

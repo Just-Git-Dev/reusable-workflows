@@ -60,6 +60,26 @@ COMBOS = [
     ("client-id only", "Iv23liAbCdEf", "false", "false", MSG_NO_KEY),
 ]
 
+# The mint action turns EVERY `permission-<name>` input into a requested permission (dashes become
+# underscores), declared or not, so a wrong name is only a runner warning and then a 422 from GitHub.
+# Declared inputs, read from its action.yml at both pins we use (v3.3.0 64ab729a, v3.4.0 f418cff3):
+DECLARED_PERMISSIONS = frozenset("""
+    actions administration artifact-metadata attestations checks code-quality codespaces contents
+    custom-properties-for-organizations dependabot-secrets deployments discussions email-addresses
+    enterprise-custom-properties-for-organizations environments followers git-ssh-keys gpg-keys
+    interaction-limits issues members merge-queues metadata organization-administration
+    organization-announcement-banners organization-copilot-agent-settings
+    organization-copilot-seat-management organization-custom-org-roles organization-custom-properties
+    organization-custom-roles organization-events organization-external-properties-for-repos
+    organization-hooks organization-packages organization-personal-access-token-requests
+    organization-personal-access-tokens organization-plan organization-projects organization-secrets
+    organization-self-hosted-runners organization-user-blocking packages pages profile pull-requests
+    repository-custom-properties repository-hooks repository-projects secret-scanning-alerts secrets
+    security-events single-file starring statuses vulnerability-alerts workflows
+""".split())
+# Real GitHub permissions the action does not declare but forwards; the runner's warning is expected.
+FORWARDED_PERMISSIONS = frozenset({"actions-variables"})
+
 CASES = 0
 FAILURES = []
 
@@ -339,7 +359,33 @@ def behaviour_cases(bodies):
                       rc == 1 and errs == ["::error::" + msg], f"rc={rc} out={out!r}")
 
 
+def bad_permissions(step):
+    """The `permission-*` names of a mint step that are not a permission GitHub knows."""
+    names = {k[len("permission-"):] for k in step.get("with", {}) if k.startswith("permission-")}
+    return sorted(names - DECLARED_PERMISSIONS - FORWARDED_PERMISSIONS)
+
+
+def permission_name_cases():
+    print("\nmint permission names: every workflow and every composite action")
+    minted = []
+    for path in sorted([*WF.glob("*.yml"), *WF.glob("*.yaml")]):
+        for jn, job in (load(path).get("jobs") or {}).items():
+            minted += [(f"{path.name}:{jn}:{s.get('id')}", s) for s in mint_steps(job.get("steps", []))]
+    in_workflows = len(minted)
+    for path in sorted([*ACTIONS.rglob("action.yml"), *ACTIONS.rglob("action.yaml")]):
+        steps = (load(path).get("runs") or {}).get("steps") or []
+        minted += [(f"{path.parent.name}/{path.name}:{s.get('id')}", s) for s in mint_steps(steps)]
+    for tag, s in minted:
+        check(f"{tag}: every permission-* input is a real permission name", not bad_permissions(s), bad_permissions(s))
+        check(f"{tag}: the mint states its permissions", any(k.startswith("permission-") for k in s.get("with", {})))
+    check(f"examined {in_workflows} mints in workflows and {len(minted) - in_workflows} in actions",
+          in_workflows >= 20 and len(minted) > in_workflows, (in_workflows, len(minted)))
+    check("control: the name that broke App mode is caught",
+          bad_permissions({"with": {"permission-variables": "write", "permission-actions": "write"}}) == ["variables"])
+
+
 def main():
+    permission_name_cases()
     workflow_cases()
     wrapper_cases()
     action_cases()

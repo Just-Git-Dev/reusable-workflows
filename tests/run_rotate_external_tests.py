@@ -573,7 +573,8 @@ def structural_cases():
     mint = next((s for s in steps if "create-github-app-token" in s.get("uses", "")), {})
     check("the App token is minted for target + this repo with environments, actions, variables write",
           mint.get("with", {}).get("permission-environments") == "write" and mint.get("with", {}).get("permission-actions") == "write"
-          and mint.get("with", {}).get("permission-variables") == "write", mint)
+          and mint.get("with", {}).get("permission-actions-variables") == "write"
+          and "permission-variables" not in mint.get("with", {}), mint)
     for k in ("client_id", "app_key", "github-token"):
         check(f"input {k} is optional (App or token mode)", k in doc["inputs"] and doc["inputs"][k].get("required") is not True, doc["inputs"].get(k))
     check("input app_id is gone (renamed client_id)", "app_id" not in doc["inputs"])
