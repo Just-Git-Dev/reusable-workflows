@@ -104,7 +104,7 @@ permissions:
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
-  WORKFLOW_VERSION: v8.4.0
+  WORKFLOW_VERSION: v8.4.1
 
 jobs:
   ensure:
@@ -184,7 +184,7 @@ jobs:
       # action.yml). The ref is REMOTE on purpose: `./actions/...` would resolve to the CALLER's
       # repo. scripts/stamp_version.py rewrites the vX.Y.Z at release.
       - name: Ensure the widget
-        uses: Just-Git-Dev/reusable-workflows/actions/ensure-turnstile@8f9470f9730201baa565a9eaedb66b6cb5f856e4  # v8.4.0
+        uses: Just-Git-Dev/reusable-workflows/actions/ensure-turnstile@e28bb371bc48763366056134baece17c78a780bc  # v8.4.1
         with:
           env: ${{ inputs.env }}
           widget_name: ${{ inputs.widget_name }}

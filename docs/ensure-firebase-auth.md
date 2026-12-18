@@ -13,7 +13,7 @@ non-secret values a web app needs to sign people in. A second run with the same 
 | SMS regions (where a real SMS may go) | exactly `sms_allowed_regions`; empty, the default, means **no region**, so no SMS |
 
 ```yaml
-uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-firebase-auth.yml@v8.4.0   # first exists in v8.2.0; the release stamps this pin
+uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-firebase-auth.yml@v8.4.1   # first exists in v8.2.0; the release stamps this pin
 ```
 
 ## What a person does first
@@ -246,7 +246,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-firebase-auth.yml@v8.4.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-firebase-auth.yml@v8.4.1
     with:
       gcp_project: my-project-staging
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}
