@@ -164,7 +164,7 @@ runs:
         repositories: ${{ steps.inputs.outputs.token_repos }}
         permission-environments: write
         permission-actions: write
-        permission-variables: write
+        permission-actions-variables: write  # not a declared input (runner warns); the action forwards it
         permission-metadata: read
 
     - name: Read state
