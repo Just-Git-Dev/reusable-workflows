@@ -232,7 +232,7 @@ concurrency:
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
-  WORKFLOW_VERSION: v8.4.1
+  WORKFLOW_VERSION: v8.4.2
 
 jobs:
   deploy:
@@ -251,7 +251,7 @@ jobs:
     steps:
       - name: Check rollout inputs
         id: validate
-        uses: Just-Git-Dev/reusable-workflows/actions/roll-k8s-workload@e28bb371bc48763366056134baece17c78a780bc  # v8.4.1
+        uses: Just-Git-Dev/reusable-workflows/actions/roll-k8s-workload@fad2d9acff2ab939a78adbcabdc932bd73891e2c  # v8.4.2
         with:
           mode: validate
           namespace: ${{ inputs.namespace }}
@@ -439,7 +439,7 @@ jobs:
 
       - name: Roll workload
         id: roll
-        uses: Just-Git-Dev/reusable-workflows/actions/roll-k8s-workload@e28bb371bc48763366056134baece17c78a780bc  # v8.4.1
+        uses: Just-Git-Dev/reusable-workflows/actions/roll-k8s-workload@fad2d9acff2ab939a78adbcabdc932bd73891e2c  # v8.4.2
         with:
           mode: roll
           deploy_method: ${{ inputs.deploy_method }}
