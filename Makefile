@@ -233,6 +233,7 @@ step-bodies: venv
 	$(PY) tests/run_preconditions_tests.py
 	$(PY) tests/run_action_steps_tests.py
 	$(PY) tests/run_roll_k8s_workload_tests.py
+	$(PY) tests/run_deployment_status_tests.py
 	$(PY) tests/run_k8s_wait_coverage_tests.py
 	$(PY) tests/run_login_project_tests.py
 	$(PY) tests/test_image_key.py

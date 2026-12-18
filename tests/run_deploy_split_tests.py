@@ -373,8 +373,11 @@ def case_off():
                       all(ne.get(k) == v for k, v in oe.items()), ne)
                 continue
             check(f"{lab}: env unchanged", (o["env"] or None) == (n.get("env") or None), n.get("env"))
-            check(f"{lab}: run body unchanged",
-                  o["run"] == (hashlib.sha256(n["run"].encode()).hexdigest()[:16] if "run" in n else None))
+            if (o["name"] or "").startswith("Record GitHub Deployment"):
+                pass   # the status description is cut to 140 characters; run_deployment_status_tests.py pins the body
+            else:
+                check(f"{lab}: run body unchanged",
+                      o["run"] == (hashlib.sha256(n["run"].encode()).hexdigest()[:16] if "run" in n else None))
             if n.get("if") == o["if"]:
                 check(f"{lab}: if unchanged", True)
             else:
