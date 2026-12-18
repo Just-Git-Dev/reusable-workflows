@@ -12,7 +12,7 @@ It **never deletes** anything, **never publishes** a message, and **never makes 
 grant**. A second run on an unchanged manifest writes nothing.
 
 ```yaml
-uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-pubsub.yml@v8.4.0   # first exists in v8.2.0; the release stamps this pin
+uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-pubsub.yml@v8.4.1   # first exists in v8.2.0; the release stamps this pin
 ```
 
 ## The manifest
@@ -487,7 +487,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-pubsub.yml@v8.4.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-pubsub.yml@v8.4.1
     with:
       gcp_project: my-project-staging
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}

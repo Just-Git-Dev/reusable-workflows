@@ -111,7 +111,7 @@ permissions:
 
 jobs:
   retire:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/retire-gar-packages.yml@v8.4.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/retire-gar-packages.yml@v8.4.1
     with:
       gcp_project: my-project
       gar_repo: backend
