@@ -149,10 +149,12 @@ environment which does not exist makes GitHub create it with no policy at all; t
 into a failure that leaves an empty environment for `repos-environments` to converge, instead of a
 silently unprotected one that holds secrets. It needs `actions: read` in the caller.
 
-The deploy workflows deliberately have **no** job-level `environment:`. They need no environment
-secrets (keyless WIF plus the pinned bundle), and a deploy triggered by a tag would be rejected by
-a `main`-only branch policy. Their `environment` input keeps its v3 meaning: the name of the GitHub
-Deployment record.
+The deploy workflows have **no** job-level `environment:` unless the caller sets the optional
+`github_environment` input (`deploy-cloud-run`, `deploy-cloudflare-pages`, `deploy-cloudflare-worker`); empty means none.
+The Cloud Run and GKE deploys need no environment secrets (keyless WIF plus the pinned bundle); the two
+Cloudflare deploys take a stored token, which may live in that Environment. A deploy triggered by a tag would be
+rejected by a `main`-only branch policy. The `environment` input of `deploy-cloud-run` and `deploy-gke-service`
+keeps its v3 meaning: the name of the GitHub Deployment record.
 
 ## Precedence
 

@@ -162,6 +162,12 @@ on:
         type: number
         required: false
         default: 5
+      github_environment:
+        description: >-
+          The GitHub Environment of the calling repo the job runs in. Empty = none, as before.
+        type: string
+        required: false
+        default: ''
     secrets:
       cloudflare_api_token:
         description: 'Cloudflare API token with "Cloudflare Pages: Edit".'
@@ -194,6 +200,9 @@ env:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # The calling repo's Environment, or none. The object form switches off the deployment GitHub
+    # would write for the job. Null, not '', when empty: GitHub does not document ''.
+    environment: ${{ inputs.github_environment != '' && fromJSON(format('{{"name":{0},"deployment":false}}', toJSON(inputs.github_environment))) || null }}
     timeout-minutes: 10
     # Skip bot-authored pushes (dependabot/renovate) — they can't hold deploy creds.
     if: |

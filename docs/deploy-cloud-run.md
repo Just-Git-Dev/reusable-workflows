@@ -554,12 +554,11 @@ environment: ${{ inputs.github_environment != '' && fromJSON(format('{{"name":{0
 Reviewers, wait timers and branch rules still apply. An Environment with a *custom protection rule app* does
 not work with it: GitHub fails the job.
 
-**To prove before the release.** GitHub documents `deployment: false` written out in the file. It does not show
-the whole value coming from one expression, as above. The [proof run](#the-proof-run) settles it. If GitHub
-rejects the form, or a deployment appears, use
-`${{ inputs.github_environment != '' && inputs.github_environment || null }}`, the form of the other workflows
-here, and say on this page that GitHub adds one deployment per job. Nothing else changes: the next two rules
-are there for that case too.
+**Proven.** GitHub documents `deployment: false` written out in the file. It does not show the whole value
+coming from one expression, as above. The [proof run](#the-proof-run) settled it: with the form above, the job
+ran in the named Environment, and no deployment record was written. The fallback,
+`${{ inputs.github_environment != '' && inputs.github_environment || null }}` (the form of the other workflows
+here), was not needed. The next two rules stay in case a later change brings it back.
 
 ### Three kinds of deployment record, kept apart
 
@@ -582,23 +581,31 @@ record when its `payload` holds the digest and *any* of its statuses was `succes
 ### Secrets and variables of the Environment
 
 **`deploy-cloud-run` and `run-db-job` take no secret**, so nothing has to reach them. The rest of this section
-is for the workflows here that do, such as [ensure-firebase-auth](ensure-firebase-auth.md).
+is for the workflows here that do, such as [ensure-firebase-auth](ensure-firebase-auth.md) and the two
+Cloudflare deploys, [deploy-cloudflare-pages](deploy-cloudflare-pages.md#running-in-a-github-environment) and
+[deploy-cloudflare-worker](deploy-cloudflare-worker.md#running-in-a-github-environment), which take
+`github_environment` and a stored token.
 
 | How the caller gives it | Does an Environment-only value arrive? |
 |---|---|
-| `my_secret: ${{ secrets.MY_SECRET }}`, and the called job runs in that Environment | **Yes, by GitHub's documentation**: "You can pass a secret by name even if it only exists in the environment." One consumer's key arrived this way, but an organisation-level copy could not be ruled out ([env-up](env-up.md#open-points-for-the-builder)). The proof run settles it |
+| `my_secret: ${{ secrets.MY_SECRET }}`, and the called job runs in that Environment | **Yes.** GitHub documents it ("You can pass a secret by name even if it only exists in the environment."), and the [proof run](#the-proof-run) saw it twice. An earlier consumer's key arrived this way too, but an organisation-level copy could not be ruled out there ([env-up](env-up.md#open-points-for-the-builder)) |
 | not passed by name | **No.** The called job sees an empty value and GitHub shows no error. Both failed runs of 2026-10-21 were this case: nothing was passed ([sync-bundle-key](sync-bundle-key.md#payload_source-environment-is-unproven)) |
 | `secrets: inherit`, caller in another organisation | not available |
 | a variable, `${{ vars.X }}` under `with:` | **No.** It is read in the calling job, which is in no Environment, so it gives the repository's or organisation's variable, or nothing |
 
-**The fallback that works today:** keep the value as a *repository* secret of the same name. The caller's line
-stays the same. The cost is that every workflow in that repository can then read it.
+**Do not keep the value as a repository or organisation secret of the same name.** The caller's line is the
+same either way, but a secret of that name outside the Environment can be used in its place, and then the job
+runs with no reviewer and no branch rule (GitHub's precedence rule says the Environment's value wins only when
+it exists; this was not run). A missing or mistyped Environment is created by GitHub with no rule and no
+secret, so it is exactly when that fallback would be taken. Keep the value only in the Environment, under a
+name that nothing else has, and create the Environment first, with its rule.
 
 ### The proof run
 
-The smallest test that settles both open points, with no cloud login. Every workflow may be written and tested
-before it. What must wait for it is a merge: see [What each result means](#what-each-result-means). Put this
-file on a branch of this repository; it is not released:
+**Done.** The proof passed on 2026-12-17 (a first run on 2026-12-16 settled the plan question), and the result
+is recorded below and in `DECISIONS.md`. What follows is the method, kept so that it can be repeated for another workflow. It was the
+smallest test that settled both open points, with no cloud login. Put this file on a branch of this repository;
+it is not released:
 
 ```yaml
 name: Probe environment
@@ -684,8 +691,14 @@ only call that may raise it, and it must come last. After call 4, read the count
 1 again. Delete the Environment and the branch, and record the run links, the GitHub plan the run used and
 the result of call 3 in `DECISIONS.md`.
 
-**GitHub plan the proof ran on: ________ (fill in from the run; the files cannot tell).**
-**Result of the control, calls 1 to 4: ________.**
+**GitHub plan the proof ran on:** GitHub Free, in a private repository of another organisation (reported by the
+caller; its run links stay private).
+
+**Result, 2026-12-17: passed.** With an Environment name, the called job read that Environment's secret and its
+login subject named the Environment. With an empty name, GitHub accepted the job, ran it without an
+Environment, gave it no secret and created none. With `deployment: false`, the secret was readable and no
+deployment record was written; without it, one was. So the planned form was kept and no fallback was needed.
+**Not covered:** a `v*` tag rule on an Environment, and a real cloud login.
 
 #### What each result means
 
