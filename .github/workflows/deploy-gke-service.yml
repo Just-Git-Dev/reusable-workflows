@@ -479,9 +479,22 @@ jobs:
             echo "::warning::could not create GitHub Deployment (missing deployments: write, or API conflict); workload annotation still stamped." >&2
             exit 0
           fi
-          gh api "repos/${REPO}/deployments/${DEP_ID}/statuses" \
-            -f state=success -f environment="$ENVIRONMENT" -f description="deploy ${IMAGE}" >/dev/null 2>&1 \
-            || echo "::warning::deployment #${DEP_ID} created but status update failed." >&2
+          # GitHub refuses a status description over 140 characters (the Deployment's own is
+          # not limited that way). Cut to 140 characters and, if that is still over 140 bytes
+          # (multibyte text), drop whole characters until it fits: valid text, whatever the locale.
+          # shellcheck disable=SC2016
+          CLIP='.[0:$n] | until(utf8bytelength <= $n; .[0:-1])'
+          STATUS_DESC="$(printf '%s' "deploy ${IMAGE}" | jq -Rrs --argjson n 140 "$CLIP")"
+          # Keep the API's answer so the warning can say why; show it on one line, shortened, with
+          # no token and no "::" (a workflow command cannot start from it).
+          if ! STATUS_OUT="$(gh api "repos/${REPO}/deployments/${DEP_ID}/statuses" \
+            -f state=success -f environment="$ENVIRONMENT" -f description="$STATUS_DESC" 2>&1)"; then
+            STATUS_OUT="${STATUS_OUT//"$GH_TOKEN"/***}"
+            STATUS_OUT="$(printf '%s' "$STATUS_OUT" | tr '\r\n' '  ' | jq -Rrs --argjson n 300 "$CLIP")"
+            while [[ "$STATUS_OUT" == *::* ]]; do STATUS_OUT="${STATUS_OUT//::/: :}"; done
+            echo "::warning::deployment #${DEP_ID} created but status update failed: ${STATUS_OUT}" >&2
+            exit 0
+          fi
           echo "::notice::recorded GitHub Deployment #${DEP_ID} (${ENVIRONMENT} @ ${COMMIT})"
 
       - name: Summary

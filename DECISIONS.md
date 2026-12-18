@@ -2,8 +2,9 @@
 
 ## Index
 
-215 entries total — 81 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+216 entries total — 82 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-18` — [A deployment status description over 140 characters was refused, and the step still said it recorded the deployment (RCA, patch)](#2026-12-18--a-deployment-status-description-over-140-characters-was-refused-and-the-step-still-said-it-recorded-the-deployment-rca-patch)
 - `2026-12-18` — [rotate-external-secret App mode asked for a permission GitHub does not have (RCA, patch, v8.4.1)](#2026-12-18--rotate-external-secret-app-mode-asked-for-a-permission-github-does-not-have-rca-patch-v841)
 - `2026-12-17` — [cleanup-secret-versions and retire-gar-packages get the optional environment input (v8.3.0)](#2026-12-17--cleanup-secret-versions-and-retire-gar-packages-get-the-optional-environment-input-v830)
 - `2026-12-17` — [The config-manifest artifact is named per target and overwrites (v8.3.0)](#2026-12-17--the-config-manifest-artifact-is-named-per-target-and-overwrites-v830)
@@ -220,6 +221,15 @@
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
 
+## 2026-12-18 — A deployment status description over 140 characters was refused, and the step still said it recorded the deployment (RCA, patch)
+
+- **Symptom.** A consumer deployed an image by digest. The `Record GitHub Deployment` step created the Deployment and printed `recorded GitHub Deployment #N`, but the Deployment had no status at all. The forward-only guard reads the newest Deployment whose status is `success`, so it did not see that deploy and compared with an older one, or with nothing.
+- **Root cause.** `deploy-cloud-run`, `deploy-gke-service`, `promote-image` and `rollback-service` posted the status with `description="deploy ${IMAGE}"` (`promote …`, or `$DESC` with the rollback reason). GitHub limits a status description to 140 characters; a digest reference made it 141 and the API refused. The call ended in `>/dev/null 2>&1 || echo "::warning::… status update failed."`, so the reason was thrown away, and the `recorded` notice printed on the next line whatever happened. The Deployment's own description accepted the same 141 characters.
+- **Why it wasn't caught.** No test ran the step body: the suites check the step's place, its `if:` and its permissions, never what the body sends. No stub `gh` refused a long description the way GitHub does. The generic warning gave an operator nothing to act on, and the notice after it read as success.
+- **Fix.** The four steps cut only the status description, to at most 140 characters (`jq` slices to 140 characters, then drops whole characters while the text is over 140 bytes, so it is valid text in any locale). The Deployment keeps the full description. When the status call fails, the warning carries the API's answer on one line (newlines and carriage returns replaced, `::` neutralised, shortened to 300, the token masked), and the `recorded` notice is not printed. The step still exits 0: the deploy already happened.
+- **Prevention.** `tests/run_deployment_status_tests.py` (100 cases, in `make step-bodies`) runs the real step body of each of the four workflows against a stub `gh` that refuses over 140 characters: 141, 140 and 139 characters, multibyte text, a refused status, an answer that injects `::error::` or echoes the token. `run_deploy_split_tests.py` pinned the old body by hash, so it now skips that one step's body check and points here. Cutting to 140 bytes is stricter than the 140 characters GitHub documents; it was chosen so the result is valid whichever unit GitHub counts.
+- **Not verified.** The fix has not run against the real GitHub API. The limit fits what was seen: the refused text was exactly 141 characters and that Deployment has zero statuses; the API's own answer was thrown away, so it was never read. Whether GitHub counts characters or bytes is not confirmed. Deployments recorded earlier without a status stay invisible to the guard until the next successful deploy to that environment posts one (the guard takes the first `success` state and skips a Deployment with no status, `deploy-cloud-run.yml` forward-only step); nothing here repairs them. Other length-limited fields found, not changed: the `--description` of service accounts in `repos-service-accounts.yml` and the repository `description` in `repos-create.yml`.
+
 ## 2026-12-18 — rotate-external-secret App mode asked for a permission GitHub does not have (RCA, patch, v8.4.1)
 
 - **Symptom.** A consumer's first run in App mode (a dry run, pinned to v8.2.0) stopped at `Mint App token` with 422 "The permissions requested are not granted to this installation", although its App holds every permission the docs ask for. The log also warned `Unexpected input(s) 'permission-variables'`.
@@ -227,7 +237,7 @@
 - **Why it wasn't caught.** `tests/run_rotate_external_tests.py` asserted the wrong name, so the test agreed with the bug. No test compared a name with the real list, the runner only warns, and App mode had never run against GitHub. `repos-variables` and `ensure-turnstile` already used the right name.
 - **Fix.** `permission-actions-variables: write`. The access is the one the docs already state (Variables: write). The runner still warns, because the action does not declare this input but does forward it; that warning is expected.
 - **Prevention.** `tests/run_auth_mode_tests.py` checks every mint in every workflow and composite action (21 and 1 today): each `permission-*` name must be one the mint action declares, or `actions-variables`, the one real permission it forwards without declaring. "Declared names only" was rejected: it would refuse the correct name. The declared list is a copy, so a new permission means adding it there.
-- **Not verified.** No token has been minted with the fix yet; the consumer's dry run on v8.4.1 is the proof.
+- **Proven 2026-12-18.** A consumer's dry run on v8.4.1 minted the token and read the state. Its first try failed for another reason: the App was not installed on one of the two repos. The variable write is still to be proven by a real run.
 
 ## 2026-12-17 — cleanup-secret-versions and retire-gar-packages get the optional environment input (v8.3.0)
 
