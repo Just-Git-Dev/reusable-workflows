@@ -278,7 +278,7 @@ jobs:
   f9-environments:
     name: F9 environments
     needs: doctor-gcp
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@fbc0cb572f38e43dfbc30e51394481871d9298bc  # v8.4.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@9692a7033fac24371c12d17d9517accafb1b3397  # v8.4.2
     with:
       register: ${{ inputs.register_path }}
       environment: ${{ inputs.environment }}
@@ -294,7 +294,7 @@ jobs:
       id-token: write
     name: F6 service accounts
     needs: f9-environments
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-service-accounts.yml@fbc0cb572f38e43dfbc30e51394481871d9298bc  # v8.4.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-service-accounts.yml@9692a7033fac24371c12d17d9517accafb1b3397  # v8.4.2
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
@@ -309,7 +309,7 @@ jobs:
       id-token: write
     name: F5 WIF link
     needs: f6-service-accounts
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-wif-link.yml@fbc0cb572f38e43dfbc30e51394481871d9298bc  # v8.4.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-wif-link.yml@9692a7033fac24371c12d17d9517accafb1b3397  # v8.4.2
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
@@ -326,7 +326,7 @@ jobs:
       id-token: write
     name: F7 deploy scope
     needs: f5-wif-link
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-deploy-scope.yml@fbc0cb572f38e43dfbc30e51394481871d9298bc  # v8.4.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-deploy-scope.yml@9692a7033fac24371c12d17d9517accafb1b3397  # v8.4.2
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
@@ -342,7 +342,7 @@ jobs:
       id-token: write
     name: F8 secrets
     needs: f7-deploy-scope
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-secrets.yml@fbc0cb572f38e43dfbc30e51394481871d9298bc  # v8.4.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-secrets.yml@9692a7033fac24371c12d17d9517accafb1b3397  # v8.4.2
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
@@ -361,7 +361,7 @@ jobs:
     name: domain mappings
     needs: f8-secrets
     if: ${{ !failure() && !cancelled() && inputs.domain_mappings != '' }}
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/cloud-run-domain-mapping.yml@fbc0cb572f38e43dfbc30e51394481871d9298bc  # v8.4.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/cloud-run-domain-mapping.yml@9692a7033fac24371c12d17d9517accafb1b3397  # v8.4.2
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.domain_mapper_service_account }}
@@ -375,7 +375,7 @@ jobs:
     name: Turnstile
     needs: domain-mappings
     if: ${{ !failure() && !cancelled() && inputs.turnstile_widget_name != '' }}
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-turnstile.yml@fbc0cb572f38e43dfbc30e51394481871d9298bc  # v8.4.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-turnstile.yml@9692a7033fac24371c12d17d9517accafb1b3397  # v8.4.2
     with:
       env: ${{ inputs.env }}
       widget_name: ${{ inputs.turnstile_widget_name }}
