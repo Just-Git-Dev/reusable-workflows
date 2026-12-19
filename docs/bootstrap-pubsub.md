@@ -9,7 +9,9 @@ serves every environment whose accounts have the same names (`api-run` in each p
 whose accounts are named differently needs its own file: point `manifest_path` at it.
 
 It **never deletes** anything, **never publishes** a message, and **never makes a project-level
-grant**. A second run on an unchanged manifest writes nothing.
+grant**. A second run on an unchanged manifest writes nothing. Where a subscription has a `dead_letter`,
+it also gives its own account `roles/pubsub.publisher` on that dead-letter topic, because Google requires
+that of whoever sets one.
 
 ```yaml
 uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-pubsub.yml@v8.4.2   # first exists in v8.2.0; the release stamps this pin
@@ -181,15 +183,22 @@ This list is closed. There is no key for a role, so the manifest cannot ask for 
 |---|---|---|
 | `roles/pubsub.publisher` | a topic in `topics` | the accounts in that topic's `publishers` |
 | `roles/pubsub.publisher` | a topic named by a `dead_letter.topic` | Google's Pub/Sub agent of `gcp_project` |
+| `roles/pubsub.publisher` | a topic named by a `dead_letter.topic` | this workflow's own account: the `service_account` the run is logged in as, as given |
 | `roles/pubsub.subscriber` | a `pull` subscription | the accounts in its `pull.subscribers` |
 | `roles/pubsub.subscriber` | a subscription with a `dead_letter` | Google's Pub/Sub agent of `gcp_project` |
 
 The two agent grants are what dead-lettering needs: without them Pub/Sub cannot move the message to
 the dead-letter topic (Google states this in the help text of `gcloud pubsub subscriptions create`).
+Google also requires that whoever sets a dead-letter topic may publish to it (its pages "Dead-letter topics"
+and "Access control", read 2026-12-19). The `gcloud` help text does not say this. So the workflow's own account
+gets the publisher role on each dead-letter topic, written with the other publisher grants, before the
+subscriptions. It stays after the run.
 
 The code refuses to build a grant outside this table, before any write: `refusing to grant <role> to
 <member>: not in the closed list`. No user, group, `allUsers`, or account of another project can ever
-be granted.
+be granted, with one exception: the account `service_account` itself, as given (it may live in another
+project), as publisher on a dead-letter topic. An own account that the manifest does not declare by name can be
+granted only that.
 
 **Not granted here.** The `signer` also needs `roles/run.invoker` on the service it calls. That is the
 job of whoever owns the service's access, for example the register's `invokers` in
@@ -201,7 +210,9 @@ job of whoever owns the service's access, for example the register's `invokers` 
   stays live. A publisher or subscriber that is live on a declared topic or subscription but not in
   the manifest is reported with a `::warning::` and left alone; remove it by hand. Both roles are looked
   at on both kinds: a subscriber on a topic is reported too (that role lets its holder attach a
-  subscription and so read every message), and so is a publisher on a subscription.
+  subscription and so read every message), and so is a publisher on a subscription. After a `dead_letter` is
+  removed, the grants to Google's agent and to this workflow's own account stay and are reported; remove
+  them by hand.
 - **Never looks for undeclared topics or subscriptions.** Its account cannot list them.
 - **Never recreates.** See [fixed settings](#settings-fixed-at-creation).
 - **Never publishes**, pulls or acknowledges a message.
@@ -240,8 +251,9 @@ job of whoever owns the service's access, for example the register's `invokers` 
    `would` (`will update subscription worker-orders-poke (signer old-push -> pubsub-push)`), so the old value
    is in the log before it is replaced. A query string on a live push address or audience is shown as `?...`:
    an old subscription may hold a secret token there.
-7. Write, in this order: create or update topics; publisher grants, the agent's grant on dead-letter
-   topics included; create or update subscriptions; subscriber grants.
+7. Write, in this order: create or update topics; publisher grants, per topic: the declared publishers, then
+   this workflow's own account (dead-letter topics only), then Google's agent (dead-letter topics only); create
+   or update subscriptions; subscriber grants.
 8. **Read everything back** and build the plan again. It must be empty. If not, the run fails:
    `read-back differs from the manifest: <items>`.
 
@@ -261,20 +273,50 @@ After the last try the run fails, and the message ends with Google's last text:
   create it. An owner runs: gcloud beta services identity create --service=pubsub.googleapis.com
   --project=<project>. Then re-run.` This workflow's account may not run that itself.
 
-The job's `timeout-minutes` is 60. Accounts made together become known together, so a run normally waits once.
-The worst case counted from the code is six different new accounts, each one a full wait:
+**A dead-letter subscription is tried again.** A create or update of a subscription that sets a dead-letter topic,
+and is refused with Google's sentence "does not have pubsub.topics.publish permission on the requested dead letter
+topic", is sent again, 20 seconds apart, at most 7 tries in the whole run (6 sleeps, 2 minutes, one budget for every
+subscription). Most often the new publisher grant has not applied yet. Only that sentence is waited on, matched by
+its two fragments `pubsub.topics.publish` and `dead letter topic`; every other refusal fails at once with Google's
+own text, and a refused write changes nothing at Google, so sending it again is safe. The first refusal of the run
+prints the first line of Google's text, once. Each refusal prints `waiting for Google to apply the publisher grant
+on dead-letter topic <topic>: subscription <name> was refused (try <n> of 7, next in 20 s)`. At the 7th refusal the
+run fails: `could not <create|update> subscription <name>: Google still refuses its dead-letter topic <topic> after
+7 tries, 20 s apart (2 minutes). Most often the new publisher grant on that topic has not applied yet: re-run. If the
+re-run ends the same way, the cause is something else: read Google's text. Earlier writes stay.`, then Google's text,
+and `changed` is `true` if anything was written. This wait is 7 tries, not the 22 above: it is for a grant on an
+account that already exists, and 7 more minutes do not fit the token (below).
 
-| Part | Minutes |
+If Google refuses the own grant itself, the run stops before any subscription write and the message ends with:
+`This is the workflow's own grant: without it Google refuses the dead-letter topic. An owner can run: gcloud pubsub
+topics add-iam-policy-binding <topic> --project=<project> --member=serviceAccount:<account> --role=roles/pubsub.publisher.
+Then re-run.`
+
+If `service_account` is not an account address (empty, or anything else), no own grant is planned and nothing is
+retried. When the manifest has a `dead_letter`, one line is printed and nothing is stopped: `::notice::service_account
+'<value>' is not a service account address, so this run gives itself no roles/pubsub.publisher on dead-letter topics.
+Google must already let it publish there.` If Google then refuses the write, the run fails with its message.
+
+The job's `timeout-minutes` is 65. A run past that is cut off by GitHub with no message from this workflow. Writes
+made before the cut stay and `changed` is lost with it; re-run, and it carries on where it stopped. A caller cannot
+change the limit: a reusable workflow's job takes its `timeout-minutes` from this file, and there is no input for it.
+Accounts made together become known together, so a run normally waits once. The worst case counted from the code is
+six different new accounts, each one a full wait, with 25 topics and 25 subscriptions that all dead-letter:
+
+| Part | Seconds |
 |---|---|
-| 6 waits of 21 sleeps of 20 s | 42 |
-| 25 topics and 25 subscriptions: 151 `gcloud` calls at 3 s | 8 |
-| 277 REST calls (policy reads and writes, the 126 extra tries) at 1 s | 5 |
-| Total | 55 minutes |
-| Set-up steps (checkout, login, `gcloud`) | 3 |
+| 6 waits of 21 sleeps of 20 s | 2,520 |
+| 153 `gcloud` calls at 3 s | 459 |
+| 427 REST calls (policy reads and writes, the 126 extra tries) at 1 s | 427 |
+| The dead-letter wait: 6 sleeps of 20 s and 6 refused writes at 3 s | 138 |
+| The step | 3,544 (59 min 4 s) |
+| Set-up steps (checkout, login, `gcloud`) | 180 |
 
-That is 58 of 60. A run past that is cut off by GitHub with no message from this workflow. Writes made before
-the cut stay and `changed` is lost with it; re-run, and it carries on where it stopped. A caller cannot change the
-limit: a reusable workflow's job takes its `timeout-minutes` from this file, and there is no input for it.
+That is 3,724 s, 62 min 4 s, of 65 minutes. The same manifest without the dead-letter wait is 3,586 s, which does not
+leave one more sleep inside 60 minutes, so the limit is 65. The sum holds only while the token lives, one hour by
+default. A run that outlives it fails with HTTP 401 after earlier writes; re-run. (These are counts by hand; the test
+measures the calls of that manifest, and the figures above follow it.)
+
 
 If a write fails half way, earlier writes stay. Re-run: the run picks up where it stopped.
 
@@ -384,6 +426,7 @@ unchanged topic orders.poke.dead
 unchanged topic order.created
 unchanged topic order.cancelled
 would grant roles/pubsub.publisher on topic orders.poke to api-run
+would grant roles/pubsub.publisher on topic orders.poke.dead to this workflow's own account
 would grant roles/pubsub.publisher on topic orders.poke.dead to Google's Pub/Sub agent
 unchanged grant roles/pubsub.publisher on topic order.created to worker-run
 unchanged grant roles/pubsub.publisher on topic order.cancelled to worker-run
@@ -391,11 +434,12 @@ would create subscription worker-orders-poke (push https://worker-abc.example.ru
 would update subscription orders-poke-dead-review (message_retention 1d -> 7d)
 would grant roles/pubsub.subscriber on subscription worker-orders-poke to Google's Pub/Sub agent
 unchanged grant roles/pubsub.subscriber on subscription orders-poke-dead-review to worker-run
-examined 4 topics, 2 subscriptions, 6 grants: 2 to create, 1 to update, 3 to grant, 0 not in the manifest
+examined 4 topics, 2 subscriptions, 7 grants: 2 to create, 1 to update, 4 to grant, 0 not in the manifest
 ```
 
 A real run prints `created`, `updated`, `granted` instead of `would ...`, then `read back: 4 topics, 2
-subscriptions, 6 grants match the manifest`.
+subscriptions, 7 grants match the manifest`. A later run prints the own-account line as `unchanged grant ... to this
+workflow's own account`.
 
 ## Required IAM
 
@@ -419,7 +463,9 @@ resourcemanager.projects.get
 
 `resourcemanager.projects.get` is there to read the project number. Absent on purpose: every
 `delete`, `pubsub.topics.publish`, `pubsub.subscriptions.consume`, both `list` permissions, and
-`resourcemanager.projects.setIamPolicy`.
+`resourcemanager.projects.setIamPolicy`. The role stays at 12 permissions: publish is not added to it. The
+workflow gives its own account publisher on dead-letter topics only, through `pubsub.topics.setIamPolicy`. A caller
+that listed its provisioner under `publishers` of the dead-letter topic as a workaround may keep or remove that entry.
 
 **On each `signer` account:** `roles/iam.serviceAccountUser` (it holds `iam.serviceAccounts.actAs`),
 because whoever sets up a signed push must be allowed to act as the signing account.
@@ -437,7 +483,18 @@ The permission names and that they can go in a custom role were read from Google
 2026-12-16. The field limits come from `gcloud`'s own help and API description (version 580.0.0). These
 points are from general knowledge and are proved by the first real run:
 
-- that the 12 permissions are enough for these calls, the dead-letter setting included;
+- what a real run showed, and what Google's pages say: whoever sets a dead-letter topic must hold
+  `pubsub.topics.publish` on it, and a first real run on the 12 permissions was refused with `Principal initiating
+  the request does not have pubsub.topics.publish permission on the requested dead letter topic`. That is why the
+  workflow gives its own account publisher there. Still open:
+  - **the update path was not seen.** Its wording is assumed to carry the same two fragments. If it does not, an
+    update is not retried and the run stops with Google's text; the re-run succeeds, because the grant is in place;
+  - whether an update that keeps the topic and changes only `max_delivery_attempts` needs publish. The workflow may
+    retry it; the test's fake gcloud refuses it, the strict reading;
+  - how long a new topic grant takes to apply. Two minutes is from general knowledge, nothing was measured. One
+    consumer that had declared the grant by hand created its dead-letter subscription in the same run with no
+    wait (2026-12-19). If it takes longer, the run fails after 7 tries with its message; re-run;
+  - the life of the token: one hour by default, not inspected in a real run;
 - that Google's Pub/Sub agent may sign as the `signer` with the project role Google gives it, so no
   extra "token creator" grant is needed. If pushes arrive without a token, this is the cause;
 - which `audience` Cloud Run accepts. The service's own URL is the documented choice, hence the
@@ -549,8 +606,8 @@ In a new file, `tests/run_bootstrap_pubsub_tests.py`. The tests extract that cod
 14. "does not exist" on a grant: 22 tries, 7 progress lines, then the member is named; accepted on try 5: two
     progress lines and the run goes on; another error is not retried. The tests set
     `PUBSUB_RETRY_SLEEP_SECONDS=0` in the environment, which changes only the sleep: the messages still say
-    20 s and 7 minutes. The job's `timeout-minutes` is 60: six different new accounts, 25 topics and 25
-    subscriptions fit (see the table under the wait).
+    20 s and 7 minutes. The job's `timeout-minutes` is 65: six different new accounts, 25 topics and 25
+    subscriptions that all dead-letter fit (see the table under the wait).
 15. Read-back differing from the manifest fails the run.
 16. The same manifest with another `gcp_project` and `service_urls` changes only accounts, agent and
     endpoints.
@@ -588,3 +645,18 @@ In a new file, `tests/run_bootstrap_pubsub_tests.py`. The tests extract that cod
     member is matched whole. The job limit holds the worst case. `Earlier writes stay` only after a write.
     `changed` is `true` after a run that wrote and failed. A `bindings` of a wrong shape is an `::error::`, with
     no write.
+33. Empty project with a `dead_letter`: the run converges under Google's rule. The own account is publisher of the
+    dead-letter topic and of no other resource, its grant comes before the subscription, and the read-back says 7 grants.
+34. A second run writes nothing and does not warn about the own account: `unchanged grant ... to this workflow's own account`.
+35. A subscription refused three times, then accepted: 4 calls, Google's first line once, 3 waiting lines.
+36. One budget of 7 tries for the whole run: refused for good, 7 calls and the final message; with two dead-letter
+    subscriptions the second is stopped by the budget the first used.
+37. An update that sets a dead letter gets the grant and the wait (the update wording is assumed).
+38. Google refuses the own grant: the run stops with the hand fix and no subscription is written.
+39. The job limit and the token hold the worst case (the sum above).
+40. The page, the workflow header and the code name the same grants and the same 12 permissions, publish not among them.
+41. A `service_account` that is not an account address: the notice, no own grant, no stop.
+42. A provisioner of another project is granted as given.
+43. The own account is refused anywhere but as publisher on a dead-letter topic, before any write.
+44. A provisioner already listed under `publishers` is one grant, not two.
+45. Nothing else is retried: another error text, a subscription with no dead letter, an address that is not an account.
