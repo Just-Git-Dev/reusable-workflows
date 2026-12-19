@@ -2,8 +2,9 @@
 
 ## Index
 
-216 entries total — 82 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+217 entries total — 83 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-19` — [bootstrap-pubsub: a dead-letter subscription was refused because the run's own account may not publish to the dead-letter topic (RCA, minor)](#2026-12-19--bootstrap-pubsub-a-dead-letter-subscription-was-refused-because-the-runs-own-account-may-not-publish-to-the-dead-letter-topic-rca-minor)
 - `2026-12-18` — [A deployment status description over 140 characters was refused, and the step still said it recorded the deployment (RCA, patch)](#2026-12-18--a-deployment-status-description-over-140-characters-was-refused-and-the-step-still-said-it-recorded-the-deployment-rca-patch)
 - `2026-12-18` — [rotate-external-secret App mode asked for a permission GitHub does not have (RCA, patch, v8.4.1)](#2026-12-18--rotate-external-secret-app-mode-asked-for-a-permission-github-does-not-have-rca-patch-v841)
 - `2026-12-17` — [cleanup-secret-versions and retire-gar-packages get the optional environment input (v8.3.0)](#2026-12-17--cleanup-secret-versions-and-retire-gar-packages-get-the-optional-environment-input-v830)
@@ -220,6 +221,28 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-19 — bootstrap-pubsub: a dead-letter subscription was refused because the run's own account may not publish to the dead-letter topic (RCA, minor)
+
+- **Symptom.** A consumer ran the workflow with the documented 12-permission role and a manifest with a `dead_letter`. Topics and grants were written, then Google refused the subscription: "Principal initiating the request does not have pubsub.topics.publish permission on the requested dead letter topic". The run stopped half way.
+- **Root cause.** Google requires the principal that sets a subscription's dead-letter topic to hold `pubsub.topics.publish` on it (its pages "Dead-letter topics" and "Access control", read 2026-12-19). The workflow gave that right to Google's agent only; its own account had it nowhere.
+- **Why it wasn't caught.** The page listed "the 12 permissions are enough, the dead-letter setting included" as unproven and left the proof to the first real run, which was a consumer's. The fake gcloud took a dead-letter topic from any caller, so every test agreed with the bug. The pre-check tests project-level permissions and cannot see a topic-level need.
+- **Fix.** One more line in the closed list: publisher on a dead-letter topic to the run's own account (the `service_account`, as given), written before the subscriptions, checked by `check_plan` against the manifest's own dead-letter topics. A refused dead-letter subscription write is sent again on Google's own sentence (both fragments `pubsub.topics.publish` and `dead letter topic`), 7 tries 20 s apart in the whole run. A login that is not an account address gets a notice, no grant and no stop. Job limit 65. Release label: minor.
+- **Prevention.** The fake gcloud enforces Google's rule in every scenario and prints the sentence of the real run; `GOOGLE_RULES` marks each imitated rule and text as seen or assumed. A parity check ties the page's permission list and grants table to the code. Eleven in-suite mutants (A to K) each have a scenario that must fail with the mutant.
+
+Choices and the reason for each:
+- **No permission probe.** Google's reference calls `testIamPermissions` "not for authorization checking" and says it "may fail open"; the retry of the write itself is the only honest test, and it decides nothing before the write.
+- **The own grant stays after the run.** The workflow never removes a grant (it warns and keeps), removing it would be its first removal, and the account holds `setIamPolicy` and could take the role back anyway.
+- **Not a 13th project permission.** That would let the account publish to every topic, would reverse the written choice that publish is absent, and a newly needed permission is a major release. The own grant reaches only the manifest's dead-letter topics and needs nothing new.
+- **Minor release.** No new permission and no new precondition, but an unchanged, converged caller gets a new policy write that can be refused (precedent: v2.7.0, DECISIONS-ARCHIVE.md). No release is cut by this entry.
+- **7 tries, not the 22 of the account wait.** That wait is for a new account; this one is for a grant on an account that exists, and 7 more minutes do not fit a one-hour token (sum on the page: step 3,544 s). Job limit 60 to 65.
+- **Still assumed.** The wording of a refused update, whether an attempts-only update needs publish, how long a topic grant takes, the token's life; the page lists each with what the run does if the guess is wrong. One sample so far: on 2026-12-19 a consumer with the publish grant declared by hand created its dead-letter subscription in the same run as the new grant, with no wait.
+- **The red CI run of the test-first commit** (tests 33 to 42 failing, 43 to 45 passing) was red by design and is made green by the workflow commit.
+
+Verdicts on other runs, no fix needed:
+- CI runs 50106913577, 50075252861, 50072912349, 50069658455 and 50066784852 were red only because GitHub had no free macOS runner.
+- v8.4.2 is proven by a consumer's real deploy: both deployments have a success status.
+- The `github_environment` input of the Pages deploy is proven by a consumer's real deploy.
 
 ## 2026-12-18 — A deployment status description over 140 characters was refused, and the step still said it recorded the deployment (RCA, patch)
 

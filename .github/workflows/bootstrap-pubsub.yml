@@ -7,8 +7,10 @@ name: Bootstrap Pub/Sub (reusable)
 #   - It only ever creates, reads and updates topics and subscriptions, and sets the access policy ON them.
 #     It never deletes, never publishes, pulls or acknowledges, and never writes a project-level grant.
 #   - The only roles it grants are roles/pubsub.publisher and roles/pubsub.subscriber, only to accounts named
-#     in the manifest (made into accounts of gcp_project) and to Google's own Pub/Sub agent. The code refuses
-#     to build any other grant before the first write.
+#     in the manifest (made into accounts of gcp_project), to Google's own Pub/Sub agent, and to its own account
+#     (the one service_account it is logged in as) as publisher on a topic named by a dead_letter: Google
+#     refuses a dead-letter subscription unless the caller may publish there. The code refuses to build any
+#     other grant before the first write.
 #   - A policy write keeps every binding it does not own and carries the etag it read. A policy with a
 #     condition is refused, never rewritten.
 #   - Inputs reach a script only through `env:`, never `${{ }}` inside `run:`. The logic sits inline: a called
@@ -82,8 +84,9 @@ jobs:
   pubsub:
     runs-on: ubuntu-latest
     # Six different new accounts, each a full wait of 7 minutes (42), plus 25 topics and 25 subscriptions
-    # (about 13 minutes of calls) and 3 for the set-up steps: 58 of 60. See docs/bootstrap-pubsub.md.
-    timeout-minutes: 60
+    # (about 13 minutes of calls), 2 minutes of dead-letter waits and 3 for the set-up steps: 62 of 65.
+    # See docs/bootstrap-pubsub.md.
+    timeout-minutes: 65
     # A job that calls a reusable workflow cannot declare an environment, so this one does.
     environment: ${{ inputs.environment != '' && inputs.environment || null }}
     permissions:
@@ -565,11 +568,13 @@ jobs:
               "pubsub.subscriptions.setIamPolicy", "resourcemanager.projects.get",
           ]
           AGENT_NAME = "Google's Pub/Sub agent"
+          OWN_NAME = "this workflow's own account"
+          DEAD_TRIES = 7
           PS = "https://pubsub.googleapis.com/v1/projects/" + PROJECT
           UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400}
           LINES = []
           # wrote: a write may have been applied (message wording). done: a write was accepted (the `changed` output).
-          STATE = {"header": None, "wrote": False, "done": False}
+          STATE = {"header": None, "wrote": False, "done": False, "dead_tries": 0}
 
 
           class Fatal(Exception):
@@ -627,6 +632,17 @@ jobs:
 
           def account(name, project=None):
               return f"{name}@{project or PROJECT}.iam.gserviceaccount.com"
+
+
+          def own_member():
+              """The account this run is logged in as, as a member; None when service_account is not an account address."""
+              if re.fullmatch(r"[a-z0-9-]+@[a-z0-9.-]+\.gserviceaccount\.com", SERVICE_ACCOUNT):
+                  return "serviceAccount:" + SERVICE_ACCOUNT
+              return None
+
+
+          def with_own(wanted, own):
+              return wanted if own is None or own in wanted else wanted + [own]
 
 
           def nice(member, agent):
@@ -851,11 +867,12 @@ jobs:
               dead_topics = {s["dead_letter"]["topic"] for s in man["subscriptions"] if s["dead_letter"]}
               plan, refuse, warn, notmine = [], [], [], []
 
-              def grants(kind, name, role, wanted):
+              def grants(kind, name, role, wanted, own=None, declared=()):
                   have = members_of(live["policies"].get((kind, name)), role)
                   for m in wanted:
+                      who = OWN_NAME if m == own and m not in declared else nice(m, agent)
                       plan.append({"kind": "grant", "action": "unchanged" if m in have else "grant", "resource": (kind, name),
-                                   "role": role, "member": m, "who": nice(m, agent)})
+                                   "role": role, "member": m, "who": who})
                   for m in have:
                       if m not in wanted:
                           notmine.append(m)
@@ -875,10 +892,12 @@ jobs:
                       else:
                           plan.append({"kind": "topic", "action": "unchanged", "name": t["name"]})
               for t in man["topics"]:
-                  wanted = ["serviceAccount:" + account(n) for n in t["publishers"]]
+                  declared = ["serviceAccount:" + account(n) for n in t["publishers"]]
+                  wanted, own = declared, None
                   if t["name"] in dead_topics:
-                      wanted.append("serviceAccount:" + agent)
-                  grants("topic", t["name"], PUB, wanted)
+                      own = own_member()
+                      wanted = with_own(declared, own) + ["serviceAccount:" + agent]
+                  grants("topic", t["name"], PUB, wanted, own, declared)
                   grants("topic", t["name"], SUB, [])         # a subscriber on a topic can attach a subscription and read
               for s in man["subscriptions"]:
                   d = live["subs"][s["name"]]
@@ -970,12 +989,16 @@ jobs:
               return out
 
 
-          def check_plan(plan, allowed):
+          def check_plan(plan, allowed, man):
               """The closed list: no grant outside it is ever built, whatever the manifest or a bug says."""
+              dead_topics = {s["dead_letter"]["topic"] for s in man["subscriptions"] if s["dead_letter"]}
+              own = own_member()
               for it in plan:
                   if it["kind"] != "grant":
                       continue
-                  if it["role"] not in ROLES or it["member"] not in allowed:
+                  own_grant = (own is not None and it["member"] == own and it["role"] == PUB and it["resource"][0] == "topic"
+                               and it["resource"][1] in dead_topics)
+                  if it["role"] not in ROLES or (it["member"] not in allowed and not own_grant):
                       raise Fatal(f"refusing to grant {it['role']} to {it['member']}: not in the closed list")
 
 
@@ -1000,10 +1023,39 @@ jobs:
 
 
           # ---------------------------------------------------------------------------------- writes
-          def gcloud_write(cmd, what):
-              rc, _, err = sh(cmd)
-              if rc != 0:
-                  raise Fatal(f"could not {what}. Earlier writes stay; re-run to pick up where it stopped.\n{err.strip()}")
+          def sets_dead(it):
+              """The dead-letter topic a subscription write sets, when a refusal of it may be waited out; else None."""
+              s = it["sub"]
+              if own_member() is None or not s["dead_letter"]:
+                  return None
+              if it["action"] == "create" or it["groups"].get("dead"):
+                  return s["dead_letter"]["topic"]
+              return None
+
+
+          def dead_refused(err):
+              low = err.lower()
+              return "pubsub.topics.publish" in low and "dead letter topic" in low
+
+
+          def gcloud_write(cmd, what, dead=None):
+              while True:
+                  rc, _, err = sh(cmd)
+                  if rc == 0:
+                      return
+                  if not (dead and dead_refused(err)):
+                      raise Fatal(f"could not {what}. Earlier writes stay; re-run to pick up where it stopped.\n{err.strip()}")
+                  STATE["dead_tries"] += 1
+                  n = STATE["dead_tries"]
+                  if n == 1:
+                      say(err.strip().splitlines()[0])
+                  if n >= DEAD_TRIES:
+                      raise Fatal(f"could not {what}: Google still refuses its dead-letter topic {dead} after {DEAD_TRIES} tries, 20 s apart "
+                                  "(2 minutes). Most often the new publisher grant on that topic has not applied yet: re-run. If the re-run ends "
+                                  "the same way, the cause is something else: read Google's text. Earlier writes stay.\n" + err.strip())
+                  say(f"waiting for Google to apply the publisher grant on dead-letter topic {dead}: subscription {what.rsplit(' ', 1)[1]} "
+                      f"was refused (try {n} of {DEAD_TRIES}, next in 20 s)")
+                  time.sleep(SLEEP)
 
 
           def retention_flag(sec):
@@ -1040,7 +1092,7 @@ jobs:
                   if s["ordering"]:
                       cmd.append("--enable-message-ordering")
                   cmd += [f"--ack-deadline={s['ack']}", retention_flag(s["retention"]), "--expiration-period=never"] + retry + dead
-                  gcloud_write(cmd, f"create subscription {n}")
+                  gcloud_write(cmd, f"create subscription {n}", sets_dead(it))
                   return
               g = it["groups"]
               cmd = ["gcloud", "pubsub", "subscriptions", "update", n, f"--project={PROJECT}"]
@@ -1057,7 +1109,7 @@ jobs:
                   cmd += retry or ["--clear-retry-policy"]
               if g.get("dead"):
                   cmd += dead or ["--clear-dead-letter-policy"]
-              gcloud_write(cmd, f"update subscription {n}")
+              gcloud_write(cmd, f"update subscription {n}", sets_dead(it))
 
 
           def write_grant(rest, it, agent):
@@ -1091,8 +1143,12 @@ jobs:
                   # The address counts as a whole: `worker1@...` is not found inside `my-worker1@...`.
                   whole = re.search(r"(?<![A-Za-z0-9._-])" + re.escape(email) + r"(?![A-Za-z0-9_-])", raw + text)
                   if "does not exist" not in raw + text or not whole:
+                      own_fix = ""
+                      if it["who"] == OWN_NAME:
+                          own_fix = (f"\nThis is the workflow's own grant: without it Google refuses the dead-letter topic. An owner can run: "
+                                      f"gcloud pubsub topics add-iam-policy-binding {name} --project={PROJECT} --member={member} --role={role}. Then re-run.")
                       raise Fatal(f"could not grant {role} on {kind} {name} to {email} (HTTP {code}). Earlier writes stay; re-run to "
-                                  f"pick up where it stopped.\n{text}")
+                                  f"pick up where it stopped.\n{text}" + own_fix)
                   if n == TRIES:
                       break
                   if (n - 1) % 3 == 0 and n <= 19:
@@ -1124,7 +1180,10 @@ jobs:
               refuse += live["refuse"]
               if refuse:
                   raise Fatal("\n::error::".join(refuse + ["Nothing was written."]))
-              check_plan(plan, allowed_members(man, live["number"]))
+              check_plan(plan, allowed_members(man, live["number"]), man)
+              if any(s["dead_letter"] for s in man["subscriptions"]) and own_member() is None:
+                  say(f"::notice::service_account '{SERVICE_ACCOUNT}' is not a service account address, so this run gives itself no "
+                      "roles/pubsub.publisher on dead-letter topics. Google must already let it publish there.")
               n_grants = sum(1 for it in plan if it["kind"] == "grant")
               c = counts(plan)
               say(f"plan for {PROJECT} from {MP}" + (" (dry run)" if DRY else ""))
