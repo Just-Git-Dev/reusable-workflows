@@ -4,7 +4,7 @@ Apply configuration to an **existing** Cloud Run service — runtime identity, s
 env vars, mounted secrets, probes — then gate on the service's own health endpoint.
 
 ```yaml
-uses: Just-Git-Dev/reusable-workflows/.github/workflows/cloud-run-update.yml@v8.4.2
+uses: Just-Git-Dev/reusable-workflows/.github/workflows/cloud-run-update.yml@v8.5.0
 ```
 
 ## It never deploys an image
@@ -155,7 +155,7 @@ permissions:
 
 jobs:
   configure:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/cloud-run-update.yml@v8.4.2
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/cloud-run-update.yml@v8.5.0
     with:
       service: my-api
       gcp_project: my-project
