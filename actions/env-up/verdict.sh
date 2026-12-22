@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# env-up verdict (environment repo-admin; WIF as SA): checks V1-V4 of docs/env-up.md.
+# env-up verdict (environment repo-admin; WIF as SA): checks V1-V6 of docs/env-up.md.
 # Read-only post-check: fails on the first gap, with its fix.
 set -eo pipefail
 # shellcheck source=/dev/null
@@ -20,6 +20,39 @@ SCRIPTS="$HERE/../../scripts"            # this repo's scripts, by path: the cal
 round_gap() { [ -n "$GAP_ID" ] || { GAP_ID="$1"; GAP_FOUND="$2"; GAP_FIX="$3"; GAP_PROGRESS="$4"; }; }
 in_list() { printf '%s' "$ACCTS" | jq -e --arg n "$1" 'has($n)' > /dev/null; }
 marked() { printf '%s' "$ACCTS" | jq -e --arg n "$1" '.[$n].description | startswith("[project-owned] ")' > /dev/null; }
+# wanted <d>: the accounts V1 asks for; a test sign-in account only while it is live
+wanted() {
+  printf '%s %s' "$1-run" "$1-deployer"
+  case "$LIVE_TESTERS" in *" $1 "*) printf ' %s' "$1-tester" ;; esac
+}
+
+# V6, a pair of the caller's own repo: the Environment exists and has a named branch or tag rule, read with
+# GITHUB_TOKEN. Anything but a readable answer, or the 404 of the Environment itself, is CANNOT-VERIFY.
+check_caller_environment() {
+  local d="$1" repo="$2" env="$3" what fix none none_fix
+  what="Environment $env on $ORG/$repo"
+  fix="the verdict reads it with GITHUB_TOKEN, as check A3 does: see that the caller grants actions: read, then re-run env-up"
+  none="$repo: Environment $env has no branch or tag rule: any branch could sign in as $d-tester"
+  none_fix="add a branch or tag rule to Environment $env of $ORG/$repo, then re-run env-up"
+  probe gh api "repos/$ORG/$repo/environments/$env"
+  # shellcheck disable=SC2153
+  if [ "$PROBE_RC" -ne 0 ]; then
+    if printf '%s' "$PROBE_ERR" | /usr/bin/grep -q 'HTTP 404'; then
+      fail V6 "$repo: Environment $env does not exist: a job that names it would create it with no rule, and any branch could sign in as $d-tester" \
+        "create Environment $env on $ORG/$repo with a branch or tag rule, then re-run env-up"
+    fi
+    cannot_verify V6 "$what" "$fix"
+  fi
+  printf '%s' "$PROBE_OUT" | jq -es 'length == 1 and (.[0] | type == "object" and has("deployment_branch_policy"))' > /dev/null 2>&1 \
+    || { PROBE_ERR="the answer is not an Environment"; cannot_verify V6 "$what" "$fix"; }
+  printf '%s' "$PROBE_OUT" | jq -e '.deployment_branch_policy.custom_branch_policies == true' > /dev/null \
+    || fail V6 "$none" "$none_fix"
+  probe gh api "repos/$ORG/$repo/environments/$env/deployment-branch-policies"
+  [ "$PROBE_RC" -eq 0 ] || cannot_verify V6 "$what" "$fix"
+  printf '%s' "$PROBE_OUT" | jq -es 'length == 1 and (.[0].branch_policies | type == "array")' > /dev/null 2>&1 \
+    || { PROBE_ERR="the answer is not a list of deployment branch policies"; cannot_verify V6 "$what" "$fix"; }
+  printf '%s' "$PROBE_OUT" | jq -e '.branch_policies | length > 0' > /dev/null || fail V6 "$none" "$none_fix"
+}
 
 # V1 and V2 in the mode: one shared count of rounds (22, from `repos_wait.py numbers`); each round reads the account
 # list once and the policy of every <d>-run that is not complete yet. It ends as soon as both hold.
@@ -45,7 +78,7 @@ wait_for_accounts_and_lines() {
     # V1: an account that is there but not marked is never waited for
     while read -r d _; do
       [ -n "$d" ] || continue
-      for name in "${d}-run" "${d}-deployer"; do
+      for name in $(wanted "$d"); do
         if in_list "$name" && ! marked "$name"; then
           fail V1 "\`$name\` exists in \`$P\` but is not marked \`[project-owned]\`" "the marker went away after the f6 job: put it back if F6 made the account, then re-run env-up"
         fi
@@ -54,7 +87,7 @@ wait_for_accounts_and_lines() {
     # V1: an account that is not there yet
     while read -r d _; do
       [ -n "$d" ] || continue
-      for name in "${d}-run" "${d}-deployer"; do
+      for name in $(wanted "$d"); do
         in_list "$name" || round_gap V1 "\`$name\` does not exist in \`$P\`" "F6 did not create it: read the f6 job log" \
           "waiting for ${name}@${P}.${DOM}: the account is not found (has F6 created it?)"
       done
@@ -97,6 +130,12 @@ wait_for_accounts_and_lines() {
     if [ "${sleep_s:-0}" != 0 ]; then sleep "$sleep_s"; fi
   done
 }
+
+# The test sign-in pairs, only in the mode: V1 asks for the live accounts, V6 checks their Environments.
+PAIRS=""
+[ "$MODE" != project-owned ] \
+  || PAIRS="$(python3 "$HERE/register_facts.py" test-signin "${DEPLOY_REGISTER:-$REGISTER}" "$REGISTER")"
+LIVE_TESTERS=" $(printf '%s\n' "$PAIRS" | awk '$4 == "live" {print $1}' | tr '\n' ' ')"
 
 [ "$MODE" != project-owned ] || wait_for_accounts_and_lines
 
@@ -144,6 +183,27 @@ CH="${F9_CHANGES:-}"
 printf '%s' "$CH" | jq -e 'type == "array" and all(.[]; type == "object" and (.repo | type) == "string" and (.action | type) == "string" and (.environment | type) == "string")' > /dev/null 2>&1 \
   || fail V5 "the F9 changes output is malformed (want a JSON array of {repo, action, environment} strings)" "read the f9 job log, then re-run env-up"
 OUTSIDE="$(printf '%s' "$CH" | jq -r --arg e "$E" '.[] | select(.environment != $e) | "- \(.repo): \(.environment): \(.action)"')"
+
+# V6: every live `test_signin` pair, in register order. Another repo than the caller cannot be read with
+# GITHUB_TOKEN: its pair must be listed, and in enforce, in the register F9 read, so that F9 wrote its rule.
+if [ -n "$PAIRS" ]; then
+  ORG="$(python3 "$HERE/register_facts.py" org "${DEPLOY_REGISTER:-$REGISTER}")"
+  checked=0; retired=0
+  while read -r d repo env state listed mode; do
+    if [ "$state" = retired ]; then retired=$((retired + 1)); continue; fi
+    if [ "$ORG/$repo" = "${GITHUB_REPOSITORY:-}" ]; then
+      check_caller_environment "$d" "$repo" "$env"
+    elif [ "$listed" != 1 ]; then
+      fail V6 "$repo: Environment $env is not in $REGISTER: list it there, so that its rule is written and read" \
+        "add $env under environments of $repo in $REGISTER, with branches or tags, then re-run env-up"
+    elif [ "$mode" != enforce ]; then
+      fail V6 "$repo: Environment $env is listed in $REGISTER, but $repo is in report there: F9 wrote no rule in this run" \
+        "switch $repo to enforce by a register PR (repos-register.md section 4), then re-run env-up"
+    fi
+    checked=$((checked + 1))
+  done <<< "$PAIRS"
+  echo "verdict: $checked test sign-in Environment(s) checked, $retired retired pair(s) not read"
+fi
 
 if [ "$MODE" = project-owned ]; then
   echo "verdict: every account, act-as line, service and secret is present in $P"

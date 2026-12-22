@@ -48,8 +48,14 @@ with open(os.environ["STUB_LOG"], "a") as f:
     if body:
         f.write("body " + body + "\n")
 line = tool + " " + " ".join(shown)
+# strict gh (V6): only an entry with "x", equal to the whole call, answers; any other call fails
+strict = tool == "gh" and os.environ.get("STUB_STRICT_GH") == "1"
 for e in json.load(open(os.environ["STUB_TABLE"])):
-    if e["m"] in line or (e["m"] == "testIamPermissions" and "testIamPermissions" in " ".join(args)):
+    if strict:
+        hit = e.get("x") == line
+    else:
+        hit = "m" in e and (e["m"] in line or (e["m"] == "testIamPermissions" and "testIamPermissions" in " ".join(args)))
+    if hit:
         out = e.get("out", "")
         if "seq" in e:
             # the n-th match answers seq[n] (the last one from then on): a state that changes per round
@@ -66,6 +72,9 @@ for e in json.load(open(os.environ["STUB_TABLE"])):
             sys.stdout.write("\n%s" % e.get("http", 200))
         sys.stderr.write(e.get("err", ""))
         sys.exit(e.get("rc", 0))
+if strict:
+    sys.stderr.write("stub gh: unexpected call: %s\n" % line)
+    sys.exit(97)
 sys.exit(0)
 '''
 
@@ -1013,7 +1022,209 @@ def mode_structure_cases():
           and sorted(need("verdict")) == ["f9-environments", "turnstile"], {j: jobs[j].get("needs") for j in jobs})
 
 
+# ---- the test sign-in account (`test_signin`, docs/env-up.md cases 29 to 33) ----
+
+def ts_register(repo="root", env="e2e", retire=False, ui=None, **kw):
+    """po_register with test_signin on `api` (and, with `ui`, a second one on `issuer`)."""
+    reg = po_register(**kw)
+    # the testers are derived only from a register the validator accepts, so this one declares its accounts
+    reg["service_accounts"] = [{"name": n, "description": n} for n in ALL_NAMES if not n.startswith("shared-")]
+    ts = {"repo": repo, "environment": env}
+    if retire:
+        ts["retire"] = True
+    reg["repos"][1]["deploys"][0]["test_signin"] = ts
+    if ui:
+        reg["repos"][2]["deploys"][0].update(env_secret=True, test_signin=ui)
+    return reg
+
+
+TS_NAMES = ALL_NAMES + ("api-tester",)
+ENV_CALL = "gh api repos/Example-Org/root/environments/e2e"
+RULE_CALL = ENV_CALL + "/deployment-branch-policies"
+CUSTOM = json.dumps({"name": "e2e", "deployment_branch_policy": {"protected_branches": False,
+                                                               "custom_branch_policies": True}})
+
+
+def rules(*kinds):
+    return json.dumps({"total_count": len(kinds),
+                       "branch_policies": [{"name": "main" if k == "branch" else "v*", "type": k} for k in kinds]})
+
+
+def ts_verdict(overrides=(), reg=None, names=TS_NAMES, env_out=CUSTOM, rule_out=None, env=None, **kw):
+    table = list(overrides) + [{"m": "service-accounts list", "out": acct_list(names)},
+                               {"x": ENV_CALL, "out": env_out},
+                               {"x": RULE_CALL, "out": rules("branch") if rule_out is None else rule_out}]
+    e = {"GITHUB_REPOSITORY": "Example-Org/root", "STUB_STRICT_GH": "1"}
+    e.update(env or {})
+    return po_verdict(table, env=e, reg=reg or ts_register(), **kw)
+
+
+def gh_calls(r):
+    return [l for l in r["log"].splitlines() if l.startswith("gh ")]
+
+
+def counted(n, m):
+    return f"verdict: {n} test sign-in Environment(s) checked, {m} retired pair(s) not read\n"
+
+
+def test_signin_doctor_cases():
+    print("test sign-in: doctor B12 (case 30)")
+    for label, retire in (("a live", False), ("a retired", True)):
+        reg = ts_register(retire=retire)
+        r = po_gcp([{"m": "service-accounts list", "out": acct_list(TS_NAMES, desc={"api-tester": ""})}], reg=reg)
+        one_error(f"30 B12: {label} tester without the marker fails naming it", r, "B12",
+                  "`api-tester` already exists in `proj` and is not marked `[project-owned]`",
+                  "F6 never adopts an account")
+        r = po_gcp([{"m": "service-accounts list", "out": acct_list(TS_NAMES)}], reg=reg)
+        check(f"30 B12: {label} tester with the marker passes", r["rc"] == 0 and "ok   B12" in r["out"],
+              f"{r['out']} {r['err']}")
+        r = po_gcp(reg=reg)
+        check(f"30 B12: {label} tester not in the list passes", r["rc"] == 0 and "ok   B12" in r["out"],
+              f"{r['out']} {r['err']}")
+    r = po_gcp([{"m": "service-accounts list", "out": acct_list(TS_NAMES, desc={"api-tester": ""})}],
+               reg=register(), deploy_reg=ts_register())
+    one_error("30 B12: the testers come from the deploy register", r, "B12", "`api-tester`")
+    r = po_gcp([{"m": "service-accounts list", "out": acct_list(TS_NAMES, desc={"api-tester": ""})}])
+    check("30 B12: without test_signin a `-tester` of that name is not looked at", r["rc"] == 0, r["out"] + r["err"])
+
+
+def test_signin_verdict_cases():
+    print("test sign-in: verdict V1 (case 30)")
+    r = ts_verdict(names=ALL_NAMES)
+    one_error("30 V1: a live tester that is missing is waited for, then fails", r, "V1",
+              "`api-tester` does not exist in `proj`", "F6 did not create it: read the f6 job log")
+    check("30 ... 22 list reads, a progress line naming the tester, no Environment read",
+          count(r["log"], "service-accounts list") == 22 and "waiting for api-tester@proj." in r["err"]
+          and not gh_calls(r), r["err"])
+    r = ts_verdict(names=ALL_NAMES, reg=ts_register(retire=True))
+    check("30 V1: a retired tester that is missing passes", r["rc"] == 0 and
+          count(r["log"], "service-accounts list") == 1, f"{r['out']} {r['err']}")
+    r = ts_verdict([{"m": "service-accounts list", "out": acct_list(TS_NAMES, desc={"api-tester": ""})}])
+    one_error("30 V1: a live tester without the marker fails at once", r, "V1",
+              "`api-tester` exists in `proj` but is not marked `[project-owned]`")
+    check("30 ... one list read", count(r["log"], "service-accounts list") == 1, r["log"])
+    r = ts_verdict([{"m": "service-accounts list", "out": acct_list(TS_NAMES, desc={"api-tester": ""})}],
+                   reg=ts_register(retire=True))
+    check("30 V1: a retired tester without the marker is not V1's", r["rc"] == 0, f"{r['out']} {r['err']}")
+
+    print("test sign-in: V6, the caller (case 31)")
+    missing_fix = ("Fix: create Environment e2e on Example-Org/root with a branch or tag rule, then re-run env-up")
+    rule_text = "::error::V6 root: Environment e2e has no branch or tag rule: any branch could sign in as api-tester. " \
+                "Fix: add a branch or tag rule to Environment e2e of Example-Org/root, then re-run env-up"
+    r = ts_verdict()
+    check("31 one branch rule passes, with the count line before the closing line",
+          r["rc"] == 0 and in_order(r["out"], counted(1, 0), "verdict: every account, act-as line"),
+          f"{r['out']} {r['err']}")
+    check("31 ... exactly the two reads, no write", gh_calls(r) == [ENV_CALL, RULE_CALL]
+          and no_writes(r["log"])[0], r["log"])
+    r = ts_verdict(rule_out=rules("tag"))
+    check("31 one tag rule passes", r["rc"] == 0 and counted(1, 0) in r["out"], f"{r['out']} {r['err']}")
+    r = ts_verdict([{"x": ENV_CALL, "rc": 1, "err": "gh: Not Found (HTTP 404)"}])
+    errs = errors(r)
+    check("31 HTTP 404: the exact does-not-exist line",
+          r["rc"] == 1 and errs == ["::error::V6 root: Environment e2e does not exist: a job that names it would "
+                                    "create it with no rule, and any branch could sign in as api-tester. "
+                                    + missing_fix], errs)
+    check("31 ... no count line, no closing line", "verdict:" not in r["out"], r["out"])
+    for label, kw in (("no deployment_branch_policy", {"env_out": json.dumps({"deployment_branch_policy": None})}),
+                      ("protected branches only", {"env_out": json.dumps({"deployment_branch_policy": {
+                          "protected_branches": True, "custom_branch_policies": False}})}),
+                      ("an empty policy list", {"rule_out": rules()})):
+        r = ts_verdict(**kw)
+        check(f"31 {label}: the no-rule line", r["rc"] == 1 and errors(r) == [rule_text], f"{errors(r)} {r['err']}")
+    fix = ("Fix: the verdict reads it with GITHUB_TOKEN, as check A3 does: see that the caller grants actions: read, "
+           "then re-run env-up")
+    head = "::error::V6 CANNOT-VERIFY Environment e2e on Example-Org/root: "
+    for call, label in ((ENV_CALL, "the Environment"), (RULE_CALL, "the policies")):
+        for code in ((403, 500) if call == ENV_CALL else (403, 404, 500)):
+            r = ts_verdict([{"x": call, "rc": 1, "err": f"gh: nope\n(HTTP {code})"}])
+            check(f"31 HTTP {code} on {label}: CANNOT-VERIFY, never a pass",
+                  r["rc"] == 1 and errors(r) == [f"{head}gh: nope (HTTP {code}). {fix}"], f"{errors(r)} {r['err']}")
+    for label, kw in (("an Environment answer that is not JSON", {"env_out": "<html>"}),
+                      ("an empty Environment answer", {"env_out": ""}),
+                      ("a policy answer without branch_policies", {"rule_out": "{}"}),
+                      ("an empty policy answer", {"rule_out": ""})):
+        r = ts_verdict(**kw)
+        check(f"31 {label}: CANNOT-VERIFY", r["rc"] == 1 and len(errors(r)) == 1 and errors(r)[0].startswith(head),
+              f"{errors(r)} {r['err']}")
+
+    print("test sign-in: V6, another repository (case 32)")
+    other = ts_register(repo="api")
+    r = ts_verdict(reg=other)
+    one_error("32 not listed (the repo lists only stage)", r, "V6",
+              "api: Environment e2e is not in repos.yaml: list it there, so that its rule is written and read. "
+              "Fix: add e2e under environments of api in repos.yaml, with branches or tags, then re-run env-up")
+    r = ts_verdict(reg=ts_register(repo="elsewhere"))
+    one_error("32 a repo that is not in the register at all", r, "V6", "elsewhere: Environment e2e is not in repos.yaml")
+
+    def env_reg(mode=None, default="enforce", entry="e2e"):
+        reg = env_register(defaults={"mode": default})
+        reg["repos"][1].pop("mode")
+        if mode:
+            reg["repos"][1]["mode"] = mode
+        reg["repos"][1]["environments"] = [entry]
+        return reg
+
+    for label, ereg in (("its own mode", env_reg(mode="report")), ("defaults.mode", env_reg(default="report")),
+                        ("no mode at all", env_reg(default=None))):
+        r = ts_verdict(reg=ereg, deploy_reg=other)
+        one_error(f"32 listed, in report by {label}", r, "V6",
+                  "api: Environment e2e is listed in repos.yaml, but api is in report there: F9 wrote no rule in "
+                  "this run. Fix: switch api to enforce by a register PR (repos-register.md section 4), "
+                  "then re-run env-up")
+    for label, ereg in (("a string entry", env_reg(mode="enforce", default="report")),
+                        ("a mapping entry", env_reg(entry={"name": "e2e", "tags": ["v*"]}))):
+        r = ts_verdict(reg=ereg, deploy_reg=other)
+        check(f"32 listed and in enforce ({label}) passes, no read of GitHub",
+              r["rc"] == 0 and counted(1, 0) in r["out"] and not gh_calls(r), f"{r['out']} {r['err']}")
+    r = ts_verdict(env={"GITHUB_REPOSITORY": "example-org/root"})
+    one_error("32 the caller is matched exactly: another case is another repository", r, "V6", "is not in repos.yaml")
+    check("32 ... and is not read", not gh_calls(r), r["log"])
+
+    print("test sign-in: V6, retired and order (case 33)")
+    r = ts_verdict(reg=ts_register(retire=True))
+    check("33 a retired pair is not read and is counted", r["rc"] == 0 and counted(0, 1) in r["out"]
+          and not gh_calls(r), f"{r['out']} {r['err']}")
+    reg = ts_register(retire=True, ui={"repo": "root", "environment": "e2e"})
+    r = ts_verdict(reg=reg, names=ALL_NAMES + ("issuer-tester",))
+    check("33 one live, one retired", r["rc"] == 0 and counted(1, 1) in r["out"]
+          and gh_calls(r) == [ENV_CALL, RULE_CALL], f"{r['out']} {r['err']}")
+    reg = ts_register(repo="api", ui={"repo": "root", "environment": "e2e"})
+    r = ts_verdict(reg=reg, names=TS_NAMES + ("issuer-tester",))
+    one_error("33 register order: the first gap ends the run", r, "V6", "api: Environment e2e is not in")
+    check("33 ... the second pair is not read", not gh_calls(r), r["log"])
+    r = ts_verdict(env={"F9_CHANGES": "{"})
+    one_error("33 V5 runs before V6", r, "V5", "malformed")
+    check("33 ... no Environment read", not gh_calls(r), r["log"])
+
+    print("test sign-in: no key (case 29)")
+    r = ts_verdict(reg=po_register())
+    check("29 no test_signin: no V6, no count line, no gh call",
+          r["rc"] == 0 and "V6" not in r["out"] + r["err"] and "test sign-in" not in r["out"] + r["err"] + r["summary"]
+          and not gh_calls(r), f"{r['out']} {r['err']} {r['log']}")
+
+
+def test_signin_structure_cases():
+    print("test sign-in: the workflow")
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    check("the verdict job has contents: read, actions: read, id-token: write and nothing else",
+          jobs["verdict"].get("permissions") == {"contents": "read", "actions": "read", "id-token": "write"},
+          jobs["verdict"].get("permissions"))
+    vstep = next(s for s in jobs["verdict"]["steps"] if s.get("name", "").startswith("Verdict"))
+    check("the verdict step has GH_TOKEN: github.token", vstep["env"].get("GH_TOKEN") == "${{ github.token }}",
+          vstep["env"])
+    named = {j: v.get("environment") for j, v in jobs.items() if "environment" in v}
+    check("no job names any Environment but the environment input",
+          all(v == "${{ inputs.environment }}" for v in named.values()), named)
+    docs = (ROOT / "docs" / "env-up.md").read_text()
+    caller = docs.split("## Caller example", 1)[1].split("jobs:", 1)[0]
+    check("the documented caller permissions include actions: read", "  actions: read\n" in caller, caller)
+
+
 def project_owned_cases():
+    test_signin_doctor_cases()
+    test_signin_verdict_cases()
+    test_signin_structure_cases()
     mode_off_cases()
     facts_cases()
     mode_doctor_cases()

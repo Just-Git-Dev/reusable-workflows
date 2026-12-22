@@ -402,6 +402,7 @@ jobs:
     environment: ${{ inputs.environment }}
     permissions:
       contents: read
+      actions: read          # V6 reads the caller's Environments with GITHUB_TOKEN
       id-token: write
     steps:
       - name: Checkout the caller (the register)
@@ -432,8 +433,9 @@ jobs:
 
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-      - name: Verdict (V1-V4)
+      - name: Verdict (V1-V6)
         env:
+          GH_TOKEN: ${{ github.token }}
           PROJECT_ID: ${{ inputs.project_id }}
           SA: ${{ inputs.service_account }}
           REGISTER: ${{ inputs.register_path }}
