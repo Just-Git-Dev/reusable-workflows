@@ -2,9 +2,11 @@
 
 Status: phase 1 is RELEASED (v8.5.0) and proven live once; two sign-ins are still to prove
 (section 3). Phases 2 to 9 are a DRAFT: nothing of them is built. This revision works in the owner's
-answers of 2026-12-22 (section 15) and the results of the placement review of the same day. No
-source, test or CI file was changed by this revision. Nine new open points wait for the owner
-(section 16).
+answers of 2026-12-22 (section 15) and the results of the placement review of the same day. It was
+corrected on 2026-12-23 after a check of the plan against the code of the three repos; section 17
+says what was read for that. No source, test or CI file was changed by this revision. Twelve open
+points wait for the owner (section 16): N1 to N9, of which N2, N5 and N6 were widened, and the new
+N10 to N12.
 
 **Controlling documents, in this order.** (1) The owner's rule of 2026-12-22 (section 2) and the
 owner's answers recorded in sections 15 and 15a. (2) The owner's rulings of 2026-12-22 in
@@ -22,11 +24,12 @@ here without names. Consumers are named consumer A to D only; consumer A is the 
 waits for the test sign-in account. F5 to F9 are the register's features: F5 sign-in link, F6
 accounts, F7 deploy scope, F8 secrets, F9 Environments.
 
-**Evidence marks.** VERIFIED = read in source on 2026-12-22, with path:line. DOC = stated by Google's
-or GitHub's documentation, not tested live. REPORTED = told to me by the coordinator or by the
-review; I did not read that repo or that live system. INFERRED = follows from the others.
-NOT VERIFIED = could not be checked; the plan names the check. Section 17 says which lines were read
-again for this revision and which are carried over from revision 2.
+**Evidence marks.** VERIFIED = read in source on 2026-12-22, or on 2026-12-23 where section 17 lists
+the line, with path:line. DOC = stated by Google's or GitHub's documentation, not tested live.
+REPORTED = told to me by the coordinator or by the review; I did not read that repo or that live
+system. INFERRED = follows from the others. NOT VERIFIED = could not be checked; the plan names the
+check. Section 17 says which lines were read again for this revision and which are carried over from
+revision 2.
 
 ## 1. Summary (one screen)
 
@@ -39,7 +42,9 @@ project writes it in its own register, and its own run makes the accounts and wr
    kind: `test_signin` (released), `push_signer` (phase 7a), a job entry with its trigger account
    (phase 8a).
 2. No account can be signed in to from every branch of a repo: a deployer only from one GitHub
-   Environment (phase 3), a central job account only from a main-only Environment (phase 6a).
+   Environment that is proven to exist with a rule (phase 3), a central job or release account only
+   from an Environment with a rule (phase 6a). Where that rule allows tags, every writer who can
+   push a tag can still sign in (open point N10).
 3. Every account a service runs as can write logs and traces and use the project's quota without a
    line anywhere (phase 5b). Google services come switched on as one standard set (phase 5c).
 4. A project that already runs hands its accounts over to its register in one sitting, with no
@@ -50,47 +55,65 @@ project writes it in its own register, and its own run makes the accounts and wr
    access is a diff (phase 2).
 
 ACCESS is then edited only for a new project or environment, a change of domain, a renewal of
-people's access, and the three named exceptions of section 2.
+people's access, and the named exceptions of section 2. Each exception is one edit per environment
+of the project, so two for a staging and production pair (open point N5).
 
 **The phases.**
 
 | Phase | Goal | Repo and release | What the owner does |
 |---|---|---|---|
 | 1 | test sign-in account from one register key | RW minor, **released v8.5.0** | nothing; consumer A's session sends two sign-in results |
-| 2 | generated file of every derived account and grant | RW minor | says "release" |
-| 3 | a deployer signs in only from one Environment | RW minor | says "release" |
+| 3 | a deployer signs in only from one Environment, and that Environment is checked | RW minor, released before phase 2 | says "release"; decides open point N10 (tag rules) |
+| 2 | generated file of every derived account and grant | RW minor, after phase 3 | says "release" |
 | 7a | push signer from one register key | RW minor, then ACCESS config | says "release"; removes one live caller line by hand; approves one prune and one retire run |
 | 4 | standard accounts derived, hand-listing is an error | RW **major** (v9.0.0) | says "release" |
-| 5a | engine writes expiry and secret-name conditions; reads every secret policy | ENGINE minor | says "release"; approves the live proof P-live-2 |
-| 5b | home for project-wide rights of a service's account | ENGINE minor | says "release"; approves the live proof P-live-3 |
+| 5a | engine writes expiry and secret-name conditions; reads every secret policy; a person's old line can be removed | ENGINE minor; ACCESS anchor script and audit workflow | runs the fleet anchor once, before the pin bump, so the read identity may list secrets; says "release"; approves the live proof P-live-2 |
+| 5b | home for project-wide rights of a service's account | ENGINE minor | says "release"; approves the live proof P-live-3; for each new special role: role script, re-anchor, then the config line |
 | 5c | one standard set of Google services | ENGINE minor | says "release"; confirms the list (open point N6) |
 | 5d | a key grant may name an account the project made | ENGINE minor | says "release" |
-| 6a | early fix: no central account from every branch; registry rights on the one registry | ACCESS config | approves each apply and each prune; runs the role script for two small roles |
+| 6a | early fix: no central account from every branch; registry rights on the one registry; small custom roles in place of predefined project-wide ones | ACCESS config, role files, grantable list | approves each apply and each prune; for each new role: role script, then re-anchor, then config |
 | 6b | cross-project registry grant on one repository | ACCESS config | approves one apply and one prune |
 | 6c | people through a group, 90 days | ACCESS config, after 5a | creates the group (O1); approves apply and prune |
-| 6d | standard set and fixed rights applied to every project | ACCESS config, after 5b and 5c | approves the applies |
+| 6d | standard set, fixed rights and the fixed set of job accounts applied to every project | ACCESS config, after 5b and 5c | approves the applies |
 | 7 | custom sign-in accounts with a review date | RW minor | says "release" |
-| 8a | jobs, queues and schedules from the register | RW minor, ACCESS role files | says "release"; runs the role script |
-| 8b | hand-over tools | ENGINE minor (5e), RW minor | says "release" twice |
-| 8c | each running project moves to its register | per project | approves one release run and one prune per project |
-| 9 | later hardening: `repo-admin` limited to `<d>-env` secrets; Google checks branch and workflow file; log view | ACCESS roles, ENGINE | runs the role script; own plans |
+| 8a | jobs, queues and schedules from the register | RW minor, ACCESS role files | says "release"; runs the role script, then the re-anchor |
+| 8b | hand-over tools, with a prune of their own | ENGINE minor (5e), RW minor, one ACCESS test | says "release" twice |
+| 8c | each running project moves to its register | per project | approves one release run and one hand-over prune per project; decides open point N12 before one consumer moves |
+| 9 | later hardening: `repo-admin` limited to `<d>-env` secrets; Google checks branch and workflow file; log view | ACCESS roles, ENGINE | runs the role script, then the re-anchor; own plans |
 
 **What the owner must do by hand, and when.**
 
 1. **Now (phase 6a).** Approve the apply of the registry-only grants, then the prune of the
    project-wide registry roles, then one sign-in swap per account, each after the consumer's session
-   reports a green run from the new Environment.
+   reports a green run from the new Environment. For the four release accounts and the Pub/Sub job
+   account the consumer's own change lands first (changes 4b and 8).
 2. **At each release.** Say the word. A merge or push never implies a release.
 3. **Before phase 6c.** O1: look for the people group, create it if missing, allow outside members
-   if needed, add the people.
+   if needed, add the people. No other phase waits for O1 (9.6, part 5a).
 4. **In phases 5a and 5b.** Approve two live proofs on a staging project (P-live-2, P-live-3).
+   **Before the pin bump to 5a:** run the fleet anchor script once, dry run first, so that the read
+   identity may list secrets. Without it the new secret audit is refused in every project in the
+   mode (9.6).
 5. **In phase 7a.** Remove the old signer's one live caller line by hand on the day the register
    drops it; the command is handed over.
-6. **Before phase 8a goes live, and in phases 6a and 9.** Run the role script
-   (`ACCESS:bootstrap/manage-roles.sh`; only a human Owner applies roles, VERIFIED
-   `ACCESS:bootstrap/roles/org/repoAdmin.yaml:14`).
-7. **In phase 8c, per project.** Approve the central release run, and later the prune of what is left.
-8. **Whenever a named exception of section 2 occurs.** One central change and its apply.
+6. **For every new project-level role (5b `special`, 6a, 8a, 9a), in this order: role script,
+   re-anchor, config.** First run the role script (`ACCESS:bootstrap/manage-roles.sh`; only a human
+   Owner applies roles, VERIFIED `ACCESS:bootstrap/roles/org/repoAdmin.yaml:14`). Then the role is
+   appended to the fleet provisioner's grantable list and the owner re-anchors, dry run first
+   (re-anchoring is a human step, VERIFIED `ACCESS:docs/FLEET-ANCHOR.md:533`). Only then the config
+   that binds the role is applied. Without the list entry Google denies the bind part-way through an
+   apply (VERIFIED `ACCESS:bootstrap/grantable-roles.txt:1-8`; none of the new roles is on the list
+   today). This is also a security step: a role on that list can be granted by the fleet identity
+   to any member on every project in its reach. So a role that no config uses any more leaves the
+   list at the next re-anchor.
+7. **In phase 8c, per project.** Approve the central release run, and later the hand-over prune. The
+   released entries leave the config only after that prune (9.9).
+8. **Whenever a named exception of section 2 occurs.** One central change per environment and its
+   apply.
+9. **The list of who may push to each root repo.** Write it down once per project. Phase 3 gives it
+   a place in the register and a weekly comparison with GitHub. Until then, and after it if no
+   token of the run can read the list (P-live-8), the owner compares it by hand. Proposed by the
+   plan, not said by the owner: every 90 days, together with the renewal of people's access.
 
 ## 2. The owner's rule, and the named exceptions
 
@@ -103,16 +126,36 @@ services, the sign-in pool, the one image registry's name, and a short fixed set
 whose lines name no service, topic, queue, secret or service repo. Everything named after a part of
 the application is declared in the project's register.
 
-**The named exceptions. An application change still needs one central change in exactly these cases:**
+**Two central lines do not meet that description today** (VERIFIED 2026-12-23). The job account that
+runs `bootstrap-pubsub` signs in from one named service repo
+(`ACCESS:projects/<consumer-A-staging>/config.yaml:171`), so a second service repo with a Pub/Sub
+manifest of its own would be a central edit. And that account, like the sign-in-settings account, is
+declared in one project only, so another project's first topic would need a new central account.
+Phase 6a (change 8) moves the sign-in to a main-only Environment of the root repo, and phase 6d
+declares the fixed set in every project. Until both are done, these two application changes still
+need a central edit.
+
+**The named exceptions. An application change still needs a central change in exactly these cases.**
+"One central change" is one edit per environment of the project. ACCESS's parity test compares the
+staging and the production config: every top-level block, and every `baseline` key other than
+`apis`, must be equal, and only a whole key can be production-only (VERIFIED
+`ACCESS:tests/test_configs.py:943-960`). So a key, an extra service or a special right that staging
+alone needs is two edits, or an edit of the test. Open point N5 asks for a per-side form.
 
 1. **Encryption keys.** A new key is one central change (answer 15a.6; the earlier ruling R8 stands,
    VERIFIED `ACCESS:docs/adr/ADR-016-project-baseline.md:144-149`). The key's grant may name an
    account the project made (phase 5d). Open point N5: today the same key must also be declared for
    production.
-2. **A Google service outside the standard set.** One central line (answer 15a.5, phase 5c).
+2. **A Google service outside the standard set.** One central line per environment (answer 15a.5,
+   phase 5c).
 3. **A special project-wide right.** Any project-wide right other than telemetry and quota, for
-   example user administration of a sign-in service, is one line in a short central list with pinned
-   roles (answer 15a.1, phase 5b).
+   example user administration of a sign-in service, is one line per environment in a short central
+   list with pinned roles (answer 15a.1, phase 5b). Whoever can deploy the service can use the right
+   (section 14).
+4. **Only if open point N6 is answered B: the first use of an add-on group of Google services.** One
+   central line per environment, caused by an application change.
+5. **Only if open point N12 is answered B: a family of secrets that is not a `<d>-env`.** One central
+   line with a secret-name condition.
 
 **Not exceptions, because the rule's own words cover them or they are not application changes:** a new
 environment (this includes the cross-project registry grant between two environments, section 9,
@@ -139,10 +182,11 @@ and is corrected by the docs unit of phase 2.
 | P-live-2 | the provisioning identity's own granting power accepts a conditional project line | phase 5a | a dry run plus one throwaway line, owner-approved |
 | P-live-3 | a project role can be given to the set of all service accounts of a project, by the provisioning identity, for the two fixed roles | phase 5b | one owner-approved apply on a staging project; a new runtime account then writes a log line with no further run |
 | P-live-4 | a new push signer needs no token-creator line for Google's Pub/Sub agent | the closed list of phase 7a | consumer A's session, staging: one delivered push signed by the new signer |
-| P-live-5 | `repo-admin` can still create a `<d>-env` secret under a secret-name condition | phase 9 | staging, after the role script |
+| P-live-5 | under a condition on the name suffix `-env`, `repo-admin` can still create a `<d>-env` secret, read it, and read and write its policy; a secret named `x-env-old` is refused | phase 9 | staging, after the role script and the re-anchor |
 | P-live-6 | names and launch stage of the job, queue and schedule permissions; whether a schedule has an access list of its own | the role files of phase 8a | read-only `roles describe` by the owner account |
 | P-live-7 | whether the generated secret-name condition equals the one hand-made conditional line | taking that line over in phase 5a | compare in a dry run; else it stays human-managed |
-| also | the group of answer 6 exists; the registry grants of phase 6a are applied; the plans of consumers B to D allow no branch protection; GitHub's new subject form for repos created after 2026-07-15 | 6c; 6a; section 14; phase 1 limit (d) | O1; a read-back; each consumer's session; the first affected sign-in fails closed |
+| P-live-8 | a token of the weekly run can list who may push to the root repo | the weekly comparison of the writer list (phase 3) | consumer A's session: one read; if it is refused, the comparison stays a dated check by the owner |
+| also | the group of answer 6 exists; the registry grants of phase 6a are applied; the read identity may list secrets after the anchor run of phase 5a; the plans of consumers B to D allow no branch protection; GitHub's new subject form for repos created after 2026-07-15 | 6c; 6a; 5a; section 14; phase 1 limit (d) | O1; a read-back; one daily audit that says how many secrets it examined; each consumer's session; the first affected sign-in fails closed |
 
 ## 4. Order of the phases, what runs side by side, what a project gains
 
@@ -150,10 +194,15 @@ and is corrected by the docs unit of phase 2.
 
 1. **Phase 6a now, beside everything.** It closes the widest hole that exists today: central job
    accounts that any branch can sign in to. It is config only and waits for no release.
-2. **Phases 2 and 3 next.** 3 closes the same hole for deployers. 2 must exist before the major (4)
-   and before custom accounts (7), which both lean on the file. They share one file: the F5
-   workflow gets an input from each. So phase 2's unit U9 runs after phase 3's unit U11; every
-   other unit of the two runs side by side.
+2. **Phase 3, then phase 2.** 3 closes the same hole for deployers, and it is released first. 2 must
+   exist before the major (4) and before custom accounts (7), which both lean on the file. The two
+   share more than one file. The F5 workflow gets an input from each. Their document units edit the
+   same pages (`docs/repos-register.md`, `docs/env-up.md`, `README.md`, `DECISIONS.md`). Both add
+   workflow inputs, and `catalog.json` is generated from every workflow's inputs. And phase 2's U9
+   and phase 3's U-V6 both own `.github/workflows/env-up.yml` and `tests/run_env_up_tests.py`. So
+   phase 3 is built and released as one minor. Phase 2's generator and F1 units (U7, U8) may be built
+   beside it. Phase 2's document unit U0 runs after phase 3's U13, and its U9 after U11 and U-V6.
+   Each of the two releases ends with one closing unit that regenerates the catalog.
 3. **Phase 7a after 3.** It shares the derive and validator files with 3, so the two run one after
    the other. It is the first real move of an account out of ACCESS, and it proves the pattern (new
    name, overlap, hand-removed old line) on one small account.
@@ -163,19 +212,26 @@ and is corrected by the docs unit of phase 2.
 5. **Phase 5 in the ENGINE, beside all RW phases.** Inside it the order is 5a, 5b, 5c, 5d: all four
    change one shared file (`ENGINE:engine/providers/gcp.py`), so they run one after the other, each
    its own minor release. 5b must be released before any hand-over, because a runtime account that
-   moves would otherwise lose telemetry.
-6. **Phases 6b, 6c, 6d.** 6b can run today. 6c waits for 5a and O1. 6d waits for 5b and 5c.
+   moves would otherwise lose telemetry. 5a keeps an undated `user:` line valid, with a warning, so
+   the pin bump to 5a or to any later part stops no project and waits for no group.
+6. **Phases 6b, 6c, 6d.** 6b can run today. 6c waits for 5a and O1. 6d waits for 5b and 5c. Nothing
+   else waits for O1: the engine refuses every `user:` line only from its next major, after 6c is
+   finished in every project.
 7. **Phase 7 when a project asks for a custom account.** It waits for 2 and P-live-1. No project has
    asked (NOT VERIFIED); the long-term vision is that there are none.
-8. **Phase 8 last.** 8a (job kind) needs the owner's run of the role script. 8b (hand-over tools)
-   needs 4, 5b and 8a's design. 8c moves one project at a time, the project with jobs only after 8a.
+8. **Phase 8 last.** 8a (job kind) needs the owner's run of the role script and the re-anchor. 8b
+   (hand-over tools) needs 4, 5b and 8a's design, and it rewrites ACCESS's mode test before the first
+   move. 8c moves one project at a time, the project with jobs only after 8a, and the consumer of
+   open point N12 only after that point is answered.
 9. **Phase 9 after phase 5a's audit** shows which secrets exist; its other two parts wait for nothing
    and nothing waits for them.
 
 **Side by side.** RW, ENGINE and ACCESS work never waits on each other except where the table of
 section 1 says "after". Inside RW every phase changes the derive and validator files, so the RW phases run
 one after the other; the one exception is phase 2, whose generator and F1 units (U7, U8) run
-beside phase 3. Inside the ENGINE: nothing, one file. Per project in 8c: never two projects at once.
+beside phase 3. The document units of two RW phases never run at the same time, and `catalog.json`
+is regenerated by one closing unit per release. Inside the ENGINE: nothing, one file. Per project in
+8c: never two projects at once.
 
 **What a project gains from each phase.**
 
@@ -183,35 +239,35 @@ beside phase 3. Inside the ENGINE: nothing, one file. Per project in 8c: never t
 |---|---|
 | 1 | a test job can read one service's settings without a hand-made account or a central change |
 | 2 | every change in access, also one caused by a new version of RW, is a visible diff |
-| 3 | a branch of a service repo can no longer deploy or read `<d>-env` |
+| 3 | a branch of a service repo can no longer deploy or read `<d>-env` by naming an Environment that has no rule. Where the Environment's rule allows tags, a writer who can push a tag still can (open point N10) |
 | 7a | a new push receiver needs no central change; the signer can call one service only |
 | 4 | a new service is one entry; nobody lists accounts by hand |
 | 5a | people's access ends by itself; every secret policy is read daily |
-| 5b | a new service has logs and traces at once; a special right is one reviewed line |
+| 5b | a new service has logs and traces at once; a special right is one central line, approved with the list of who can use the account in view |
 | 5c | a new project has its services on from birth; no CI account can switch services on |
 | 5d | an application in the mode can use a key at all (today nobody can grant it) |
-| 6a | no central job account can be used from a branch; the clean-up account cannot touch a second registry |
+| 6a | no central job or release account can be used from a branch; the clean-up account cannot touch a second registry; a central account holds a predefined project-wide role only by a named exception |
 | 6b | another environment reads one registry repository, not every one of the project |
 | 6c | no person holds a lasting grant |
 | 6d | the same services and rights in every project, from one list |
 | 7 | a one-off need gets an account that cannot outlive its review date |
 | 8a | a new job, queue or schedule needs no central change |
 | 8b, 8c | a running project owns all its application accounts; ACCESS holds only the fixed set |
-| 9 | a writer of the root repo can no longer reach secrets outside `<d>-env`; Google itself checks the branch |
+| 9 | `repo-admin` can no longer write the policy of a secret outside `<d>-env` directly; reach through another account ends only when no account of the project reads such a secret (9a). Google itself checks the branch, which closes the silent widening of an Environment rule and not a visible push to an unprotected main (9b) |
 
 ## 5. What cannot be built as the notes say, and what the answers did with it
 
 | # | The notes or an answer say | What stops it | Evidence | Where it went |
 |---|---|---|---|---|
 | C1 | Answer 4: every sign-in is limited to repo + branch + Environment, plus the workflow file | A sign-in member matches one attribute. The link maps only subject, repository and owner. With an Environment, GitHub's default subject carries the Environment instead of the branch | VERIFIED `ENGINE:engine/providers/gcp.py:568`; DOC | **Answered (15.3): A now, C later.** Google checks repo + Environment, GitHub's Environment rule checks the branch (phases 1 and 3). A second provider that lets Google check branch and file is phase 9; nothing waits for it |
-| C2 | Answer 4: every project-wide grant carries a condition limiting it to named resources | A name condition never matches Cloud Run, Artifact Registry, Pub/Sub, Tasks, Scheduler, Monitoring, Trace or service accounts. Log entries cannot be named either | DOC | **Answered (15.4): A now, B later.** Such a grant is a custom role with exactly the permissions needed, on a short named list pinned by a test (phases 5b, 6a). It is a named exception to answer 4. Secrets do take a name condition (phase 5a). Log reading by a log view is phase 9 |
-| C3 | Answer 4: every grant of a custom account carries an expiry condition | Pub/Sub topics and subscriptions and Tasks queues take no condition; Artifact Registry is treated as not supported | DOC | Expiry on the sign-in covers them (phase 7). **Answered (point 7): A.** An account nobody signs in to is never a custom account; it is a standard kind |
+| C2 | Answer 4: every project-wide grant carries a condition limiting it to named resources | A name condition never matches Cloud Run, Artifact Registry, Pub/Sub, Tasks, Scheduler, Monitoring, Trace or service accounts. Log entries cannot be named either | DOC | **Answered (15.4): A now, B later.** Such a grant is a custom role with exactly the permissions needed, on a short named list pinned by a test (phase 5b; phase 6a, changes 5 and 7, for the central accounts that stay). It is a named exception to answer 4. Secrets do take a name condition (phase 5a). Log reading by a log view is phase 9 |
+| C3 | Answer 4: every grant of a custom account carries an expiry condition | Pub/Sub topics and subscriptions and Tasks queues take no condition; Artifact Registry is treated as not supported | DOC | Expiry on the sign-in stops every new sign-in (phase 7). A token issued just before the date works until it expires, by default up to one hour (the lifetime is from my knowledge of Google's documentation, not fetched), so a topic, subscription or queue grant stays usable for that time. **Answered (point 7): A.** An account nobody signs in to is never a custom account; it is a standard kind |
 | C4 | Answer 3: a switch only after a dry run with zero changes | Hand-written descriptions cannot be derived; a service without `env_secret: true` has no secret today | VERIFIED ([repos-service-accounts.md](../docs/repos-service-accounts.md), [repos-secrets.md](../docs/repos-secrets.md)) | **Answered (15.1: C; 15.2: A with an opt-out)**, both in phase 4. What "zero changes" then means is open point N8 |
 | C5 | Answer 3: `{cloud_run: api}` alone gives deployer, runtime account and secret | Answer 4 needs the name of an Environment; answer 15.1 adds owner and date | the answers | `defaults.environment` (phase 3); `owner` and `since` on the entry (phase 4). The entry is no longer the service name alone |
 | C6 | Answer 6: unverified whether an expiry works on a grant on a service account | Accounts and groups are on Google's list. Not documented: a condition on a `principal://` member | DOC | People: buildable (5a). Sign-in expiry: P-live-1 first (phase 7) |
 | C7 | Answer 1: a project-wide need of a register account is declared in the access config | The engine has no key for it, and its audit fails any project role on such an account, also one given to the set of all service accounts | VERIFIED `ENGINE:engine/providers/gcp.py:2416, 2446-2449` | **Answered (15a.1): A.** Built in phase 5b. Revision 2 said "not built"; that is superseded |
 | C8 | Answer 3a: a change in access appears as a diff in the pull request | Nothing forces a pull request where main is unprotected | ACCESS ADR-013 item 4; [repos-register.md §11](../docs/repos-register.md#11-branch-protection--not-supported-yet) | **Answered (point 8): A.** No review gate for now. The resolved file is a consistency check; the list of writers and the weekly run are the controls (section 14) |
-| C9 | Answer 15a.6: a key grant may name an account the project made | In the mode no central entry may be a `-run` or `-deployer` account or carry `resource_roles`, and a foreign member may only get registry grants. So today nobody can grant such an account a key, a queue, a job or another secret | VERIFIED `ACCESS:tests/test_configs.py:1562-1564`, `ENGINE:engine/providers/gcp.py:1255` | Phase 5d for keys. Jobs and queues: phase 8a. Another secret: every application secret becomes a `<d>-env` (phase 8c) |
+| C9 | Answer 15a.6: a key grant may name an account the project made | In the mode no central entry may be a `-run` or `-deployer` account or carry `resource_roles`, and a foreign member may only get registry grants. So today nobody can grant such an account a key, a queue, a job or another secret | VERIFIED `ACCESS:tests/test_configs.py:1561-1564`, `ENGINE:engine/providers/gcp.py:1255` | Phase 5d for keys. Jobs and queues: phase 8a. Another secret: every application secret becomes a `<d>-env` (phase 8c), except one family of release-signing secrets, which is open point N12 |
 | C10 | Answer 15a.3: the project's next run takes the accounts over | Nothing adds the marker to an existing account, on purpose; F6, F7 and F8 refuse an account without it | VERIFIED `docs/repos-register.md:1270-1272`, `docs/repos-deploy-scope.md:61`, `docs/repos-secrets.md:81-85` | Phase 8b supersedes that rule, by name (section 6) |
 | C11 | Answers 15a.2 and 15a.4: `repo-admin` creates jobs, queues and schedules and writes job and queue policies | `repo-admin` holds 14 permissions and none on a job, a queue or a schedule | VERIFIED `ACCESS:bootstrap/roles/org/repoAdmin.yaml:21-35` | Phase 8a, with an owner run of the role script. "Six" is open point N3 |
 
@@ -234,22 +290,27 @@ its reason no longer holds) or **keep**.
 | Hard deny: no role carries account delete, undelete or disable, a key or token permission, nor any pool or provider permission (VERIFIED `ACCESS:bootstrap/roles/roles.yaml:44-60`; ADR-010, 2026-10-20) | These mint credentials or widen trust | **Keep.** No phase needs one. Open point N4 asks about one read |
 | `repoAdmin` is pinned to exactly its permission list; its `setIamPolicy` lines are exemptions (VERIFIED `ACCESS:bootstrap/roles/org/repoAdmin.yaml:11-14`, `ACCESS:bootstrap/roles/roles.yaml:71`) | Policy-writing permissions are banned by default | **Reuse** in phase 8a: each new permission is added to the role file, the pin and the role test in one change |
 | The fleet's own queue-policy role is a separate role, because two of its permissions are at TESTING stage (VERIFIED `ACCESS:bootstrap/provisioner-roles.txt:48-53`) | Google may withdraw them; a role that holds them may then fail to update | **Reuse** (answer 15a.4): `repo-admin`'s queue permissions go in a role of their own |
-| ADR-008: `principals:` accepts `user:` or `group:` | One person needed logs | **Supersede** (answer 6): group only, with expiry (phases 5a, 6c) |
+| ADR-008: `principals:` accepts `user:` or `group:` | One person needed logs | **Supersede** (answer 6): group only, with expiry (phases 5a, 6c). Enforced in two steps: from 6c by an ACCESS config test, and by the engine only from its next major. Until then an undated `user:` line binds as today, with a warning, because five of the six configs hold one and all projects share one engine pin (VERIFIED `ENGINE:engine/providers/gcp.py:1090`, `ACCESS:.github/workflows/provision.yml:214`) |
 | `foreign_members` may carry project-wide `roles` | Older than the repository form | **Supersede** by a config test (answer 5, phase 6b) |
 | One source per cross-project grant (VERIFIED `ENGINE:engine/providers/gcp.py:1406-1409`) | Two sources drift apart | **Keep**; phase 6b's order follows it |
 | The engine's audit: a project-made account may hold no project role, and neither may the set of all service accounts (VERIFIED `ENGINE:engine/providers/gcp.py:2416, 2446-2449`) | The register reads no project-level policy, so the engine does | **Supersede narrowly** in phase 5b (answer 15a.1): two pinned roles on the set and the listed special rights are expected; every other project role stays a finding |
-| ACCESS test: a config in the mode names no `-run` or `-deployer` account and carries no `resource_roles` (VERIFIED `ACCESS:tests/test_configs.py:1562-1564`) | The application's accounts belong to the project | **Supersede narrowly** in phases 5b and 5d: two new keys may name a project-made account, each with pinned roles. The test then pins those two keys instead of forbidding every mention |
+| ACCESS test: a config in the mode names no `-run` or `-deployer` account, carries no `resource_roles` and no `image_consumers`, every entry has a `roles` key, and exactly one project is in the mode (VERIFIED `ACCESS:tests/test_configs.py:1554-1567`) | The application's accounts belong to the project | **Supersede narrowly**, in two steps. Phases 5b and 5d: two new keys may name a project-made account, each with pinned roles, and the test pins those two keys instead of forbidding every mention. Phase 8b, before the first project moves: the test also allows an entry `{name, handover: release}` with no other key, registry-only `resource_roles` on the fixed accounts (6a), `image_consumers` (6b), and a list of projects in the mode. Without that step the hand-over config of 8c is red in CI. The reason is kept: no central line gives an application account a right |
 | S3: the central repo provisions the Google services and the top-level accounts (VERIFIED `ACCESS:DECISIONS.md:418`) | The root repo builds on them | **Reuse** (answer 15a.5): one central standard set |
 | S4: letting `repo-admin` grant project-wide roles from a short list was left out "until the first account needs one" (VERIFIED `ACCESS:DECISIONS.md:419`) | No account needed one | **Keep parked.** The first need is here, and answer 15a.1 gives it a central home instead. `repo-admin` gets no project-level granting power |
 | R8: keys are created centrally, not by a register workflow (VERIFIED `ACCESS:docs/adr/ADR-016-project-baseline.md:144-149`) | Fewer moving parts; one ordered run | **Reuse** (answer 15a.6) |
-| Keys must match exactly between a stage and a prod config; services may differ by a named exception (VERIFIED `ACCESS:tests/test_configs.py:941-950`) | Parity of the two environments | **Not decided here:** open point N5 |
-| Nothing adds the marker to an existing account, "on purpose: that would be adopting an account another side may own" (VERIFIED `docs/repos-register.md:1270-1272`; v8.2.0) | Two sides must never write one account | **Supersede** in phase 8b (answer 15a.3). The reason no longer holds for an account the other side has released itself, in an owner-approved run: the take-over accepts only an account that carries that release tag |
+| Every top-level block and every `baseline` key other than `apis` must be equal between a stage and a prod config; keys must match exactly; services may differ by a named exception per side; only a whole top-level key can be prod-only (VERIFIED `ACCESS:tests/test_configs.py:941-960`) | Parity of the two environments | **Not decided here:** open point N5, which covers keys, extra services and special rights |
+| Nothing adds the marker to an existing account, "on purpose: that would be adopting an account another side may own" (VERIFIED `docs/repos-register.md:1270-1272`; v8.2.0) | Two sides must never write one account | **Supersede** in phase 8b (answer 15a.3). The reason no longer holds for an account the other side has released itself, in an owner-approved run: the take-over accepts only an account that carries that release tag. The tag and the marker are text in a description that `repo-admin` may edit (VERIFIED `ACCESS:bootstrap/roles/org/repoAdmin.yaml:26`), so they guard against a mistake, not against a writer of the root repo. The control that keeps the old reason is the central audit of phase 8b: it fails on a tag or marker on an account that config has not released |
 | The mode is set for a whole register and a whole config, not per account (VERIFIED `docs/repos-register.md:888-890`, `ENGINE:engine/providers/gcp.py:2817-2827`) | Each project has one place that defines its accounts (answer 2) | **Keep.** So a project moves all at once (phase 8c) |
 | F7 reports an extra caller line and never removes it (VERIFIED `docs/repos-deploy-scope.md:126-133`) | A wrong removal breaks a caller | **Keep** in phase 7a: a person removes the old signer's line |
-| The engine's secret audit is skipped in the mode (VERIFIED `ENGINE:engine/providers/gcp.py:2553-2562`) | Its expected policy came from `deployed_by`, which the mode has not | **Supersede** in phase 5a: a list-based audit (section 14) |
-| env-up's doctor runs before F9 (VERIFIED `.github/workflows/env-up.yml:280`) and names no Environment | Fail early, create nothing by accident | **Keep**; the Environment check is verdict V6 |
+| The engine's secret audit is skipped in the mode (VERIFIED `ENGINE:engine/providers/gcp.py:2553-2562`) | Its expected policy came from `deployed_by`, which the mode has not | **Supersede** in phase 5a: an audit that lists every secret, the `-env` names included (9.6, section 14) |
+| env-up's doctor runs before F9 (VERIFIED `.github/workflows/env-up.yml:280`) and names no Environment | Fail early, create nothing by accident | **Keep**; the Environment check is verdict V6, which reads only test sign-in pairs today (VERIFIED `actions/env-up/verdict.sh:152-154, 204-206`) and is extended to deployers in phase 3 and to custom accounts in phase 7 |
 | F6 reports `unregistered-account`; the weekly `report_only` run ([repos-register.md §12.8](../docs/repos-register.md#128-report_only-and-the-weekly-run)) | A leftover must be noticed | **Reuse** for every new kind, and for jobs and queues (phase 8a) |
 | `bootstrap-pubsub` is the one writer of topic and subscription policies | One writer per policy | **Reuse**: phase 7a changes who signs, not who writes |
+| The fleet provisioner may grant at project level only the roles on its grantable list; the list is granted in groups of at most 10 roles; re-anchoring is a human step (VERIFIED `ACCESS:bootstrap/grantable-roles.txt:1-16`, `ACCESS:docs/FLEET-ANCHOR.md:533`) | Without the list the fleet identity could bind any role to anyone on every project in its reach | **Reuse.** Every new project-level role of this plan (5b `special`, 6a, 8a, 9a) goes on the list and is anchored by the owner before a config binds it. The config test that compares roles with the list walks `service_accounts[].roles` only (VERIFIED `ACCESS:tests/test_configs.py:453-466`); phase 5b extends it to `runtime_rights`. A role no config uses any more leaves the list |
+| The principals pruner touches only a member the config still names (VERIFIED `ENGINE:engine/providers/gcp.py:1200, 1210`) | Another person's grant on the same account must survive | **Reuse**, with a tombstone `{member, revoke: true}` in phase 5a, the form `foreign_members` already has (VERIFIED `ENGINE:engine/providers/gcp.py:1245, 1414-1421`). Without it the switch to a group leaves the person's grant live |
+| Every engine pruner acts only for accounts the config declares (VERIFIED `ENGINE:engine/providers/gcp.py:1043, 1058, 2055, 2662, 2693`) | The engine never removes what it does not own | **Keep.** So the hand-over gets a prune of its own, which runs while the released entries are still declared (phase 8b) |
+| The daily audit runs only the account audit (VERIFIED `ACCESS:.github/workflows/sa-audit.yml:96`); neither the read identity nor the engine's secret role may list secrets (VERIFIED `ACCESS:bootstrap/fleet-anchor.sh:214, 323`, 0 matches for the list permission) | Least privilege; the secret audit took its names from config | **Supersede narrowly** in phase 5a: one list permission, added by the owner-run anchor script, and the secret audit joins the daily run |
+| One automation App per org carries release (contents write) and the administration of Environments (ACCESS ADR-009, amendment of 2026-10-14, VERIFIED `ACCESS:docs/adr/ADR-009-secret-distribution-bundles.md:364`; ruling Q1 of 2026-10-21, VERIFIED `docs/repos-register.md:755`; the live App settings were not read) | One App to install and to rotate | **Not decided here:** open point N11 |
 
 ## 7. The walk: empty project to running service to release
 
@@ -258,15 +319,19 @@ Every step is safe to run again: a second run finds everything in place and writ
 **What the owner provides, once per project**
 
 1. A GCP project with billing, a GitHub org with the automation App installed, and a decision on who
-   may push to the root repo (that list is the real gate on `repo-admin`, section 14).
+   may push to the root repo (that list is the real gate on `repo-admin`, section 14). From phase 3
+   the list is written in the register and compared with GitHub every week.
 2. The access config with `accounts: project-owned`, merged; then the provisioning run (dry run, read,
    apply). It creates `repo-admin` (sign-in only from the `repo-admin` Environment of the root repo),
-   the sign-in pool and provider and the fixed job accounts. From phase 5c it switches on the standard
-   set of Google services; from phase 5b it gives telemetry and quota to every service account of
-   the project.
+   the sign-in pool and provider and the fixed job accounts, the same set in every project from
+   phase 6d. From phase 5c it switches on the standard set of Google services; from phase 5b it
+   gives telemetry and quota to every service account of the project.
 3. Any GitHub Environment in a repo that the register does not list, made by hand with a branch or
-   tag rule (`repo-admin`; the main-only Environment of the fixed job accounts; a test Environment of
-   the root repo), and in it every secret its jobs read.
+   tag rule (`repo-admin`; a test Environment of the root repo), and in it every secret its jobs
+   read. The rule of a hand-made Environment is read by nobody after the day it is made. So the
+   Environment of every deployer (from phase 3) and the main-only Environment of the fixed job
+   accounts (phase 6a) are listed in the register F9 reads: F9 then writes the rule and the weekly
+   run reads it.
 4. From phase 6c: the people group (O1).
 5. The secret values, pasted into the GitHub Environment after step 8.
 
@@ -281,7 +346,9 @@ Every step is safe to run again: a second run finds everything in place and writ
 11. F8 creates `<d>-env` and writes its whole reader list.
 12. From phase 8a: the job feature creates each job, queue and schedule and writes who may run the
     job and add to the queue.
-13. The verdict reads back, and checks every sign-in Environment exists with a rule (V6).
+13. The verdict reads back. It checks that the Environment of every test sign-in (V6, released), of
+    every deployer (from phase 3) and of every custom account (from phase 7) exists and has a branch
+    or tag rule that is not open to every ref.
 14. The service repo's own workflow syncs the secret value, builds and deploys; its release workflow
     promotes the built image. Nothing in this plan changes either.
 15. Every week the project's weekly caller runs the features in `report_only`: it reads live state
@@ -336,7 +403,8 @@ custom_accounts:                  # phase 7; debt, listed every week
 | Key | Type | Phase | Effect |
 |---|---|---|---|
 | `deploys[].test_signin` | `{repo, environment}`, optional `retire: true` | 1, released | derives `<d>-tester` ([repos-register.md §13](../docs/repos-register.md#13-test-sign-in-accounts-test_signin)) |
-| `defaults.environment`, `deploys[].environment` | Environment name; the entry's wins | 3 | the Environment of the repo that holds the entry whose jobs may sign in as `<d>-deployer` |
+| `defaults.environment`, `deploys[].environment` | Environment name; the entry's wins | 3 | the Environment of the repo that holds the entry whose jobs may sign in as `<d>-deployer`. It must be listed with a rule, for a repo in `enforce`, in the register F9 reads; F5 and verdict V6 check that |
+| `repos[].writers` (a working name) | list of people and teams | 3 | on the root repo's entry: who may push to it. F9's `report_only` run compares it with GitHub (9.3) |
 | `deploys[].push_signer` | `{creator: <account>}`, optional `retire: true` | 7a | derives `<d>-push`, which may call that one service; `creator` may attach it to a subscription |
 | `deploys[].owner`, `deploys[].since` | text up to 60 bytes; a date `YYYY-MM-DD` | 4 | required in the mode from the major; built into the description of every account derived from the entry |
 | `deploys[].env_secret` | boolean | 4 | default becomes `true` in the mode; `false` turns the secret off for that service |
@@ -345,11 +413,16 @@ custom_accounts:                  # phase 7; debt, listed every week
 | `deploys[].cloud_run_job` with `runs_as`, `queue`, `schedule`, `enqueued_by` | to be designed | 8a | a job, its queue and schedule, and its trigger account |
 | `defaults.adopt` | `true` | 8b | the next enforce run takes over accounts that carry the central release tag |
 
-**What the validator does not check.** It reads one file. With env-up's `deploy_register_path` the
-`environments` lists sit in another file than the `deploys` (VERIFIED `.github/workflows/env-up.yml:302`),
-and a repo outside the register has no list at all. So no rule requires an Environment to be listed,
-and none forbids tag rules (consumer A's deploy Environment allows `main` and `v*` tags on purpose,
-REPORTED). Whether the Environment exists with a rule is checked live, by verdict V6.
+**What the validator does not check, and who does.** It reads one file. With env-up's
+`deploy_register_path` the `environments` lists sit in another file than the `deploys` (VERIFIED
+`.github/workflows/env-up.yml:302`). So the validator cannot require an Environment to be listed.
+An earlier text of this revision said that verdict V6 checks it live. For deployers that was wrong:
+V6 reads only `test_signin` pairs (VERIFIED `actions/env-up/verdict.sh:152-154, 204-206`), and a job
+that names an Environment which does not exist creates it with no rule (VERIFIED
+`docs/repos-environments.md:16`). Phase 3 therefore puts the check in the two places that see both
+files: F5's planner and verdict V6 (9.3). Tag rules are not forbidden (consumer A's deploy
+Environment allows `main` and `v*` tags on purpose, REPORTED); what a tag rule lets through is open
+point N10.
 
 ### 8.2 The access config (ENGINE keys, phase 5)
 
@@ -373,6 +446,7 @@ principals:                            # 5a
     resource_roles:
       service_accounts:
         log-reader: [iam.serviceAccountTokenCreator]
+  - {member: "user:someone@example.org", revoke: true}   # 5a: the tombstone (9.6)
 service_accounts:
   - {name: api-run, handover: release}     # 8b (engine part 5e): released to the project, nothing removed
 ```
@@ -386,6 +460,7 @@ Form as today: `error: <who>: <text>`, every broken rule listed, exit `1`, no pl
 | Id | Refused | Text after `error: <who>: ` | Phase |
 |---|---|---|---|
 | E1 | `environment` (entry or defaults) that fails `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$` | `<where>.environment holds <json>: want the name of a GitHub Environment` | 3 |
+| E2 | two entries for one `cloud_run` name (two regions) that give different `environment` values; a key on one entry only counts for the service | `deploys[i].environment holds <a>, but deploys[j] says <b> for the same service <d>: <d>-deployer signs in from one Environment` | 3 |
 | S1 | `push_signer` that is not an object with `creator` (and optionally `retire`), or whose `creator` fails the account pattern or is a derived name | `deploys[i].push_signer holds <json>: want {creator: <the account that creates the push subscription>}` | 7a |
 | S2 | `<d>-push` shorter than 6 or longer than 30 characters | `<d>-push is <n> characters; a derived account id must be 6-30` | 7a |
 | S3 | a name ending `-push` in `service_accounts`, in a repo's `gcp.service_accounts` or in `also_deployed_by` | `<name> is a standard account, derived from push_signer; remove this line` and `deploys[i].also_deployed_by holds <name>: a push signer calls one service and nothing else` | 7a |
@@ -393,7 +468,8 @@ Form as today: `error: <who>: <text>`, every broken rule listed, exit `1`, no pl
 | M1 | any `service_accounts` or `gcp.service_accounts` entry, in the mode | `<name> is a standard account, derived from deploys; remove this line (repos.resolved.yaml shows what is derived)` | 4 |
 | M2 | a `cloud_run` entry with no `environment` and no `defaults.environment` | `deploys[i] has no environment and defaults.environment is not set: a sign-in is never open to a whole repo` | 4 |
 | M3 | a `cloud_run` entry without `owner` or `since`, or with an `owner` that is empty, over 60 bytes or holds `(`, `)` or a line break, or a `since` that is not a date or lies in the future | `deploys[i] needs owner: <team> and since: <YYYY-MM-DD>: they are shown in the description of its accounts` | 4 |
-| M4 | `test_signin` on an entry with `env_secret: false`. Replaces rule 13 | `deploys[i].test_signin is refused with env_secret: false: the account exists only to read <d>-env` | 4 |
+| M4 | `test_signin` on a service of which any entry says `env_secret: false`. Replaces rule 13 | `deploys[i].test_signin is refused with env_secret: false: the account exists only to read <d>-env` | 4 |
+| M5 | two entries for one `cloud_run` name (two regions) that give different values for `owner`, `since` or `env_secret` (rule E2 covers `environment`). A key may stand on one entry only; rules M2 to M4 then judge the service, not the entry | `deploys[i].<key> holds <a>, but deploys[j] says <b> for the same service <d>: its accounts and its secret exist once, write one value` | 4 |
 | X1 | `custom_accounts[i].name` that fails the account pattern, ends `-run`, `-deployer`, `-tester`, `-push` or `-invoker`, equals `repo-admin`, or repeats | `custom_accounts[i].name holds <name>: want a unique 6-30 character account id that is not a standard account name` | 7 |
 | X2 | `description` missing, empty, over 240 bytes, or starting with the marker | today's rule 9 and 10 texts | 7 |
 | X3 | `review_by` missing or not `YYYY-MM-DD` | `custom_accounts[i].review_by is required: the date this account is reviewed and its access stops` | 7 |
@@ -410,9 +486,11 @@ The rules of the job kind (phase 8a) and of `adopt` (phase 8b) are written in th
 ## 9. The phases
 
 Each phase runs in this order: documents, then failing tests (seen failing), then code. One release
-per phase. Every unit owns its files; no two units of one wave touch one file. In RW a test is a
-function marked `@case` in a `tests/run_*_tests.py` file (VERIFIED `tests/run_repos_derive_tests.py:17`);
-RW is public, so its suites run in GitHub CI, not on a laptop.
+per phase. Every unit owns its files; no two units of one wave touch one file. A test that describes
+today's behaviour passes before any code: it is a guard, and the tables mark it as one. A config
+test in ACCESS is seen failing once, against a copy of the old config, before it is added (9.7). In
+RW a test is a function marked `@case` in a `tests/run_*_tests.py` file (VERIFIED
+`tests/run_repos_derive_tests.py:17`); RW is public, so its suites run in GitHub CI, not on a laptop.
 
 ### 9.1 Phase 1: the test sign-in account (RELEASED, v8.5.0)
 
@@ -477,7 +555,8 @@ move to one version in one change.
 **Goal.** A generated file beside the register lists every derived account, each grant and each
 narrowing rule, so any change in access is a diff.
 
-**Repo, release, owner step.** RW, minor. The owner says "release". No role script, no apply.
+**Repo, release, owner step.** RW, minor, released after phase 3 (section 4). The owner says
+"release". No role script, no apply.
 
 **What it is, and is not.** A consistency check and a review aid. It is **not** a gate where the
 root repo's main is unprotected: whoever pushes the register can push the file with it. The owner
@@ -504,6 +583,12 @@ accounts:
       - {on: "secret api-env", role: roles/secretmanager.secretAccessor, rule: named resource}
       - {on: "secret api-env", role: roles/secretmanager.secretVersionManager, rule: named resource}
       - {on: "secret api-env", role: roles/secretmanager.viewer, rule: named resource}
+  - name: api-run
+    kind: run
+    service: api
+    acted_as_by: [api-deployer]   # every account that may act as it
+    grants:
+      - {on: "secret api-env", role: roles/secretmanager.secretAccessor, rule: named resource}
   - name: api-tester
     kind: tester
     service: api
@@ -518,9 +603,14 @@ Before phase 3 a deployer shows `sign_in: {repo: ..., whole_repo: true}`. The fi
 the register derives. It does not show the two fixed project-wide rights of phase 5b, which the
 access side gives; the page says so in one sentence.
 
-**Stable ordering.** `accounts` by `name`; `grants` by (`on`, `role`); `secrets` by `name`; `readers` sorted;
-keys in the fixed order shown; LF; one trailing newline; no date, no version of this repo, no project
-id or number. A release that changes nothing in access changes nothing in the file.
+**Who can use a runtime account.** Each `run` account lists `acted_as_by`: every account that may act
+as it. Whoever can use one of those accounts can use every right of the runtime account. So this
+list is what the owner reads before approving a special right (5b) or a key (5d) for that account.
+
+**Stable ordering.** `accounts` by `name`; `grants` by (`on`, `role`); `secrets` by `name`;
+`readers` and `acted_as_by` sorted; keys in the fixed order shown; LF; one trailing newline; no
+date, no version of this repo, no project id or number. A release that changes nothing in access
+changes nothing in the file.
 
 **Checks, all off until asked for.**
 
@@ -539,13 +629,17 @@ id or number. A release that changes nothing in access changes nothing in the fi
 
 **Files.** U7: `scripts/repos_resolve.py`, `tests/run_repos_resolve_tests.py`, `tests/fixtures-resolved/`
 (all new; VERIFIED none exists), the `Makefile` target line. U8:
-`.github/workflows/repos-register-check.yml`, `docs/repos-register-check.md`, `catalog.json`. U9: one
+`.github/workflows/repos-register-check.yml`, `docs/repos-register-check.md`. U9: one
 composite action `actions/repos-resolved-check/` (new), its call in the four workflows,
-`.github/workflows/env-up.yml`, `tests/run_env_up_tests.py`. U0 (documents): below.
+`.github/workflows/env-up.yml`, `tests/run_env_up_tests.py`; it runs after phase 3's U11 and U-V6,
+which own the F5 workflow and the two env-up files before it. U-C2 (closing): `catalog.json`,
+regenerated once after U8 and U9; it is generated from every workflow's inputs, and its check fails
+on a contract change that was not regenerated (VERIFIED `Makefile:132-136`). U0 (documents): below.
 
 **Documents first.** `docs/repos-register.md` (a new section "The resolved file", the input tables),
 `docs/repos-register-check.md`, `docs/env-up.md` (the input; and the correction of its lines 743-747:
-the `GITHUB_TOKEN` read is now measured), `README.md`, `DECISIONS.md`. The builder of U8 and U9 reads
+the `GITHUB_TOKEN` read is now measured), `README.md`, `DECISIONS.md`. U0 runs after phase 3's
+document unit U13, which edits the same pages. The builder of U8 and U9 reads
 `docs/workflow-contract.md` before adding an input.
 
 **Failing tests next.**
@@ -557,11 +651,12 @@ the `GITHUB_TOKEN` read is now measured), `README.md`, `DECISIONS.md`. The build
 | `resolve_check_fails_on_one_character` | `--check` exits `1` and prints the diff for a one-character edit |
 | `resolve_reads_no_clock_and_no_cloud` | two runs on different days give the same bytes; no network call is made |
 | `stale_file_stops_enforce_before_any_read` | with `resolved_check: true` an enforce run stops with the error text before the first cloud read |
-| `stale_file_ignored_when_check_is_off` | the same run proceeds with `resolved_check: false` |
+| `stale_file_ignored_when_check_is_off` | a guard, not a red test: the same run proceeds with `resolved_check: false`, as today |
+| `resolve_lists_who_may_act_as_each_runtime_account` | `acted_as_by` of a `run` account holds its deployer and every `also_deployed_by` name, sorted |
 | `report_only_with_stale_file_still_plans` | a `report_only` run plans as today and ends red with `stale-resolved-file` |
 | `env_up_passes_resolved_check` | env-up hands the input to all four calls |
 
-**Implementation steps.** U0, then U7; then U8 and U9 side by side.
+**Implementation steps.** U0 (after phase 3's U13), then U7; then U8 and U9 side by side; then U-C2.
 
 **Proven live by.** Consumer A commits the file, sets the two inputs, and one env-up run is green;
 then a one-line edit of the register without the file makes F1 red in a pull request.
@@ -570,8 +665,19 @@ then a one-line edit of the register without the file makes F1 red in a pull req
 
 ### 9.3 Phase 3: a deployer signs in only from one Environment
 
-**Goal.** No branch of a service repo can sign in as its deployer: only jobs of one GitHub Environment
-can.
+**Goal.** No branch of a service repo can sign in as its deployer by naming an Environment: only jobs
+of one GitHub Environment can, and that Environment is proven to exist with a rule before the wide
+sign-in line is removed.
+
+**What the goal does not cover.** The Environment's rule decides which refs get in. A tag rule such
+as `v*` admits every writer of the repo who can push a tag. A tag can point at any commit, and a tag
+push runs the workflow file of that commit (GitHub's behaviour as I know it; not tested). So a
+writer commits a changed workflow on a branch and pushes the tag `v0-x` on it. The job runs in the
+allowed Environment, signs in as `<d>-deployer`, reads `<d>-env` and deploys. RW's own page says of
+tag patterns that "whoever can push such a tag could sign in" (VERIFIED `docs/env-up.md:510`), its
+example Environment carries `tags: ['v*']` (VERIFIED `docs/repos-environments.md:32`), and on a free
+plan a private repo cannot restrict who creates a tag (rulesets return 403 there, VERIFIED
+`ACCESS:docs/FLEET-ANCHOR.md:522`). What to do about it is the owner's choice: open point N10.
 
 **Repo, release, owner step.** RW, minor. The owner says "release". No new permission (the removal
 uses the `setIamPolicy` on accounts that `repo-admin` holds, VERIFIED
@@ -593,15 +699,54 @@ again. F9 gains `report_only` (VERIFIED it has none today: 0 matches in
 `.github/workflows/repos-environments.yml`, against 10 in `repos-secrets.yml`) and joins the weekly
 caller, so a widened Environment rule is seen weekly.
 
+**The Environment check.** A job that names an Environment which does not exist creates it with no
+rule (VERIFIED `docs/repos-environments.md:16`). So a subject line for an Environment that is
+missing, or has no rule, opens the deployer to every branch again while the run stays green. Two
+parts close that:
+
+1. `register_facts.py` gains `deployer-signin` beside `test-signin`: one line per (service, repo,
+   Environment) with the same facts. Verdict V6 examines every deployer pair as it examines a
+   tester's. The caller's own repo is read live with `GITHUB_TOKEN`. Another repo cannot be read with
+   that token (VERIFIED `actions/env-up/verdict.sh:204-205`), so its pair must be listed, for a repo
+   in `enforce`, in the register F9 read, with a rule that is not open to every ref. So from this
+   phase a deployer's Environment must be listed in the register F9 reads. That is a new requirement,
+   and the pages say so.
+2. F5's planner gets the same facts (a new input names the register F9 reads; default: its own
+   register). For a pair that does not pass it plans no subject line, keeps the whole-repo line,
+   plans no removal even with `prune: true`, and reports `environment-not-listed`, which fails the
+   run. A green env-up run, V6 included, is the gate before any run with `prune: true`; the F5 page
+   and the migration steps say so.
+
+Limit, stated: F5 cannot read GitHub, so a direct F5 call trusts the register. An Environment that is
+listed but missing, or wider than listed, is seen by F9: in `enforce` it is repaired, in the weekly
+`report_only` run it is reported.
+
+**The list of root-repo writers.** The owner's answer to point 8 names two controls: the list of
+writers and the weekly run. The list had no place, so a person added as a writer of a root repo
+gained the project's admin identity unseen. Here it gets one: the root repo's entry in the register
+carries `writers:` (a working name: the people and teams who may push), and F9's `report_only` run
+compares it with the repo's live collaborators that hold push or more. A difference is the finding
+`unlisted-writer` or `listed-writer-missing` and fails the weekly run. Whether a token of that run
+can read the collaborators is NOT VERIFIED (P-live-8); if it cannot, the comparison stays a dated
+check by the owner (section 1, step 9). It detects an honest mistake only: a writer of the root repo
+can change the list and the weekly workflow together (section 14).
+
 **Files.** U10: `scripts/repos_derive.py`, `scripts/repos_plan.py`, `schemas/repos.v1.json`,
-`tests/run_repos_derive_tests.py`, `tests/run_repos_plan_tests.py`. U11: `scripts/repos_wif_plan.py`,
+`tests/run_repos_derive_tests.py`, `tests/run_repos_plan_tests.py` (the keys, rules E1 and E2, the
+`writers` key). U11: `scripts/repos_wif_plan.py`,
 `.github/workflows/repos-wif-link.yml`, `tests/run_repos_wif_plan_tests.py`. U12:
 `scripts/repos_env_plan.py`, `.github/workflows/repos-environments.yml`,
-`tests/run_repos_env_plan_tests.py`. U13: documents and the weekly caller example.
+`tests/run_repos_env_plan_tests.py`. U-V6: `actions/env-up/verdict.sh`,
+`actions/env-up/register_facts.py`, `.github/workflows/env-up.yml` (it hands F5 the new input),
+`tests/run_env_up_tests.py`. Phase 2's U9 owns the last two files after this unit, never beside it.
+U13: documents and the weekly caller example. U-C3 (closing): `catalog.json`, regenerated once after
+U11, U12 and U-V6, whose new inputs it is generated from.
 
-**Documents first.** `docs/repos-register.md` (keys, rule E1, the migration in three steps),
-`docs/repos-wif-link.md` (subject form, `prune`, the superseded "never removes"),
-`docs/repos-environments.md` (`report_only`), `docs/env-up.md`, `README.md`, `DECISIONS.md`.
+**Documents first.** `docs/repos-register.md` (keys, rules E1 and E2, the `writers` list, the
+migration in three steps, the new requirement that a deployer's Environment is listed),
+`docs/repos-wif-link.md` (subject form, `prune` and its gate, the superseded "never removes"),
+`docs/repos-environments.md` (`report_only`, and the plain sentence on tag rules), `docs/env-up.md`
+(V6 for deployers), `README.md`, `DECISIONS.md`.
 
 **Failing tests next.**
 
@@ -611,17 +756,27 @@ caller, so a widened Environment rule is seen weekly.
 | `environment_pattern_rule` | rule E1's exact text; a valid name passes |
 | `deployer_subject_member_planned` | with `defaults.environment` the plan holds the subject member for `<d>-deployer` and a `drift` for the whole-repo line |
 | `entry_environment_wins_over_default` | the per-service key decides |
-| `whole_repo_line_kept_without_prune` | no removal is planned without `prune: true` |
+| `whole_repo_line_kept_without_prune` | a guard, not a red test: no removal is planned without `prune: true` |
 | `whole_repo_line_removed_with_prune` | exactly that one line is planned for removal |
 | `apply_refuses_removal_of_a_line_from_another_pool` | the apply step's second check stops a tampered plan |
 | `no_environment_key_same_plan_as_today` | a guard, not a red test: existing fixtures give byte-identical plans |
 | `f9_report_only_writes_nothing_and_fails_on_a_widened_rule` | F9's new mode |
+| `two_entries_one_service_different_environment_refused` | rule E2's text; equal values pass, and so does the key on one entry only |
+| `subject_line_not_planned_for_an_unlisted_environment` | F5 keeps the whole-repo line and reports `environment-not-listed` |
+| `prune_plans_nothing_for_an_unlisted_environment` | the whole-repo line survives `prune: true` until the pair passes |
+| `v6_covers_every_deployer_pair` | each (repo, Environment) of a deployer is examined; the count is in the summary |
+| `v6_deployer_environment_not_listed_fails` | a pair of another repo that the register F9 read does not list |
+| `v6_deployer_environment_without_a_rule_fails` | listed with no rule, or with a rule open to every ref |
+| `v6_deployer_repo_in_report_mode_fails` | F9 did not write the rule, so nothing proves it |
+| `f9_report_only_reports_an_unlisted_writer` | the writer list against a fake API: one extra and one missing writer |
 
-**Implementation steps.** U13 documents, U10, then U11 and U12 side by side.
+**Implementation steps.** U13 documents, U10, then U11, U12 and U-V6 side by side, then U-C3.
 
-**Proven live by.** Consumer A: set `defaults.environment`; run env-up; one deploy from the Environment
-is green; one sign-in from a job outside it is refused after the prune; the weekly run is green. Its
-deploy jobs already run in the Environment (REPORTED).
+**Proven live by.** Consumer A: list the deploy Environment of each service repo in the register F9
+reads; set `defaults.environment`; run env-up, whose V6 summary names every deployer pair; one deploy
+from the Environment is green; only then the prune; one sign-in from a job outside the Environment
+is refused after it; the weekly run is green. Its deploy jobs already run in the Environment
+(REPORTED).
 
 **Going back.** Before the prune both lines are live: wider, not broken. After the prune an older
 pin adds the whole-repo line again in `enforce`. Do not go back past the prune without accepting that.
@@ -665,8 +820,12 @@ lists the question as not confirmed, VERIFIED `docs/bootstrap-pubsub.md:519-520`
 `scripts/repos_sa_plan.py`, `.github/workflows/repos-service-accounts.yml`, its tests. U-S3 F7:
 `scripts/repos_deploy_plan.py`, `.github/workflows/repos-deploy-scope.yml`,
 `tests/run_repos_deploy_plan_tests.py`, `tests/run_repos_mode_deploy_tests.py`. U-S4 F5 (read only):
-`scripts/repos_wif_plan.py` and its test. U-S5: `scripts/repos_resolve.py` and its golden files, if
-phase 2 is built. U-S0 documents.
+`scripts/repos_wif_plan.py`, `.github/workflows/repos-wif-link.yml` and their tests. The workflow
+file belongs to the unit because the list of accounts whose policy is read is built there, from
+`-deployer` names and marked `-tester` accounts only (VERIFIED
+`.github/workflows/repos-wif-link.yml:185-196`): without a change a `-push` account never reaches the
+planner, and a planner test with a hand-made state would pass all the same. U-S5:
+`scripts/repos_resolve.py` and its golden files, if phase 2 is built. U-S0 documents.
 
 **Documents first.** `docs/repos-register.md` (a new section for the kind, rules S1 to S4, the NEVER
 list), `docs/repos-deploy-scope.md`, `docs/repos-service-accounts.md`, `docs/bootstrap-pubsub.md`
@@ -683,6 +842,7 @@ list), `docs/repos-deploy-scope.md`, `docs/repos-service-accounts.md`, `docs/boo
 | `f7_apply_refuses_any_other_role_for_push` | the apply step's closed list |
 | `f7_keeps_old_signer_listed_in_invokers` | during the overlap both signers may call |
 | `f5_reports_sign_in_line_on_push_account` | a push signer can never be signed in to unseen |
+| `f5_fetch_step_reads_the_policy_of_a_marked_push_account` | a step-level test: the workflow's fetch step, run against the fake gcloud, puts the `-push` policy in `state.json` |
 | `push_retire_plans_removal_of_its_two_lines_only` | the off path removes nothing else |
 | `no_push_key_same_plans_as_today` | a guard: byte-identical plans without the key |
 
@@ -727,9 +887,15 @@ standard account by hand is an error.
   already exists deletes nothing; the secret stays and F8 reports it.
 - **Sign-in (answers 4 and 15.5).** A `cloud_run` entry with no Environment is refused (rule M2).
 - **The resolved file (answer 3a).** Both checks of phase 2 are always on for a register in the mode.
+- **One service on two entries.** The register allows one service on two entries, one per region
+  (VERIFIED `docs/repos-register.md:1598`), while `<d>-run`, `<d>-deployer` and `<d>-env` exist once.
+  Today only `test_signin` has a rule for that case (rule 19, VERIFIED `docs/repos-register.md:937`).
+  Rule M5 refuses entries that disagree on `owner`, `since` or `env_secret`, and rule E2 of phase 3
+  does the same for `environment`. A key may stand on one entry only; rules M2 to M4 judge the
+  service, so nothing depends on the order of the entries.
 
 **Files.** U19: derive and validator files (run, deployer and secret from `deploys` alone; rules M1 to
-M4; rules 7, 8 and 13 go). U20: the F6 files (descriptions). U21: the F5, F7 and F8 planners read
+M5; rules 7, 8 and 13 go). U20: the F6 files (descriptions). U21: the F5, F7 and F8 planners read
 the derived list. U22: `scripts/repos_resolve.py` (`rules: 2`). U23: documents and the migration note.
 
 **Documents first.** `docs/repos-register.md` (schema, the rule table, "Migrating to v9"), the four
@@ -747,7 +913,9 @@ feature pages, `docs/env-up.md`, `README.md`, a migration note with the five ste
 | `entry_alone_derives_three_items` | `{cloud_run, region, owner, since}` gives run, deployer and secret |
 | `env_secret_false_plans_no_secret_and_deletes_none` | the opt-out; an existing secret is reported, not removed |
 | `derived_description_holds_owner_and_since` | the exact text |
-| `migrated_fixture_plans_the_same_grants` | a migrated register gives, action for action, the plan of its hand-listed twin under v8.x, except `update-description` |
+| `migrated_fixture_plans_the_same_grants` | a migrated register gives, action for action, the plan of its hand-listed twin under v8.x. The allowed differences are listed in the test: `update-description` per account, and for each service that had no secret and is not opted out one `create-secret` with the reader lines of that secret |
+| `two_entries_one_service_must_agree` | rule M5 for each of the three keys; equal values pass, and so does a key on one entry only |
+| `tester_refused_when_any_entry_says_env_secret_false` | rule M4 judges the service, not the entry that carries `test_signin` |
 | `resolved_checks_always_on_in_the_mode` | a stale file stops an enforce run with no input set |
 
 **Implementation steps: the migration of a project in the mode.**
@@ -755,10 +923,15 @@ feature pages, `docs/env-up.md`, `README.md`, a migration note with the five ste
 1. On v8.x, after phase 3: the deployers sign in by subject and the whole-repo lines are pruned.
 2. Commit the resolved file (phase 2).
 3. Bump to the major on a branch: delete `service_accounts` and `gcp.service_accounts`; add `owner`
-   and `since` to each entry. The resolved file must be unchanged except `rules` and descriptions.
-4. Run the four features in `report_only`. Expected: no `create`, no binding added or removed, nothing
-   `unregistered`; only `update-description` per account, and one `create-secret` (an empty secret)
-   for each service that had none and is not opted out.
+   and `since` to each entry. The resolved file must be unchanged except for three things: `rules`;
+   the descriptions; and, for each service that had no secret and is not opted out, one new
+   `secrets` entry with the reader grants of that secret on the service's accounts (today a secret is
+   derived only with `env_secret: true`, VERIFIED `scripts/repos_secrets_plan.py:61-64`). A consumer
+   that wants this step to show no new grant writes `env_secret: false` on those services first and
+   removes it in a second change.
+4. Run the four features in `report_only`. Expected: no account created, no binding removed, nothing
+   `unregistered`; only `update-description` per account and, for each service of step 3 that gains
+   a secret, one `create-secret` (an empty secret) with its reader lines.
 5. Merge; the next enforce run writes nothing beyond what step 4 listed.
 
 **A removed service.** Its accounts stop being derived. F6 reports each as `unregistered-account`
@@ -779,15 +952,16 @@ All four parts change `engine/providers/gcp.py`, so one unit owns that file per 
 
 #### 5a: conditions, people's expiry, the secret audit
 
-**Goal.** The engine writes two fixed forms of condition, keeps every other conditional line as it
-is, and reads every secret policy of a project in the mode.
+**Goal.** The engine writes two fixed kinds of condition (an expiry, and a limit to named secrets),
+keeps every other conditional line as it is, can remove a person's old line, and reads every secret
+policy of a project in the mode.
 
 **Design.** One internal shape, `(role, member, condition)`, replaces the readers that drop
 conditions. A binding is engine-owned when its title starts `expires-` or `only-`; every other
 conditional binding stays human-managed, reported and kept. Two config forms, nothing else:
 
-1. `principals[].granted` with optional `days` (1 to 90). **Group only** (answer 6; this includes the
-   owner's own line): `user:` is refused with
+1. `principals[].granted` with optional `days` (1 to 90), on a `group:` member (answer 6; this
+   includes the owner's own line). `granted` on a `user:` member is refused with
    `principals: <member>: a person never holds a role directly; add the person to a group and name the group`.
    The engine writes `request.time < timestamp("<granted + days>T00:00:00Z")`, title `expires-<date>`.
    Renewal is a new `granted` date: the run adds the new line and `--prune principals` removes the
@@ -796,19 +970,75 @@ conditional binding stays human-managed, reported and kept. Two config forms, no
    An unconditional line for the same member and role makes the expiry void (DOC); the run prints
    `expiry not effective: <member> also holds <role> without a condition; run --prune principals` and
    the audit fails on it.
-2. `roles: [{role: <role>, only: {secrets: [<name>, <prefix>*]}}]`. The engine generates the
-   expression with the project number and matches the secret and its versions (DOC). One conditional
+2. `roles: [{role: <role>, only: {secrets: [<name>, <prefix>*, *<suffix>]}}]`: an exact name, a
+   prefix or a suffix. The engine generates the expression with the project number and matches the
+   secret and its versions (DOC). For a suffix it tests the end of the secret's own name and matches
+   the versions of such a secret too; the exact expression is written and proven in this part's spec
+   (DOC, NOT VERIFIED). `x-env` passes; `x-env-old` does not. The suffix shape exists for phase 9a
+   (`*-env`): with names and prefixes only, 9a would have to list each service's secret in ACCESS,
+   and every new service would be a central edit, against the owner's rule. One conditional
    secret-prefix line is human-managed today because the engine cannot write it (ACCESS decision
    2026-11-14); config takes it over only if P-live-7 shows equal text.
 
+**An undated `user:` line stays valid in this release.** It binds as today; the run prints a warning
+and the daily audit lists it. Five of the six live configs hold such a line, all projects share one
+engine pin, and the group does not exist yet (VERIFIED `ACCESS:.github/workflows/provision.yml:214`;
+the engine accepts both prefixes today, VERIFIED `ENGINE:engine/providers/gcp.py:1090`). A refusal in
+5a would stop those five projects at the pin bump until O1 and all of 6c were done, and parts 5b to
+5e, 6d and the hand-over with them. It would also be a breaking change in a minor. So the engine
+refuses every `user:` line only from its next major, and not before 6c is finished in every project.
+From 6c on, "group only" is enforced by the ACCESS test
+`test_principals_are_groups_with_a_granted_date`.
+
+**Removing a person's line.** The principals pruner touches only a member the config still names
+(VERIFIED `ENGINE:engine/providers/gcp.py:1200, 1210`). A line that is switched from the person to
+the group would therefore leave the person's unconditional grant live, and the prune would report
+nothing extra. The "unconditional twin" check above does not see it either: it compares the same
+member, not another one. So 5a adds a tombstone, the form `foreign_members` already has (VERIFIED
+`ENGINE:engine/providers/gcp.py:1245, 1414-1421`): `{member: user:<address>, revoke: true}` with no
+roles. `--prune principals` then removes every line of that member on the accounts `principals`
+names. The tombstone is dropped after the read-back.
+
 The 13 call sites that bind or unbind without `--condition` gain the flag in this release (section
-12). **The secret audit:** in the mode the engine lists every secret not named `<d>-env` and fails
-the daily audit on any policy line it did not write (section 14). Whether the audit's identity can
-list secrets is NOT VERIFIED; the builder reads the role definitions first.
+12).
+
+**The secret audit.** In the mode the engine lists every secret of the project and reads each
+policy. It cannot skip the secrets named `<d>-env`, because it cannot know which `<d>` are
+registered: a config in the mode names no service (VERIFIED `docs/repos-secrets.md:58`), and F8
+reads only the secrets of registered services (VERIFIED `docs/repos-secrets.md:173`). An audit that
+skipped every name ending `-env` would leave two cases read by nobody: the secret of a service that
+left the register, which keeps its values and its readers; and a secret `x-env` that a writer of the
+root repo made and opened to an outside member. So:
+
+- For a name ending `-env` the engine derives the expected closed form from the name itself. `<d>`
+  is the name without the suffix. The only members allowed are `<d>-run`, `<d>-deployer` and
+  `<d>-tester`, each carrying the marker and each with the fixed roles RW gives it (VERIFIED
+  `docs/repos-secrets.md:21-22, 99`). Any other member or role is a finding. A `-env` secret whose
+  `<d>-run` account does not exist is a finding too: an orphan.
+- For every other secret, a policy line the engine did not write is a finding (section 14).
+- A custom reader (phase 7) is a finding until phase 7's spec says how the engine recognises one.
+  Proposed: a marked account whose line carries a `review-by-` title with a date not yet past.
+- The fixed roles are copied from RW into the engine and pinned by a test on each side, so a new RW
+  kind that reads `<d>-env` needs an engine release first.
+- The audit prints how many secrets it examined. A refused list is a red "cannot verify", never
+  "examined 0".
+
+**What the audit needs first.** Neither the read identity that runs the dry runs and the daily audit
+nor the engine's secret role may list secrets: the anchor script gives them get and read policy, and
+the role also write policy (VERIFIED `ACCESS:bootstrap/fleet-anchor.sh:214, 323`; 0 matches for the
+list permission in that file; the live role bindings were not read). The daily workflow runs only
+the account audit (VERIFIED `ACCESS:.github/workflows/sa-audit.yml:96`), and the secret audit is a
+kind of its own (VERIFIED `ENGINE:engine/providers/gcp.py:2738-2739`). So 5a has an ACCESS unit and
+an owner step, both before the pin bump: the anchor script's permission list gains
+`secretmanager.secrets.list` for the read identity, and for the secret role if the audit also runs
+under apply; the owner runs the fleet anchor, dry run first; and the daily workflow runs the secret
+audit too.
 
 **Files.** E1: `engine/providers/gcp.py`, `tests/test_conditions.py` and
 `tests/test_principals_expiry.py` (new), `tests/test_secret_audit.py` (exists, VERIFIED). E2:
-`engine/providers/kubernetes.py` and its test (one call site). E3: documents and `DECISIONS.md`.
+`engine/providers/kubernetes.py` and its test (one call site). E3: documents and `DECISIONS.md`. In
+ACCESS, unit A1, merged and anchored before the pin bump: `bootstrap/fleet-anchor.sh` (the
+permission lists), `.github/workflows/sa-audit.yml`, their tests and a `DECISIONS.md` entry.
 
 **Failing tests next.**
 
@@ -817,13 +1047,20 @@ list secrets is NOT VERIFIED; the builder reads the role definitions first.
 | `test_wanted_expiry_plans_one_conditional_bind` | the dated line gives one bind with the generated condition |
 | `test_unconditional_twin_is_reported_and_pruned` | a void expiry is seen and can be repaired |
 | `test_past_date_plans_nothing_and_is_a_finding` | an expired entry is never renewed by accident |
-| `test_user_member_is_refused` | group only, with the exact text |
+| `test_dated_user_member_is_refused` | `granted` on a `user:` line gives the exact text |
+| `test_undated_user_line_binds_as_today_with_a_warning` | a guard, not a red test for the bind: no project breaks on the pin bump; the warning is new |
+| `test_user_tombstone_plans_removal_of_every_line_of_that_member` | a person's line that config no longer grants is planned for removal; without the tombstone it is kept, as today |
 | `test_human_managed_title_is_never_touched` | a condition the engine did not write survives every run and prune |
 | `test_every_bind_and_unbind_carries_the_condition_flag` | all 13 call sites, read from the fake-gcloud log |
-| `test_only_secrets_generates_the_expression` | the second form, with a name and a prefix |
-| `test_mode_audit_fails_on_a_secret_line_nobody_wrote` | the list-based audit |
+| `test_only_secrets_generates_the_expression` | the second form, with a name, a prefix and a suffix |
+| `test_suffix_matches_x_env_and_not_x_env_old` | the suffix shape, for the secret and for its versions |
+| `test_mode_audit_fails_on_a_secret_line_nobody_wrote` | the audit of every secret |
+| `test_mode_audit_fails_on_an_orphaned_env_secret` | a `-env` secret with no `<d>-run` account is a finding |
+| `test_mode_audit_fails_on_a_foreign_member_of_an_env_secret` | the closed form derived from the name |
+| `test_audit_says_cannot_verify_when_the_list_is_refused` | a refused list is red and never reads as "examined 0" |
 
-**Proven live by.** P-live-2 on a staging project; then phase 6c's first group line.
+**Proven live by.** P-live-2 on a staging project; one daily audit of a project in the mode that
+prints how many secrets it examined; then phase 6c's first group line and its tombstone prune.
 
 **Going back.** An older engine pin fails at the 13 call sites on any policy that holds an
 engine-written condition: it stops, it deletes nothing. Prune the `expires-` and `only-` lines with
@@ -852,13 +1089,33 @@ set are expected; any other role on the set, and any project role on a project-m
 account; the engine binds only when the account exists and carries the marker, and prints
 `waiting for <account>: the project has not made it yet` otherwise.
 
+**Who can use a special right.** The line is reviewed for the account that holds it. But everyone
+who can deploy the service can use the right: the deployer may act as `<d>-run` (the example of
+9.2), so a writer of the service repo who gets a job into the deploy Environment ships code that
+uses it. The register can later add another deployer with no central review. So a `special` line is
+approved with the resolved file's `acted_as_by` list for that account in view, its `reason` names
+who that is, and section 14 lists the reach. For user administration of a sign-in service this
+speaks for option B or C of open point N2.
+
+**The marker is not proof.** The engine binds only to an account that carries the marker. The marker
+is text that `repo-admin` may write (VERIFIED `ACCESS:bootstrap/roles/org/repoAdmin.yaml:26`). It
+stops a mistake, such as a line that names a central account; it does not stop a writer of the root
+repo.
+
+**Owner steps for a new `special` role.** Role script, then the grantable list and the re-anchor,
+then the config line (section 1, step 6). The two fixed roles are on the list already (VERIFIED
+`ACCESS:bootstrap/grantable-roles.txt:62-63`).
+
 **Still to design.** What the set reaches (testers, deployers, the fixed job accounts, Google's
 default accounts): open point N1. Whether the list form or a fixed word is used for the two roles.
 The prune of a `special` line that config no longer lists.
 
 **Files.** E1: `engine/providers/gcp.py`, `tests/test_runtime_rights.py` (new),
 `tests/test_stray_roles.py` (exists). E3: documents, `DECISIONS.md`. In ACCESS, with the pin bump:
-`tests/test_configs.py` pins both keys and their roles (section 6).
+`tests/test_configs.py` pins both keys and their roles (section 6), and its grantable-list test
+walks `runtime_rights.all_accounts` and `special` as well. Today it walks `service_accounts[].roles`
+only (VERIFIED `ACCESS:tests/test_configs.py:453-466`), so a role under the new key that is missing
+from the list would pass CI and be denied by Google at apply.
 
 **Failing tests next.**
 
@@ -869,6 +1126,7 @@ The prune of a `special` line that config no longer lists.
 | `test_special_right_binds_only_a_marked_account` | an unmarked or missing account gets nothing and a clear line |
 | `test_project_role_outside_the_list_is_still_a_finding` | the old protection stays for everything else |
 | `test_config_without_the_key_plans_as_today` | a guard for every other project |
+| ACCESS `test_runtime_rights_roles_are_on_the_grantable_list` | a role under `all_accounts` or `special` that the list lacks fails CI, not the apply |
 
 **Proven live by.** P-live-3: one owner-approved apply on a staging project; a runtime account made
 afterwards writes a log line with no further central run.
@@ -922,7 +1180,9 @@ project made.
 key to each named account, only when the account exists and carries the marker. No other kind of
 grant may name a project-made account. Keys need this stricter home because a destroyed key version
 cannot be made again (REPORTED, the review): no identity a project controls may hold destroy or
-update on a key, or write a key's policy.
+update on a key, or write a key's policy. Everyone who can act as a named account can use the key:
+the owner approves a `users` line with that account's `acted_as_by` list in view (5b), and section
+14 lists the reach. The marker check guards against a mistake only (5b).
 
 **Files.** E1: `engine/providers/gcp.py`, `tests/test_baseline.py`. E3: documents.
 
@@ -946,11 +1206,14 @@ owner-approved prune. Nothing is edited in Google by hand.
 
 #### 6a: the early fix (runs now, needs no other phase)
 
-**Goal.** No central account can be signed in to from every branch, and the clean-up and smoke-test
-accounts hold registry rights on the one registry only.
+**Goal.** No central account can be signed in to from every branch; the clean-up and smoke-test
+accounts hold registry rights on the one registry only; and a central account that stays holds a
+predefined project-wide role only by a named exception.
 
 **The answers worked in.** No account signs in from every branch, read-only ones included (15.5: B).
-A project-wide grant that cannot be narrowed is a small custom role on a short list (15.4: A). The
+A project-wide grant that cannot be narrowed is a small custom role on a short list pinned by a
+test (15.4: A). The owner's own example there is reading log entries as the log-reading account, so
+the answer covers the central accounts that stay, not only the clean-up account (change 7). The
 right to switch services on is taken from consumer A's shared CI account (15a.5).
 
 | # | Change | What could break | State on 2026-12-22 |
@@ -958,22 +1221,31 @@ right to switch services on is taken from consumer A's shared CI account (15a.5)
 | 1 | smoke-test accounts: reader on the one registry, then drop the project-wide reader | a smoke run that pulls from a second registry; none is known | the additive grants are merged in ACCESS (VERIFIED: latest commit on its main; the registry grant kind is in three configs); applied live: NOT VERIFIED |
 | 2 | clean-up accounts: registry admin on the one registry, then drop the project-wide one | a sweep call that needs project scope; none found (REPORTED) | same change as 1. The removal is a second, prepared change; its dry run must show exactly the expected unbinds, more means stop (REPORTED). Then one real image sweep per project, because a dry run does not test deleting |
 | 3 | a staging project with no registry: drop its copied registry roles | nothing, if the live read confirms | two staging projects have no registry (REPORTED live read) |
-| 4 | every whole-repo sign-in of a central account moves to a main-only Environment of the root repo; `wif_repos` becomes `wif_subjects` | a caller left outside the Environment is refused; dry runs from a branch stop, which answer 15.5 accepts | 11 such lines were found (REPORTED). Each consumer's session moves its callers first and reports one green run per account; only then the line is swapped. RW v8.6.0 added the `environment` input this needs to `service-alerts` (VERIFIED at tag `v8.6.0`, `.github/workflows/service-alerts.yml:62-63, 107-108`). One such line has no caller and is removed (REPORTED) |
-| 5 | clean-up accounts: the deploy role becomes a read-only role plus a small custom role "revision pruner"; registry admin becomes a custom role "registry sweeper" without repository delete and policy write | the revision prune stops until the pruner role exists | two role files and one owner run of the role script. After change 4 the any-branch danger is gone, so this can follow |
-| 6 | consumer A's shared CI account: drop service-usage admin, then Pub/Sub admin, then Cloud Run admin | consumer A's own setup scripts use this account. Highest risk | consumer A's session has listed the callers (REPORTED, not checked by us); the secret reads of its production jobs must be in the list before any role goes |
+| 4 | every whole-repo sign-in of a central account that stays moves to a main-only Environment of the root repo; `wif_repos` becomes `wif_subjects` | a caller left outside the Environment is refused; dry runs from a branch stop, which answer 15.5 accepts | 11 such lines on staying accounts (REPORTED, the review). 15 accounts carry `wif_repos` in all (VERIFIED 2026-12-23, six configs examined); the other four are change 4b. Each consumer's session moves its callers first and reports one green run per account; only then the line is swapped. RW v8.6.0 added the `environment` input this needs to `service-alerts` (VERIFIED at tag `v8.6.0`, `.github/workflows/service-alerts.yml:62-63, 107-108`). One such line has no caller and is removed (REPORTED). **Who reads the main-only rule back:** the engine's audit does not read GitHub. So the Environment is listed in the root repo's register: F9 writes its rule at every env-up run and, from phase 3, reports a wider rule every week. Until phase 3 the consumer's session reads the rule once at the swap, and nobody after that |
+| 4b | the four release accounts, three of them in production projects, can deploy and push images, and sign in from every branch of the repos that use them. Each gets `wif_subjects`: one subject per repo that uses it, for that repo's deploy or release Environment, with the branch or tag rule its releases need (open point N10 for a tag rule) | a release or deploy job left outside its Environment is refused, so a production release stops. Highest care of the sign-in changes | VERIFIED 2026-12-23: the four lines exist; the review counted only accounts that stay, and a main-only Environment of the root repo does not fit accounts that service repos use. The consumer's change lands first: every job that uses the account runs in the Environment, the Environment is listed in the register, and one green release per repo is reported. Only then the line is swapped. These accounts are retired in 8c, but answer 15.5 does not wait for that |
+| 5 | clean-up accounts: the deploy role becomes a read-only role plus a small custom role "revision pruner"; registry admin becomes a custom role "registry sweeper" without repository delete and policy write | the revision prune stops until the pruner role exists | two role files and one owner run of the role script. The pruner is a project-level role, so it goes on the grantable list and is anchored before its config (section 1, step 6); the sweeper sits on the one repository and needs no list entry. After change 4 the any-branch danger is gone, so this can follow |
+| 6 | consumer A's shared CI account: drop service-usage admin, then Pub/Sub admin, then Cloud Run admin | consumer A's own setup scripts use this account. Highest risk | consumer A's session has listed the callers (REPORTED, not checked by us); the secret reads of its production jobs must be in the list before any role goes. After the prune, a role no config uses any more leaves the grantable list at the next re-anchor; the service-usage admin role is on it today (VERIFIED `ACCESS:bootstrap/grantable-roles.txt:55`) |
+| 7 | each predefined project-wide role on a central account that stays becomes a custom role with exactly the permissions used: log reading on the log-reading accounts (four configs) and on the clean-up accounts (two configs); the monitoring-editor and log-config-writer roles on the rotation and alerts accounts (three configs) | a call that needs a permission the small role lacks. So: add the custom role, prove one real run of each caller (a log read, an alerts apply, a clean-up run), then prune the predefined role | VERIFIED 2026-12-23 in the six configs. The permission list of each role comes from the calls its callers make; each consumer's session lists them, as in change 6. Per role: role file, owner run of the role script, grantable list and re-anchor, config. A predefined role that is to stay is the owner's choice, as in open point N2 |
+| 8 | the job account that runs `bootstrap-pubsub` signs in from a main-only Environment of the root repo, not from one service repo's deploy Environment | the service repo's Pub/Sub job is refused once the line is swapped | VERIFIED `ACCESS:projects/<consumer-A-staging>/config.yaml:171`: one subject, a service repo and one of its Environments. The way out is the review's (REPORTED): the root repo runs `bootstrap-pubsub` for each service repo's manifest. Consumer A's session moves the caller first and reports one green run. After that a second service repo with a Pub/Sub manifest is no central edit (section 2) |
+| 9 | the rotation accounts (registry reader) and the release accounts (registry writer) get their registry role on the one repository, then lose the project-wide one | a rotation or a release that touches a second repository; none is known (NOT VERIFIED) | VERIFIED 2026-12-23: these roles are project-wide in three configs. Additive first; pruned after one real release and one rotation per project. Without this change `test_registry_roles_sit_on_one_repository` could not turn green |
 
 **Documents first.** An ACCESS `DECISIONS.md` entry per change (one exists for 1 and 2, VERIFIED its
 index line); the pages that list the fixed accounts, which the builder finds by search.
 
-**Failing tests next** (`ACCESS:tests/test_configs.py`, each added when its change is complete, so
-it can never go red on an unfinished move):
+**Failing tests next** (`ACCESS:tests/test_configs.py`). Each is seen failing first: it is run once
+against a fixture copy of today's config and the red result is recorded. It is then added at the
+start of its change with a list of named exceptions, one per account still to move, and the list
+shrinks to empty as the changes land. So a test never goes red on an unfinished move, and none is
+green without having been seen red.
 
 | Test | Proves |
 |---|---|
-| `test_no_account_signs_in_from_a_whole_repo` | no config holds `wif_repos` |
-| `test_registry_roles_sit_on_one_repository` | no declared account holds a project-wide registry role (today pinned only for the mode, VERIFIED `:1567`) |
+| `test_no_account_signs_in_from_a_whole_repo` | no config holds `wif_repos`. 15 named exceptions at the start; none after changes 4 and 4b |
+| `test_registry_roles_sit_on_one_repository` | no declared account holds a project-wide registry role (today pinned only for the mode, VERIFIED `:1566`). The clean-up and smoke-test accounts first; the rotation and release accounts are named exceptions until change 9 |
 | `test_no_ci_account_may_switch_services_on` | no declared account holds a service-usage admin role |
 | `test_cleaner_holds_only_the_two_small_roles` | change 5 |
+| `test_central_project_wide_roles_are_the_pinned_list` | the full list of (account, project-wide role) over all configs equals a list in the test, and each role on it is a custom role or a named exception (change 7; answer 15.4) |
+| `test_pubsub_job_account_signs_in_from_the_root_repo` | change 8: its subject names the root repo |
 
 **Proven live by.** Per change: add first, prove one real run (a smoke pull, a sweep, a job from the
 new Environment), then remove, then read the policy back.
@@ -1001,7 +1273,9 @@ the two lines are swapped in one change:
 4. Staging deploys one image by digest: the pull works.
 
 **Failing test.** `test_foreign_members_carry_no_project_roles` in `ACCESS:tests/test_configs.py`,
-added after step 3. The engine keeps the key until its next major.
+seen failing against today's config first, then added after step 3. The engine keeps the key until
+its next major. A config in the mode may not carry `image_consumers` today (VERIFIED
+`ACCESS:tests/test_configs.py:1567`); phase 8b lifts that before a production project moves.
 
 **Going back.** Revert the config change and apply.
 
@@ -1014,22 +1288,37 @@ missing. **O1 is a required owner step before any people line moves:** look for 
 if it is not there, allow members from outside the domain if the owner's account is outside it, add
 the people, and prove one log read through the group before the old `user:` line is removed.
 
-**Steps.** Bump the pin to 5a; per project: switch the line to the group with `granted`, apply, prove
-one read, prune the `user:` line, read back. **Failing test:**
-`test_principals_are_groups_with_a_granted_date`. **Documents first:** the ADR-008 amendment and the
-runbook's "give a person log access". **Stated limit:** a role the group holds on the project or
-above is not read by the audit. **Going back:** add the `user:` line again and apply.
+**Steps.** Bump the pin to 5a: nothing changes for a project, its `user:` line binds as before, with
+a warning. Then per project: add the group line with `granted` beside the `user:` line; apply; prove
+one read through the group; turn the `user:` line into the tombstone `{member, revoke: true}`;
+`--prune principals`, dry run first, which must show exactly the unbinds of that person; approve;
+read the policy back; drop the tombstone. Only switching the line to the group would leave the
+person's grant live, because the pruner keeps a member the config no longer names (9.6, part 5a).
+**Failing test:** `test_principals_are_groups_with_a_granted_date`, seen failing against today's
+configs, then added with one named exception per project still to switch; a tombstone passes.
+**Documents first:** the ADR-008 amendment and the runbook's "give a person log access". **Stated
+limit:** a role the group holds on the project or above is not read by the audit. **Going back:**
+before the prune, drop the group line. After it, turn the tombstone back into the `user:` line and
+apply: the engine accepts that line, with a warning, until its next major.
 
 #### 6d: the standard set and the fixed rights, applied (after 5b and 5c)
 
-**Goal.** Every project has the same services and the same two rights for its accounts.
+**Goal.** Every project has the same services, the same two rights for its accounts and the same
+fixed set of job accounts.
 
 **Steps.** Bump the pin. First on consumer A's staging project: `apis: standard`,
 `runtime_rights.all_accounts`; dry run; apply; read back. Then each other project, one at a time.
 Projects with no service list at all get their first one (REPORTED: two such projects): the dry run
 must show only "would switch on" lines before the apply. The runtime accounts gain telemetry;
-nothing is taken away. **Failing tests:** `test_every_config_uses_the_standard_set`;
-`test_special_rights_use_only_pinned_roles`; `test_extra_apis_each_carry_a_reason`. **Documents first:**
+nothing is taken away. Then the fixed set of job accounts: every config declares the same set (the
+list is the review's, REPORTED), with the Pub/Sub job account in it, so that a project's first topic
+needs no new central account. Today that account and the sign-in-settings account are declared in
+one config only (VERIFIED 2026-12-23). Whether the sign-in-settings account is declared everywhere
+or comes with the add-on group of the sign-in services follows open point N6. A role such an
+account holds at project level is on the grantable list before the config applies (section 1, step
+6). **Failing tests:** `test_every_config_uses_the_standard_set`;
+`test_special_rights_use_only_pinned_roles`; `test_extra_apis_each_carry_a_reason`;
+`test_every_config_declares_the_fixed_job_accounts`. **Documents first:**
 the ADR-016 amendment (the set), the ADR-010 amendment (rights of project-made accounts).
 **Going back:** write the old list back; remove the rights key and prune.
 
@@ -1050,8 +1339,11 @@ the central configs and a home for each: 7 runtime accounts (the existing kind),
 
 **Design.** F5 writes the sign-in line with the condition
 `request.time < timestamp("<review_by>T00:00:00Z")`, title `review-by-<review_by>`. After that moment
-no job can become the account, so every grant it holds stops at once. On a secret and a Cloud Run
-service, F8 and F7 also write the same condition on the grant. An unconditional line for a custom
+no new sign-in is possible. A token issued just before it works until it expires, by default up to
+one hour (from my knowledge of Google's documentation, not fetched). On a secret and a Cloud Run
+service, F8 and F7 also write the same condition on the grant, so those two stop at the moment
+itself. A topic or subscription grant cannot carry a condition (C3), so it stays usable for the
+life of such a token. An unconditional line for a custom
 account is `drift` and fails the weekly run, because it would make the expiry void (DOC). Renewal:
 change `review_by`; the next enforce run plans `renew-binding` per line, adding the new line before
 removing the old. Expired lines stay until removed (DOC): in `enforce` each planner removes lines it
@@ -1060,13 +1352,26 @@ step checks title and date again. State and plan carry `(role, member, condition
 refusal of a conditional policy goes (section 6). F6's weekly summary gains a table of custom
 accounts with days left; `expired-account` fails, `review-due` under 14 days warns.
 
+**The Environment check.** The `sign_in` pair of a custom account is checked as a deployer's is
+(9.3): F5 plans no sign-in line for a pair that is not listed with a rule, for a repo in `enforce`,
+in the register F9 reads, and verdict V6 covers the pair of every custom account. What a tag rule
+lets through is the same as for a deployer (open point N10).
+
+**The engine's secret audit.** From phase 5a the daily audit accepts only the three standard readers
+on a `<d>-env` secret. Before the first custom account reads a secret, an engine minor teaches the
+audit to recognise a custom reader (9.6, part 5a); else the daily audit is red on it.
+
 **Files.** U14 the F5 files; U15 the F7 files; U16 the F8 files; U17 the F6 files with derive and
-validator (rules X1 to X8); U18 documents and the resolved file's `custom` kind.
+validator (rules X1 to X8); U-V7 the verdict files of phase 3's U-V6; U18 documents and the resolved
+file's `custom` kind. In ENGINE: the audit change, as its own minor.
 
 **Failing tests next.** `custom_rules_x1_to_x8` (each text); `sign_in_line_carries_review_condition`;
 `unconditional_line_on_custom_account_is_drift`; `renew_adds_before_it_removes`;
 `expired_line_removed_only_with_past_date_title`; `past_review_by_plans_no_grant_and_fails_weekly`;
-`conditional_line_nobody_explains_is_reported_not_refused`; `no_custom_accounts_same_plans_as_today`.
+`conditional_line_nobody_explains_is_reported_not_refused`;
+`custom_sign_in_line_not_planned_for_an_unlisted_environment`; `v6_covers_every_custom_account_pair`;
+`no_custom_accounts_same_plans_as_today` (a guard). In ENGINE:
+`test_mode_audit_accepts_a_custom_reader_with_a_live_review_title`.
 
 **Proven live by.** P-live-1 first; then one custom account in consumer A's staging project whose
 date is set to tomorrow, and a refused sign-in the day after.
@@ -1085,8 +1390,10 @@ its own spec and its own critic pass before a test is written.
 **Goal.** A new job, queue or schedule is a register entry, made by the project's own run.
 
 **Repo, release, owner step.** RW, minor: a new feature (working name F10, `repos-jobs`). ACCESS: role
-files, the pin in `roles.yaml` and the role test. **The owner runs the role script** before the
-feature can write anything.
+files, the pin in `roles.yaml`, the role test and the grantable list. **The owner runs the role
+script** before the feature can write anything. The queue role is bound to `repo-admin` at project
+level by the configs, so it goes on the grantable list and is anchored before those configs apply
+(section 1, step 6).
 
 **The answers worked in.** Jobs, queues and schedules are created by `repo-admin`; the register line
 holds them, and the service's deploy account gets rights on that one job and queue (15a.2).
@@ -1116,8 +1423,8 @@ account.
 **Files (expected).** RW: `scripts/repos_jobs_plan.py`, `.github/workflows/repos-jobs.yml`,
 `tests/run_repos_jobs_plan_tests.py`, `docs/repos-jobs.md` (all new); derive and validator files;
 `.github/workflows/env-up.yml`; `catalog.json`. ACCESS: `bootstrap/roles/org/repoAdmin.yaml`, a new
-role file for the queue permissions, `bootstrap/roles/roles.yaml`, `tests/test_role_defs.py`, the
-configs that bind the second role to `repo-admin`.
+role file for the queue permissions, `bootstrap/roles/roles.yaml`, `bootstrap/grantable-roles.txt`,
+`tests/test_role_defs.py`, the configs that bind the second role to `repo-admin`.
 
 **Failing tests (first set).** `job_entry_derives_trigger_account`; `job_plan_holds_exactly_the_fixed_grants`;
 `job_apply_refuses_a_grant_outside_the_closed_list`; `job_report_only_fails_on_an_unexplained_line`;
@@ -1135,32 +1442,90 @@ project is not handed over. The role script removes the permissions again.
 **Goal.** A running account changes owner from the central config to the project's register with no
 grant removed and no service redeployed.
 
-**Repo, release, owner step.** ENGINE minor (part 5e) and RW minor. The owner says "release" twice.
+**Repo, release, owner step.** ENGINE minor (part 5e), RW minor, and one ACCESS test change before
+the first move. The owner says "release" twice.
 
 **The answer worked in (15a.3: A).** A running account changes owner by hand-over. One owner-approved
 central run releases the project's application accounts and removes no grant; the project's next
 run takes them over and writes its grants in that same run. This supersedes the rule that nothing
 adds the marker to an existing account (section 6).
 
-**Settled.** (1) ENGINE: `handover: release` on an account entry. The run writes a release tag into
-that account's description and nothing else, and from then on writes nothing for it. (2) RW:
-`defaults.adopt: true`. F6 turns the release tag into the marker and writes the derived description;
-it holds the update permission (VERIFIED `ACCESS:bootstrap/roles/org/repoAdmin.yaml:26`,
-`docs/repos-register.md:1251`). F5, F7, F8 and the job feature write the register's grants in the
-same run; most are there already. (3) F6 takes over only an account whose name the register derives
-**and** that carries the release tag. (4) A `report_only` run with `adopt` lists, per account, live
-grants against derived grants; the move starts only when nothing is missing. (5) A new name needs no
-hand-over: the push signer of phase 7a is made new.
+**Settled.** (1) ENGINE: `handover: release` on an account entry that holds the name and no other
+key. The run writes a release tag into that account's description and nothing else, and from then
+on writes nothing for it. **Every ordinary pruner skips a released entry too.** Without that the
+entry counts as declared with nothing wanted, and an ordinary prune would strip its project roles
+and the act-as lines the register has just written between two released accounts (`<d>-deployer`
+on `<d>-run`), which stops deploys (INFERRED from `ENGINE:engine/providers/gcp.py:2055, 2636-2662`;
+the key is not built). (2) RW: `defaults.adopt: true`. F6 turns the release tag into the marker and
+writes the derived description; it holds the update permission (VERIFIED
+`ACCESS:bootstrap/roles/org/repoAdmin.yaml:26`, `docs/repos-register.md:1251`). F5, F7, F8 and the
+job feature write the register's grants in the same run; most are there already. (3) F6 takes over
+only an account whose name the register derives **and** that carries the release tag. (4) A
+`report_only` run with `adopt` lists, per account, live grants against derived grants; the move
+starts only when nothing is missing. (5) A new name needs no hand-over: the push signer of phase 7a
+is made new.
+
+**The hand-over prune (engine part 5e, a prune kind of its own).** Every engine pruner acts only for
+accounts the config still declares (VERIFIED
+`ENGINE:engine/providers/gcp.py:1043, 1058, 2055, 2662, 2693`). If the released entries were
+dropped first, their old project roles, act-as lines and secret
+grants would be seen by no pruner and stay live for ever. The daily audit would then be red on each
+marked account that holds a project role, with no tool to remove the role (VERIFIED
+`ENGINE:engine/providers/gcp.py:2419, 2448`). So the hand-over prune runs while the entries still
+say `handover: release`. It removes only what the old config gave and the register does not derive,
+and never a line the register wrote.
+
+How it tells the two apart is the main question of 8b's spec. Proposed by the plan, by who owns
+each policy (section 11), because that needs no read of the project's register:
+
+- On the project policy it removes every role of a released account that `runtime_rights` does not
+  list. The register derives no project role, so nothing the register wrote can be hit.
+- On a policy only the engine writes (another secret, a key, a central account) it removes the
+  lines of a released account that config no longer declares.
+- On a policy the register writes from the take-over on (the released accounts themselves, their
+  services, `<d>-env`, the registry repository, jobs and queues) it removes nothing. A leftover
+  there is reported by the project's own features (`unregistered-binding`, `drift`, an extra caller
+  line) and removed by their `prune` input or, for F7, by a person with a command that is handed
+  over (section 6).
+
+Its dry run prints how many accounts and policies it examined.
+
+**The tag and the marker are not proof.** Both are text in a description, and `repo-admin` may edit
+every description of the project (VERIFIED `ACCESS:bootstrap/roles/org/repoAdmin.yaml:26`, no
+condition). A writer of the root repo can write the tag on an account ACCESS never released and set
+`adopt: true`; F6 then marks it, ACCESS still declares it, and two sides write one account, which
+is what the old rule prevented. This adds little raw power, because that writer can set those
+policies already. But the tag is a guard against a mistake, not proof of the owner's approval. The
+control is the central audit: it fails when a live account carries the tag or the marker while its
+config entry is not `handover: release`.
+
+**ACCESS, before the first move.** The mode test is rewritten (section 6). Today it refuses any
+`-run` or `-deployer` name, an entry without a `roles` key, any `resource_roles`, any
+`image_consumers` and a second project in the mode (VERIFIED
+`ACCESS:tests/test_configs.py:1554-1567`), so the config of step b in 8c would be red in the middle
+of a one-sitting move. After the change: a `-run` or `-deployer` entry is allowed only as
+`{name, handover: release}` with no other key; registry-only `resource_roles` on the fixed accounts
+(6a) and `image_consumers` (6b) are allowed; and the test holds a list of the projects in the mode,
+updated with each move.
 
 **Still to design.** The tag's text and how each side recognises it. The take-back run that removes
 the tag or the marker. What F5 does with a repository-wide sign-in line on a taken-over account.
 How `adopt` is switched off again. The engine's audit while a project is between release and
-take-over.
+take-over. Whether the ownership rule of the hand-over prune holds for every grant kind the engine
+knows; if not, how the prune learns the two sets.
 
 **Failing tests (first set).** ENGINE `test_handover_release_writes_the_tag_and_no_policy`,
-`test_released_account_is_never_written_again`, `test_take_back_removes_the_tag`. RW
+`test_released_account_is_never_written_again`, `test_ordinary_prune_skips_a_released_account`,
+`test_handover_prune_removes_the_project_roles_of_a_released_account`,
+`test_handover_prune_keeps_the_fixed_rights_and_the_listed_special_rights`,
+`test_handover_prune_never_touches_a_policy_the_register_writes`,
+`test_handover_prune_finds_nothing_once_the_entry_is_dropped` (a guard that records why the order
+of 8c matters), `test_audit_fails_on_a_tag_or_marker_on_an_account_config_has_not_released`,
+`test_take_back_removes_the_tag`. RW
 `adopt_takes_over_only_tagged_derived_names`, `adopt_refuses_an_untagged_account_with_todays_text`,
-`adopt_report_lists_missing_grants`, `without_adopt_same_refusal_as_today`.
+`adopt_report_lists_missing_grants`, `without_adopt_same_refusal_as_today` (a guard). ACCESS
+`test_mode_config_allows_only_bare_released_entries` and
+`test_mode_projects_are_the_listed_ones`, both seen failing against a hand-over fixture first.
 
 **Going back.** Before the take-over: an engine run removes the tag and the config change is
 reverted; nothing was removed. After it: a take-back run removes the marker, the register drops the
@@ -1170,31 +1535,61 @@ entries, the old config is restored.
 
 **Goal.** Every project declares its application accounts in its own register (answer 2).
 
-**Owner step.** Per project: approve the central release run, and later the prune.
+**Owner step.** Per project: approve the central release run, and later the hand-over prune.
 
 | Step | Change | The live services can still |
 |---|---|---|
 | a | the register is rewritten in the mode form, with every service and job and `adopt: true`; a `report_only` run lists live against derived grants. Gate: nothing missing | everything; nothing written |
-| b | ACCESS: the config in the mode form; the application accounts reduced to `handover: release`. Their grant lines leave the file; no prune is run. One owner-approved run writes the release tag | run and be deployed: every old grant is still live. Nobody writes in this window, and nothing is removed |
+| b | ACCESS: the config in the mode form; the application accounts reduced to `{name, handover: release}`. Their grant lines leave the file; no prune is run. The pull request is green only with 8b's rewritten mode test. One owner-approved run writes the release tag | run and be deployed: every old grant is still live. Nobody writes in this window, and nothing is removed |
 | c | same sitting: env-up in `enforce` takes the accounts over and writes the register's grants | same; the register is the one writer from here |
 | d | deploy each service once, run each job once, weekly report green | proves the register's grants are enough |
-| e | ACCESS: drop the released entries; the prune's dry run lists the central-only leftovers; the owner approves the prune | this is the risky step: a grant only the old lines gave is gone. Symptom: a refused deploy or call. Fix: add it to the register or to its central home |
+| e | ACCESS, with the entries still marked `handover: release`: the hand-over prune, dry run first. It lists the central-only leftovers; the owner approves | this is the risky step: a grant only the old lines gave is gone. Symptom: a refused deploy or call. Fix: add it to the register or to its central home |
+| f | read back: the daily audit is green for the project. Only then ACCESS drops the released entries | everything; nothing live changes |
+
+**The order of e and f is fixed, and no ordinary prune runs on the project between b and f.** With
+the entries dropped first, no pruner sees the old grants any more and the hand-over prune's dry run
+is empty: the owner would approve an empty prune and the old grants would stay (9.9, 8b). An
+ordinary prune in that window is stopped twice: the engine skips released entries in every ordinary
+pruner, and this rule forbids the run.
 
 **Order (REPORTED, the review).** First a staging project that is not in the mode yet; then the
 smallest production project (one service, no job); then the others, one at a time; a project with
 jobs only after 8a. Shared deploy accounts are retired as their last user moves. Every application
-secret becomes a `<d>-env` on the way. Before a project moves, 5b must be applied to it (6d), else
-its runtime accounts lose telemetry at step e.
+secret becomes a `<d>-env` on the way, with one known exception. Before a project moves, 5b must be
+applied to it (6d), else its runtime accounts lose telemetry at step e.
 
-**Going back.** Before c: as 8b. After e: also apply the old config again.
+**Gate: release-signing secrets get a home first.** One consumer's release job creates and manages
+a family of secrets under one name prefix, through a hand-made conditional admin line on the shared
+deploy account that this move retires (VERIFIED 2026-12-23 in two configs: `human_managed_roles`
+with a starts-with condition; the review says this right needs a home first, REPORTED). That family
+is not a `<d>-env`: F8 writes only `<d>-env`, a custom account may only read a `<d>-env` (rule X7),
+and a `special` right has no secret-name limit. So that consumer's projects do not move, and its
+shared deploy account is not retired, until open point N12 is answered and built.
+
+**Going back.** Before c: as 8b. After e or f: also apply the old config again.
 
 ### 9.10 Phase 9: later hardening (nothing waits for it)
 
 | Part | Goal | The answer | Needs |
 |---|---|---|---|
-| 9a | `repo-admin` may manage only secrets named `<d>-env` | Point 9: yes. Its four secret permissions move to a role of their own, bound with a secret-name condition, after phase 5a's audit shows what exists and after a live proof that create works under the condition | ACCESS role files, an owner run of the role script, P-live-5. Every application secret must be a `<d>-env` first |
+| 9a | `repo-admin` may manage only secrets named `<d>-env` | Point 9: yes. Its four secret permissions move to a role of their own, bound with a secret-name condition, after phase 5a's audit shows what exists and after a live proof that create works under the condition | ACCESS role files, an owner run of the role script, the grantable list and the re-anchor, P-live-5. The condition is the suffix form of phase 5a (`*-env`): 9a never lists a service or a secret by name, else every new service would be a central edit. Every application secret must be a `<d>-env` first, or have its home (open point N12) |
 | 9b | Google itself checks the branch and the workflow file of a sign-in | 15.3: C later, as its own engine phase. A second provider whose member is the workflow reference, the form ADR-012 uses. Options B and D are not pursued | its own plan; ENGINE and ACCESS |
 | 9c | log reading through a log view with a name condition | 15.4: B later. It changes the command people use | its own plan |
+
+**What 9a gives, and what it does not.** It removes `repo-admin`'s direct policy writes on every
+secret that is not named `<d>-env`. It does not end the reach through another account: `repo-admin`
+keeps the right to write account policies (VERIFIED `ACCESS:bootstrap/roles/org/repoAdmin.yaml:28`),
+so a writer of the root repo can still act as any account that reads another secret. That reach
+ends only when no account of the project reads a secret outside `<d>-env`. This is the precondition
+to name when 9a is called done.
+
+**What 9b closes, and what its plan must still solve.** It closes the silent variant: an Environment
+rule is widened, used and restored. It does not close a visible push to an unprotected main: the
+automation App may write repository contents, so the holder of its key pushes the workflow to main
+and signs in with a correct branch claim (revision 2 said so under point 3; section 14; open point
+N11). And its member is one exact workflow reference with its ref, so a project that deploys from
+`v*` tags would have a different value for each tag and could not sign in (INFERRED from the member
+form, not tested). 9b's plan says how a tag deploy signs in, together with open point N10.
 
 ## 10. The narrowing rule for each kind of grant
 
@@ -1203,22 +1598,22 @@ its runtime accounts lose telemetry at step e.
 | Grant | On | Narrowing rule | Writer | Read back |
 |---|---|---|---|---|
 | sign-in as `<d>-tester` | the account | one subject: named repo + Environment; branch by the Environment's rule | F5 | F5, weekly; verdict V6 |
-| sign-in as `<d>-deployer` | the account | the same, from phase 3; whole repo until then | F5 | F5, weekly |
-| sign-in as a custom account | the account | the same, plus expiry | F5 | F5, weekly |
-| sign-in as a central account | the account | `wif_subjects`, a main-only Environment; `wif_repos` is retired (phase 6a) | engine | engine audit, daily |
+| sign-in as `<d>-deployer` | the account | the same, from phase 3; whole repo until then | F5 | F5, weekly; verdict V6 from phase 3 |
+| sign-in as a custom account | the account | the same, plus expiry | F5 | F5, weekly; verdict V6 |
+| sign-in as a central account | the account | `wif_subjects`: a main-only Environment of the root repo, or for a release account the deploy Environment of each repo that uses it; `wif_repos` is retired (phase 6a) | engine | the sign-in line: engine audit, daily. The Environment's rule: F9, when the register lists it |
 | act as `<d>-run` | the account | named | F7 | F7, weekly |
 | deploy, call a service | the service | named; custom caller: plus expiry | F7 | F7, weekly |
 | `<d>-push` calls its service; its creator acts as it | the service; the account | named; no sign-in line may exist | F7 | F7 and F5, weekly |
 | push images | one registry repository | named | F7 | F7, weekly |
 | read or write `<d>-env` | the secret | named; custom reader: plus expiry | F8 | F8, weekly |
-| any other secret | the secret | named; in the mode nobody reads these policies today | engine (`resource_roles`) | engine audit from phase 5a |
+| any other secret | the secret | named; in the mode nobody reads these policies today | engine (`resource_roles`) | engine audit from phase 5a, which lists every secret |
 | publish, subscribe | topic, subscription | named; no expiry possible | `bootstrap-pubsub` | its own report |
 | run a job; add to a queue; act as the trigger account | the job; the queue; the account | named | the job feature (phase 8a) | the job feature, weekly |
 | use a key | the key | named; one fixed role; central (named exception 1) | engine (phase 5d) | engine, every run |
 | person acts as a role account | the role account | group only; expiry 90 days | engine | engine audit, daily |
 | telemetry and quota, every service account of the project | project | two custom roles with exactly the permissions needed; no name condition can work (named exception to answer 4) | engine (phase 5b) | engine, every run |
 | a special project-wide right of one account | project | a role on the pinned list; open point N2 | engine (phase 5b) | engine, every run |
-| project-wide role on secrets | project | condition on secret names, generated by the engine | engine (phase 5a) | engine, every run |
+| project-wide role on secrets | project | condition on secret names (an exact name, a prefix or a suffix), generated by the engine | engine (phase 5a) | engine, every run |
 | another project's account reads images | one registry repository of the owning project | named | owning project's engine (`image_consumers`) | engine read-back |
 
 ## 11. One writer per policy
@@ -1238,7 +1633,7 @@ its runtime accounts lose telemetry at step e.
 | on a registry repository | F7 in its own project; the owning project's engine across projects | 6a and 6b, config only |
 | an account's description (marker, release tag) | F6 for a project-made account; the engine for a central one | 8b: the hand-over passes the pen exactly once, by the release tag |
 | sign-in pool and provider | engine | phase 9b only |
-| GitHub Environment and its rule | F9 for registered repos; a person elsewhere | read by verdict V6; F9 `report_only` in phase 3 |
+| GitHub Environment and its rule | F9 for registered repos; a person elsewhere | read by verdict V6 for test sign-ins (released), for deployers (phase 3) and for custom accounts (phase 7); F9 `report_only` in phase 3. A hand-made Environment is read by nobody after the day it is made, so the Environments of deployers and of the central job accounts are listed in a register (phases 3 and 6a) |
 | `repos.resolved.yaml` | a person commits what the generator prints | new in phase 2 |
 
 **What `repo-admin` needs.** Nothing new in phases 1 to 7 and 7a (VERIFIED against its 14 permissions,
@@ -1247,7 +1642,10 @@ create permissions for jobs, queues and schedules. Left out because they would n
 a bucket or a key, and disabling an account (hard-denied).
 **The provisioning identity:** 5a writes conditional project lines (P-live-2) and 5b gives a role to
 the set of all service accounts (P-live-3); whether the condition on its own granting power accepts
-both is NOT VERIFIED.
+both is NOT VERIFIED. That condition also limits it to the roles on the grantable list, so every new
+project-level role of this plan is put on the list and anchored by the owner before a config binds
+it (section 1, step 6). The read identity needs one more permission for 5a's audit, to list secrets
+(9.6).
 
 ## 12. Conditions in the two engines: every policy writer, checked
 
@@ -1265,7 +1663,9 @@ start to fail (not to delete) once a policy holds a condition.
 | ENGINE, without the flag (13 call sites) | gcloud | `gcp.py:581, 595` (sign-in), `655, 671` (act as), `1004, 1020, 1064` (resource roles), `1162, 1177, 1215` (people), `2665, 2721` (pruners), `kubernetes.py:224`: **will fail** on a policy that holds a condition. Phase 5a adds the flag to all 13 in the release that first writes one (carried over) |
 
 Not checked: the owner-run anchor scripts, which write whole policies with conditions and are
-outside both engines. The builder of 5a counts the call sites again before trusting "13".
+outside both engines. Phase 5a and every new role of this plan change what those scripts are given
+(a permission list, the grantable list), so the builder of each reads them first. The builder of 5a
+counts the call sites again before trusting "13".
 
 ## 13. Half-applied states
 
@@ -1281,9 +1681,12 @@ Going back is in each phase. This table says what a run that stopped half-way le
 | 5a | new conditional line added, old unconditional one not pruned | the expiry is void, and the run says so |
 | 5b | one of the two roles bound to the set | accounts have one right; run again |
 | 6a, 6b | the narrow grant added, the wide one not yet pruned | wider than wanted, not broken |
+| 6c | the group line added, the person's line not yet pruned | the person's lasting grant is still live; only the tombstone lets the prune see it |
 | 7 | renew: new line added, old not removed | none |
+| 7 | the review date has passed | no new sign-in; a token issued just before it works until it expires, by default up to one hour |
 | 8a | job made, policy not yet written | the job cannot be run by its trigger; run again |
 | 8c | released, not yet taken over | nobody writes the accounts; every old grant still works. Finish the sitting or take back |
+| 8c | the released entries dropped before the hand-over prune | the old central grants stay live and no pruner sees them. Put the entries back as `handover: release` and run the hand-over prune |
 
 ## 14. Threats
 
@@ -1300,11 +1703,23 @@ workflow in the same repo. **So the weekly run is detection for honest mistakes,
 |---|---|
 | change the register and the resolved file together and apply it | not stopped. Seen: the weekly run compares live state with the register, so it shows only what the register does not explain |
 | act as any account of the project, and give itself any role on one account, one secret, one service or the registry (the role's policy-writing permissions, VERIFIED `ACCESS:bootstrap/roles/org/repoAdmin.yaml:25, 28, 32, 35`) | seen by the weekly run for registered resources, by the daily audit for declared accounts |
-| set the policy of **any** secret of the project, not only `<d>-env` | **seen by nobody today**: F8 reads only `<d>-env` and the engine's secret audit is skipped in the mode. Detection: phase 5a. Prevention: phase 9a (point 9: yes) |
-| with the App key, widen a service repo's Environment rule, sign in from a branch, and restore the rule before the weekly run | not seen: F9 compares only at run time. Closed when Google checks the branch (phase 9b). Until then the control is the list of root-repo writers and the number of Environments that hold the App key |
+| **delete or disable an account**: it gives itself the predefined account-admin role on that one account and then deletes or disables it. The hard deny limits what a custom role may contain, not which role is bound on an account (ACCESS ADR-010: that role "also allows deleting" the account, VERIFIED `ACCESS:docs/adr/ADR-010-project-owned-repo-links.md:67-68`) | not stopped. Seen: the daily audit for a declared account (an unexplained line, then a missing account); for a project-made account the next env-up or weekly run, which finds it gone |
+| **write images and move tags in another project's registry**: it lets itself act as the staging project's shared release account, which holds registry writer on the production repository (VERIFIED `ACCESS:docs/adr/ADR-010-project-owned-repo-links.md:101-105`; the grant is in consumer A's prod config) | not stopped. Seen: the daily audit shows an act-as line on a declared account that config does not explain. It ends when the shared release account is retired (phase 8c) |
+| set the policy of **any** secret of the project, not only `<d>-env` | **seen by nobody today**: F8 reads only `<d>-env` and the engine's secret audit is skipped in the mode. Detection: phase 5a, for every secret; an unregistered or orphaned `x-env` is a finding too. Prevention of the direct write: phase 9a (point 9: yes). The reach through an account that reads the secret stays (9.10) |
+| with the App key, widen a service repo's Environment rule, sign in from a branch, and restore the rule before the weekly run | not seen: F9 compares only at run time. This silent variant is closed when Google checks the branch (phase 9b). Until then the control is the list of root-repo writers and the number of Environments that hold the App key |
+| with the App key, push a changed workflow to the unprotected main of a service repo and sign in with a correct branch claim | not stopped, and not closed by 9b: the App may write repository contents (ACCESS ADR-009, amendment of 2026-10-14; `docs/repos-register.md:755`; the live App settings were not read). Seen: the push is visible in the repo's history. Open point N11 asks whether the key in the `repo-admin` Environment should lose that right |
 | switch on `test_signin` or a push signer for any service, or add a custom account reading any `<d>-env` | not stopped (it is the feature). Seen: resolved-file diff, the weekly reader list; a custom account expires within 90 days |
+| from phases 5b and 5d: use a special right or a key, by acting as the account that holds it | not stopped; it follows from "act as any account". Seen as the act-as line above |
 | from phase 8a: let anyone run any job with their own arguments, fill or empty any queue, create jobs and schedules | not stopped. The same kind of power it has over services today. Seen: the job feature's weekly read-back (open point N3 for jobs the register does not list) |
-| give any account a project-wide role; reach another project; change the pool or provider; delete or disable an account; destroy a key or write a key's policy | cannot: no identity of the project holds such a permission; the engine audit reports a project role on a project-made account after the fact |
+| from phase 8b: write the release tag or the marker into the description of an account ACCESS still declares, and take it over with `adopt: true` | not stopped: the tag is text. Seen: the central audit of phase 8b fails on a tag or marker on an account that config has not released |
+| give any account a project-wide role; change the pool or provider; destroy a key or write a key's policy | cannot: no identity of the project holds such a permission; the engine audit reports a project role on a project-made account after the fact |
+
+**The list of root-repo writers.** The owner's answer to point 8 names it as one of the two
+controls. Until this correction it had no place: no phase kept it, compared it or reviewed it, so a
+person added as a writer of a root repo gained the project's admin identity unseen. Phase 3 gives it
+a place in the register and a weekly comparison with GitHub (9.3); where no token can read the list
+it is a dated check by the owner (section 1, step 9). Like the weekly run it detects an honest
+mistake and is no barrier.
 
 **What the move of phase 8 changes** (REPORTED, the review). It does not raise `repo-admin`'s ceiling
 much: the ceiling already is "everything the project's accounts can do". It removes the owner's
@@ -1312,8 +1727,14 @@ review from the normal path of an application grant, which is the purpose, and d
 the central daily audit to the project's weekly run.
 
 **A writer of a service repo only:** today any branch can sign in as `<d>-deployer` and read `<d>-env`.
-After phase 3 it needs the Environment, so a branch the rule allows. A tester is bound to the repo
-its key names; a writer of that repo's allowed branch can use it.
+After phase 3 it needs the Environment, so a ref the rule allows. With a `main` only rule that is
+whoever can push to main: on an unprotected main every writer of the repo, by a visible push. With
+a tag rule it is every writer who can push a tag, from any commit (9.3; open point N10). From phases
+5b and 5d, whoever can deploy a service can also use the special right or the key of its runtime
+account, because the deployer may act as `<d>-run`. So a `special` or `users` line widens what the
+writers of that service repo can reach, and the register can add a further deployer with no central
+review (9.6). A tester is bound to the repo its key names; a writer of that repo's allowed branch
+can use it.
 
 ## 15. Record of the owner's answers (2026-12-22)
 
@@ -1323,29 +1744,31 @@ The body above holds each answer as a full sentence in its phase. This section i
 |---|---|---|---|
 | 1 | What do derived accounts say in their description? | C: the entry carries `owner` and `since`, and the fixed text is built from them | 9.5, rule M3 |
 | 2 | Does every service get a secret? | A, with an opt-out: every service in the mode gets `<d>-env`; `env_secret: false` turns it off | 9.5, rule M4 |
-| 3 | Who checks the branch and the workflow file of a sign-in? | A now, C later as its own engine phase. B and D are not pursued | 9.1, 9.3, 9.10 (9b) |
-| 4 | What about project-wide grants that no name condition can narrow? | A now: a custom role with exactly the permissions needed, on a short named list pinned by a test; a named exception to answer 4. B (log view) later. C is not pursued | 9.6 (5b), 9.7 (6a), 9.10 (9c) |
-| 5 | May a read-only Environment have no branch rule? | B: no account signs in from every branch, read-only ones included; a dry run that needs a cloud identity runs on `main` | 9.3, 9.7 (6a); open points N7 and N9 |
-| 6 | Does the people group exist? | Not known, so it is taken as missing. O1 is a required owner step | 9.7 (6c) |
+| 3 | Who checks the branch and the workflow file of a sign-in? | A now, C later as its own engine phase. B and D are not pursued | 9.1, 9.3, 9.10 (9b); open points N10 and N11 |
+| 4 | What about project-wide grants that no name condition can narrow? | A now: a custom role with exactly the permissions needed, on a short named list pinned by a test; a named exception to answer 4. B (log view) later. C is not pursued | 9.6 (5b), 9.7 (6a, changes 5 and 7), 9.10 (9c); open point N2 |
+| 5 | May a read-only Environment have no branch rule? | B: no account signs in from every branch, read-only ones included; a dry run that needs a cloud identity runs on `main` | 9.3, 9.7 (6a, changes 4, 4b and 8); open points N7, N9 and N10 |
+| 6 | Does the people group exist? | Not known, so it is taken as missing. O1 is a required owner step | 9.6 (5a), 9.7 (6c) |
 | 7 | Expiry for an account that a service runs as? | A, in its new form: a custom account is only a sign-in account; a service's or Google's account is always a standard kind | 9.8, 9.4, 9.9 (8a) |
-| 8 | Is a real review gate wanted for the root repo? | A: no gate for now; the list of writers and the weekly run are the controls. C stays the option without a paid plan | 9.2, 14 |
-| 9 | Limit `repo-admin`'s secret permissions to `<d>-env` names? | Yes, by a role of its own with a secret-name condition, after phase 5a's audit and a live proof | 9.10 (9a) |
+| 8 | Is a real review gate wanted for the root repo? | A: no gate for now; the list of writers and the weekly run are the controls. C stays the option without a paid plan | 9.2, 9.3 (the list of writers), 14 |
+| 9 | Limit `repo-admin`'s secret permissions to `<d>-env` names? | Yes, by a role of its own with a secret-name condition, after phase 5a's audit and a live proof | 9.6 (5a, the suffix form), 9.10 (9a); open point N12 |
 
 ### 15a. Answers to the placement review
 
 | # | Question | Answer | Worked in |
 |---|---|---|---|
-| 1 | How does a service's account get a right that only exists for the whole project? | A: telemetry and quota once to every service account of a project; any other such right is one line in a short central list with pinned roles | 9.6 (5b), 9.7 (6d); open points N1, N2 |
+| 1 | How does a service's account get a right that only exists for the whole project? | A: telemetry and quota once to every service account of a project; any other such right is one line in a short central list with pinned roles | 9.6 (5b), 9.7 (6d), 14; open points N1, N2, N5 |
 | 2 | Who creates a job, a queue or a schedule? | A: `repo-admin`; the register line holds them; the service's deploy account gets rights on that one job and queue | 9.9 (8a) |
-| 3 | How does a running account change owner? | A: hand-over. One owner-approved central run releases the accounts and removes no grant; the project's next run takes them over and writes its grants in that same run | 9.9 (8b, 8c) |
+| 3 | How does a running account change owner? | A: hand-over. One owner-approved central run releases the accounts and removes no grant; the project's next run takes them over and writes its grants in that same run | 9.9 (8b with the hand-over prune, 8c) |
 | 4 | May `repo-admin` write the access list of jobs and queues? | A: six permissions, the queue ones in a separate role, with a weekly read-back of every job and queue policy | 9.9 (8a); open point N3 |
-| 5 | How is a Google service switched on? | A: one standard set for every project, chosen, not copied. A plain service outside it needs one central line. The switch-on right is taken from consumer A's shared CI account | 9.6 (5c), 9.7 (6a change 6, 6d); open point N6 |
+| 5 | How is a Google service switched on? | A: one standard set for every project, chosen, not copied. A plain service outside it needs one central line. The switch-on right is taken from consumer A's shared CI account | 9.6 (5c), 9.7 (6a change 6, 6d); open points N5, N6 |
 | 6 | Encryption keys: central, or in the register? | A: central for now; R8 stands. A new key is one central change. A key grant may name an account the project made | 9.6 (5d); open point N5 |
 
 ## 16. New open points
 
-Each is a place where two answers, or an answer and the code, do not fit. None blocks phases 2, 3 or
-7a, except N7, which decides one test of phase 3.
+Each is a place where two answers, or an answer and the code, do not fit, or where a correction of
+2026-12-23 needs a choice only the owner can make. None blocks phases 2, 3 or 7a, except N7, which
+decides one test of phase 3, and N10, which decides what phase 3 and change 4b of phase 6a tell a
+project about tag rules.
 
 **N1. "Every service account of a project" reaches more than the accounts a service runs as (blocks 5b).**
 Example: after 5b, `api-tester` and `api-deployer` can write logs and traces and use the project's
@@ -1372,6 +1795,11 @@ right as its example.
   service makes, and the role holds only those.
 - C: B as the rule; a predefined role is allowed on the list with a date by which it is replaced.
 - Recommendation: C. It does not block the first move, and the debt has an end.
+- Added 2026-12-23: the same choice comes up in phase 6a, change 7, for a predefined project-wide
+  role on a central account that cannot be replaced at once. And whatever is chosen, a `special`
+  line is approved with the list of who may act as the account in view (9.6, part 5b): everyone who
+  can deploy the service can use the right. For user administration of a sign-in service that
+  speaks for B or C.
 
 **N3. Six permissions do not read "every" job and queue policy (blocks the role files of 8a).**
 Example: someone creates a job the register does not list and lets an outside identity run it. The
@@ -1399,14 +1827,19 @@ live). `iam.workloadIdentityPools.*` is in the tier that no role may ever hold (
 - Recommendation: B. A warning nobody can clear teaches people to ignore warnings, and B changes no
   rule.
 
-**N5. "A new key is one central change", but a key must also be declared for production (blocks
-nothing today).** Example: a staging project wants its first key. The parity test makes the same key
-mandatory in the production config, so production gets a key nobody asked for (VERIFIED
-`ACCESS:tests/test_configs.py:945`: keys must match exactly, with no exception kind).
-- A: keep parity: a key is always two lines, staging and production.
-- B: a named exception per side, as services have.
+**N5. "One central change" is two edits for a staging and production pair (blocks nothing today).**
+Example: a staging project wants its first key, an extra Google service or a special right. The
+parity test makes the same line mandatory in the production config, so production gets a key, a
+service or a right nobody asked for. Keys must match exactly, with no exception kind (VERIFIED
+`ACCESS:tests/test_configs.py:945, 952-953`). `extra_apis` would be a `baseline` key other than
+`apis`, and those must be equal (VERIFIED `:954-956`). `runtime_rights` would be a new top-level
+block, and those are compared whole; only a whole key can be production-only (VERIFIED
+`:943, 958-962`).
+- A: keep parity: each named exception of section 2 is always two lines, staging and production.
+- B: a named exception per side for a key, an extra service and a special right, as `apis` has
+  today.
 - Recommendation: B. No application has asked for a new key so far (REPORTED), so it can wait for
-  the first one.
+  the first request of any of the three kinds. Until then section 2 states the cost as two edits.
 
 **N6. "One standard set for every project", but three groups of services are not for every project
 (blocks 5c).** Example: the build service is needed only in staging projects; the key service only
@@ -1414,7 +1847,10 @@ where keys exist; the three sign-in services only where the product uses them (R
 - A: one set that holds all three groups. Services are on that nobody uses, and some bring a Google
   agent with a project role (DOC).
 - B: a core set for every project, plus three named add-on groups, each a fixed list that one
-  central line switches on for a project.
+  central line switches on for a project. The first use of a group is then a central line caused by
+  an application change: named exception 4 of section 2, one line per environment (N5). An account
+  that belongs to a group, such as the sign-in-settings account, is declared with its group and not
+  in every project (9.7, part 6d).
 - C: the core set only; everything else is an `extra_apis` line with a reason.
 - Recommendation: B. The groups are chosen once, and a project line names a purpose, not a service.
 
@@ -1450,6 +1886,52 @@ read-only ones included, and that pull-request checks do without a cloud identit
 - Recommendation: the owner decides; it changes how every ACCESS change is reviewed. If asked: B,
   because the dry run before the merge is what makes "zero drift, then apply" checkable.
 
+**N10. A tag rule on a deployer's Environment lets every writer who can push a tag sign in (decides
+the text of phase 3 and of phase 6a, change 4b).** Example: the deploy Environment of a service repo
+allows `main` and `v*`. A writer commits a changed workflow on a branch and pushes the tag `v0-x` on
+that commit. The job runs in the Environment, signs in as `api-deployer`, reads `api-env` and
+deploys. Google sees no difference, and on a free plan a private repo cannot restrict who creates a
+tag (9.3). The same holds for a release account that signs in from such an Environment.
+- A: deployer and release Environments allow `main` only, and V6 fails on a tag rule there. A
+  release by tag starts from `main` (a run that takes the tag as an input), or uses a separate
+  promote account that can deploy an image already built and cannot read `<d>-env`. That account
+  would be a new standard kind with its own spec.
+- B: tag rules stay. The pages say plainly that every writer who can push a tag can sign in. The
+  shared workflow refuses a tag whose commit is not on `main`. That check sits in a file the tagged
+  commit carries, so it stops a mistake and not a writer, and it is not a control on Google's side.
+- C: tag rules stay until phase 9b, whose plan must then solve the tag sign-in (9.10).
+- Recommendation: A for every Environment whose account can read a production secret or deploy to
+  production, with B's plain sentence in the pages from phase 3 on, until each consumer has moved
+  its release path. A changes how consumer A releases, so its session is asked before the owner
+  decides.
+
+**N11. One automation App carries both release and the administration of Environments (blocks
+nothing; decides what phase 9b is worth).** Example: the key in the `repo-admin` Environment mints
+tokens that can change an Environment's rule and can also push to `main` of a service repo. Phase 9b
+closes the first path and not the second (section 14).
+- A: keep one App, as ACCESS ADR-009 (amendment of 2026-10-14) and ruling Q1 of 2026-10-21 decided.
+- B: two Apps. The one whose key sits in the `repo-admin` Environment administers Environments and
+  has no contents write. The release App keeps contents write, and its key stays where releases
+  run.
+- Recommendation: B, decided together with 9b. It supersedes part of ruling Q1. Why that ruling
+  chose one App was not read for this revision; the writer of 9b's plan reads it first and says
+  whether its reason still holds.
+
+**N12. One family of release-signing secrets has no home after the move (blocks 8c for one consumer,
+and the end state of 9a).** Example: one consumer's release job creates and manages a family of
+secrets under one name prefix, through a hand-made conditional admin line on its shared deploy
+account (9.9, part 8c). The plan said every application secret becomes a `<d>-env`; this family
+does not fit, and the account that holds the line is retired by the move.
+- A: the values move into the `<d>-env` of the service that uses them, and the release job stops
+  creating secrets. Nothing stays central. It changes that consumer's release flow.
+- B: the family stays central: one line on a central job account, written with the secret-name form
+  of phase 5a (`only: {secrets: [<prefix>*]}`) and taken over from the hand-made line if P-live-7
+  shows equal text. A new family is then a central change: named exception 5 of section 2.
+- C: a standard kind in the register for such a family. It conflicts with the answer to point 9,
+  because `repo-admin` would again manage secrets that are not named `<d>-env`.
+- Recommendation: B for the move, because it changes nothing in the consumer's flow and uses a form
+  phase 5a builds anyway; A where the consumer's session finds it cheap. Not C.
+
 ## 17. Evidence index
 
 **Read again for revision 3 (2026-12-22, after v8.5.0).** RW, this worktree: `scripts/repos_derive.py:3-34`;
@@ -1475,6 +1957,27 @@ ACCESS (main): `bootstrap/roles/org/repoAdmin.yaml` (whole, 35 lines); `bootstra
 `docs/adr/ADR-010-project-owned-repo-links.md:200-203`; ADR-012 line 46; consumer A's prod config
 lines 194-200; the latest commit on main.
 
+**Read for the corrections of 2026-12-23.** RW, this worktree:
+`actions/env-up/verdict.sh:148-157, 200-215`; `docs/env-up.md:508-511`;
+`docs/repos-environments.md:14-17, 30-33`; `docs/repos-secrets.md` lines 21-22, 58, 99, 173;
+`.github/workflows/repos-wif-link.yml:176-202`; `scripts/repos_secrets_plan.py:60-66`;
+`docs/repos-register.md` lines 755, 937, 1598; `Makefile:130-137`; the names of the test runners
+under `tests/`. ENGINE (main): `engine/providers/gcp.py` lines 1040-1044, 1056-1059, 1086-1092,
+1121-1124, 1198-1212, 1245-1254, 1414-1421, 2053-2057, 2419, 2448, 2550-2563, 2636-2664, 2691-2695,
+2738-2745. Absent, with a positive control: `handover` (0 matches; 124 `def` lines in the file).
+ACCESS (main): `bootstrap/grantable-roles.txt:1-25` and the lines that name a role (113 lines; none
+of the new roles; the two fixed roles and the service-usage admin role are on it);
+`tests/test_configs.py:453-492, 853-856, 938-962, 1548-1572`;
+`bootstrap/fleet-anchor.sh:214, 316-324` (0 matches for the secret list permission);
+`.github/workflows/sa-audit.yml:92-98`; `.github/workflows/provision.yml:210-216` (one pin);
+`docs/adr/ADR-010-project-owned-repo-links.md:64-70, 101-106`;
+`docs/FLEET-ANCHOR.md:520-523, 529-534`; `docs/adr/ADR-009-secret-distribution-bundles.md:364` (that
+one line); `bootstrap/roles/org/repoAdmin.yaml:8-35`. In all six project configs, by search: 5 hold
+a `user:` principal; 15 accounts carry `wif_repos`, 4 of them release accounts; the project-wide
+log, monitoring and registry roles of 6a's changes 7 and 9; the Pub/Sub job account and the
+sign-in-settings account are declared in one config; two configs hold a hand-made conditional secret
+line. The review: its sections 2b and 5 and four single lines.
+
 **Carried over from revision 2, not read again.** Every `ENGINE:engine/providers/gcp.py` line not
 listed above (540 to 671, 1004 to 1215, 1371 to 1850, 2553 to 2562, 2665 to 2723) and
 `kubernetes.py:224`; `bootstrap-pubsub.yml`; ADR-008, ADR-013, the ADR-010 amendments; ACCESS decision
@@ -1483,11 +1986,18 @@ that v8.5.0 moved were replaced by the lines above or dropped.
 
 **REPORTED, not read by me.** By the coordinator: the live proof of phase 1 and what is still to
 prove; the doctor's pool warning; the state of the early fix beyond what ACCESS main shows; what
-each consumer's session answered; where consumer A's test workflow runs and how its Environments
-are set. By the review: the count of 56 accounts and their homes; the 11 whole-repo sign-ins; the
-fixed grants of the job kind; the proposed service set; that an apply only switches services on;
-that no application has asked for a key.
+each consumer's session answered; where consumer A's test workflow runs and how its Environments are
+set. By the review: the count of 56 accounts and their homes; the 11 whole-repo sign-ins on accounts
+that stay; the fixed grants of the job kind; the proposed service set; that an apply only switches
+services on; that no application has asked for a key.
 
 **Not read.** ADR-005, ADR-014; `docs/workflow-contract.md`; `prune_baseline`'s body;
 `taskQueueDeployer.yaml`; `tests/test_role_defs.py`; F5's code path outside the mode beyond line 154;
-any consumer's repo; any live system.
+any consumer's repo; any live system, so also not the live settings of the automation App and not
+the live role bindings of the read identity; ADR-009 beyond the one line above, and the reasons of
+ruling Q1.
+
+**From my knowledge, neither fetched nor tested.** That a tag push runs the workflow file of the
+tagged commit (9.3, N10). The default lifetime of an access token, about one hour (9.8, C3). The
+exact condition expression for a secret-name suffix (9.6, part 5a). Whether a token can list a
+repo's collaborators (P-live-8).
