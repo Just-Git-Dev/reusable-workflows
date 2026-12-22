@@ -8,6 +8,9 @@ Prints the docs/repos-register.md §8 action list to stdout (exit 0), or nothing
 vocabulary: the only write verbs are `create-service-account` and `update-service-account`; there is
 no verb for deleting an SA, creating a key, or granting any role. A live SA the register does not
 list gets no action.
+
+In that mode the test sign-in accounts of `repos_derive.derive` are planned too (section 13). A retired
+one gets no write verb, only `retired-account` while it exists.
 """
 
 import argparse
@@ -17,6 +20,7 @@ import sys
 
 import yaml
 
+import repos_derive
 import repos_plan
 import repos_protected
 
@@ -29,9 +33,10 @@ def act(action, details):
     return {"feature": FEATURE, "repo": None, "action": action, "details": details}
 
 
-def validate(reg, errors, deployables=None):
+def validate(reg, errors, deployables=None, testers=()):
     """`deployables` is given only in the mode `accounts: project-owned`: the name rule is then
-    `repos_protected.is_project_owned_name`; without it, today's `is_project_sa`."""
+    `repos_protected.is_project_owned_name` (`testers`: the services with `test_signin`); without it,
+    today's `is_project_sa`."""
     if not isinstance(reg, dict):
         errors.append(("register", "register is not a mapping"))
         return []
@@ -57,7 +62,7 @@ def validate(reg, errors, deployables=None):
         if not isinstance(name, str) or not SA_RE.fullmatch(name):
             errors.append((who, "name must be 6-30 chars, ^[a-z][a-z0-9-]*$, no trailing hyphen"))
             ok = False
-        if ok and deployables is not None and not repos_protected.is_project_owned_name(name, deployables):
+        if ok and deployables is not None and not repos_protected.is_project_owned_name(name, deployables, testers):
             errors.append((who, "%s is not the runtime or deploy account of a cloud_run in the register" % name))
             ok = False
         if ok and deployables is None and not repos_protected.is_project_sa(name):
@@ -117,8 +122,9 @@ def main(argv=None):
     on = repos_plan.accounts_mode(reg)
     deployables = {dep["cloud_run"] for r in reg["repos"] if isinstance(r.get("deploys"), list)
                    for dep in r["deploys"] if isinstance(dep, dict) and isinstance(dep.get("cloud_run"), str)}
+    derived = repos_derive.derive(reg)   # [] outside the mode
     errors = []
-    entries = validate(reg, errors, deployables if on else None)
+    entries = validate(reg, errors, deployables if on else None, {t["service"] for t in derived})
     for name, *_ in ([] if on else entries):
         if name[:-len("-deployer")] not in deployables:
             errors.append((name, "%s is not the deployer of a deployable in the register: F6 creates "
@@ -132,7 +138,7 @@ def main(argv=None):
     live = {s.get("name"): s for s in state.get("service_accounts") or []}
     if on:
         # F6 never adopts an account: a registered name held by an unmarked one refuses the whole run
-        for name, *_ in entries:
+        for name in [e[0] for e in entries] + [t["name"] for t in derived]:   # a retired tester too
             if name in live and not repos_protected.is_marked(live[name].get("description")):
                 errors.append((name, "an account of this name already exists and is not marked [project-owned]: "
                                      "F6 never adopts an account. Rename the service in the register, have the "
@@ -142,8 +148,15 @@ def main(argv=None):
                 print("error: %s: %s" % (who, why), file=sys.stderr)
             return 1
     marker = repos_protected.PROJECT_OWNED_MARKER if on else ""
+    # a live tester is planned like a listed entry: no display_name, the mode of the repo that declares it
+    entries += [(t["name"], t["description"], None, t["mode"]) for t in derived]
+    retired = {t["name"] for t in derived if t["retired"]}
     out = []
     for name, desc, dn, mode in entries:
+        if name in retired:
+            out.append(act("retired-account", {"service_account": name, "description": live[name]["description"]})
+                       if name in live else act("in-sync", {}))
+            continue
         # in the mode a YAML block text ends in "\n", which the apply step cannot carry (`$(jq -r ...)` drops it):
         # compare and write without it, or the same update would be planned on every run. Off stays v8.1.0.
         desc = marker + (desc.rstrip("\n") if on else desc)
@@ -168,6 +181,7 @@ def main(argv=None):
     if on:
         # a marked account the register does not list: reported in both modes, never changed
         registered = {e["name"] for e in reg.get("service_accounts") or [] if isinstance(e, dict)}
+        registered |= {t["name"] for t in derived}
         for name in sorted(n for n, s in live.items() if isinstance(n, str) and n not in registered
                            and repos_protected.is_marked(s.get("description"))):
             out.append(act("unregistered-account", {"service_account": name, "description": live[name]["description"]}))

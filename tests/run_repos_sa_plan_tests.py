@@ -283,6 +283,100 @@ def mode_checks():
                  "ledger-worker-deployer: missing from service_accounts")
 
 
+TESTER = "payments-api-tester"
+TD = "Test sign-in account of payments-api (standard kind test_signin; derived by the register, do not edit)"
+
+
+def tester_register(mode="enforce", retire=False, repo_mode=None, signin=True, **extra):
+    """mode_register with `test_signin` on payments-api (docs/repos-register.md section 13)."""
+    reg = mode_register(mode, **extra)
+    api = reg["repos"][0]
+    if signin:
+        ts = {"repo": "project", "environment": "e2e"}
+        if retire:
+            ts["retire"] = True
+        api["deploys"][0].update(env_secret=True, test_signin=ts)
+    if repo_mode:
+        api["mode"] = repo_mode
+    return reg
+
+
+def with_tester(desc=TD, marked=True):
+    return state(*(full_state()["service_accounts"] + [live(TESTER, MK + desc if marked else desc, TESTER)]))
+
+
+def tester_create():
+    return act("create-service-account", name=TESTER, display_name=TESTER, description=MK + TD)
+
+
+def retired_entry(desc=MK + TD):
+    return act("retired-account", service_account=TESTER, description=desc)
+
+
+def tester_checks():
+    four = [insync()] * 4
+    ro = ("--report-only",)
+    drift_create = drift("create-service-account", name=TESTER, display_name=TESTER, description=MK + TD)
+
+    # live
+    expect("tester: missing -> create with the exact description, after the listed accounts",
+           tester_register(), full_state(), four + [tester_create()])
+    expect("tester: correct one is in-sync", tester_register(), with_tester(), four + [insync()])
+    expect("tester: a wrong description is updated", tester_register(), with_tester("old"),
+           four + [update(TESTER, "description", MK + "old", MK + TD)])
+    expect("tester: report-only wrong description is a drift", tester_register(), with_tester("old"),
+           four + [drift("update-service-account", name=TESTER, field="description",
+                         **{"from": MK + "old", "to": MK + TD})], extra=ro)
+    expect("tester: display_name is not compared", tester_register(),
+           state(*(full_state()["service_accounts"] + [live(TESTER, MK + TD, "Something else")])), four + [insync()])
+    expect("tester: report-only never writes", tester_register(), full_state(), four + [drift_create], extra=ro)
+
+    # the mode is the one of the repo whose deploys holds the key; the sign-in repo plays no part
+    expect("tester: the declaring repo in report gets a drift, the listed accounts do not change",
+           tester_register(repo_mode="report"), full_state(), four + [drift_create])
+    reg = tester_register("report", repo_mode="enforce")
+    reg["repos"].append({"name": "project", "mode": "report"})
+    acts = plan("tester: declaring repo enforce", reg, state())
+    check("tester: the declaring repo in enforce creates it, whatever defaults and the sign-in repo say",
+          acts is not None and acts[-1] == tester_create() and [a["action"] for a in acts[:4]] == ["drift"] * 4, acts)
+
+    # not marked: refused, live or retired
+    msg = ("error: %s: an account of this name already exists and is not marked [project-owned]: F6 never adopts an "
+           "account. Rename the service in the register, have the account's owner delete it first, or put the "
+           "marker back if F6 made it" % TESTER)
+    for mode in ("enforce", "report"):
+        for retire in (False, True):
+            for extra in ((), ro):
+                with tempfile.TemporaryDirectory() as t:
+                    rc, out, err = run(tester_register(mode, retire=retire), with_tester(marked=False), t, extra=extra)
+                check("tester: unmarked refused (%s, retire=%s, %s)" % (mode, retire, extra),
+                      rc == 1 and out == "" and err.strip() == msg, "rc=%d out=%r err=%r" % (rc, out, err))
+
+    # retired
+    for mode in ("enforce", "report"):
+        for extra in ((), ro):
+            label = " (%s, %s)" % (mode, extra)
+            expect("tester: retired and live -> retired-account only" + label, tester_register(mode, retire=True),
+                   with_tester(), four + [retired_entry()], extra=extra)
+            expect("tester: retired with another description -> retired-account only" + label,
+                   tester_register(mode, retire=True), with_tester("old"), four + [retired_entry(MK + "old")],
+                   extra=extra)
+            expect("tester: retired and absent -> in-sync, nothing created" + label,
+                   tester_register(mode, retire=True), full_state(), four + [insync()], extra=extra)
+
+    # key removed
+    for mode in ("enforce", "report"):
+        expect("tester: key removed -> unregistered-account (%s)" % mode, tester_register(mode, signin=False),
+               with_tester(), four + [act("unregistered-account", service_account=TESTER, description=MK + TD)])
+
+    # the static fixture: a live and a retired tester
+    with tempfile.TemporaryDirectory() as t:
+        rc, out, err = run(FIXTURES / "register-tester.yaml", FIXTURES / "state-empty.json", t, True)
+    want = json.loads((FIXTURES / "expected-tester.json").read_text()) if (FIXTURES / "expected-tester.json").exists() else None
+    check("tester golden fixture", rc == 0 and json.loads(out or "null") == want,
+          "rc=%d out=%r err=%r" % (rc, out[:300], err[:300]))
+
+
 def main():
     N = "payments-api-deployer"
 
@@ -449,6 +543,7 @@ def main():
     check("removed flag is rejected", rc == 2 and out.strip() == "", "rc=%d out=%r" % (rc, out[:80]))
 
     mode_checks()
+    tester_checks()
 
     print("repos_sa_plan: %d checks, %d failed" % (COUNT[0], len(FAILURES)))
     for f in FAILURES:
