@@ -15,8 +15,8 @@ exist (or ship beside it), each safe to re-run:
 |---|---|---|---|
 | 0 | doctor | (this workflow) | nothing: read-only checks |
 | 1 | F9 environments | [`repos-environments.yml`](repos-environments.md) | GitHub Environment `<env>` on each repo whose register entry lists it. F9 takes no environment name: it converges **every** registered Environment of every enforced repo, prod's included (D3) |
-| 2 | F6 service accounts | [`repos-service-accounts.yml`](repos-service-accounts.md) | the `<d>-deployer` accounts |
-| 3 | F5 WIF link | [`repos-wif-link.yml`](repos-wif-link.md) | each repo's link to its own deployer |
+| 2 | F6 service accounts | [`repos-service-accounts.yml`](repos-service-accounts.md) | the `<d>-deployer` accounts (and `<d>-tester`, see [test sign-in](#the-sign-in-environment-check)) |
+| 3 | F5 WIF link | [`repos-wif-link.yml`](repos-wif-link.md) | each repo's link to its own deployer, and each test sign-in account's one sign-in line |
 | 4 | F7 deploy scope | [`repos-deploy-scope.yml`](repos-deploy-scope.md) | placeholder Cloud Run services, `run.developer` for the deployer, `allUsers` invoker where the register says `public: true` |
 | 5 | F8 secrets | [`repos-secrets.yml`](repos-secrets.md) | the empty `<d>-env` secrets and their whole IAM policy |
 | 6 | domain mappings | [`cloud-run-domain-mapping.yml`](cloud-run-domain-mapping.md) | Cloud Run domain mappings (never DNS) |
@@ -63,7 +63,9 @@ staging project (a copy of prod)", its step 4 (private), and
   ([repos-register.md §4](repos-register.md#4-report-vs-enforce)); env-up has no input that
   overrides it (decision D2).
 - **Not a pruner.** F8 is always called with `prune: false`. Removing a policy line is a separate,
-  reviewed F8 run.
+  reviewed F8 run. One exception (added in v8.5.0): F5 and F8 remove the lines of a test sign-in
+  account that the register retires or replaces
+  ([repos-register.md §13](repos-register.md#13-test-sign-in-accounts-test_signin)).
 - **Not the secret-value path.** Third-party secret values (database URLs, API keys) are pasted
   into Environment `<env>` by the owner after env-up, then synced by the app's own
   `sync-bundle-key` caller running as `<d>-deployer`. The Google sign-in client (made by hand in the
@@ -127,6 +129,8 @@ input) and another lists the deploy wiring of one environment (`deploys`, `servi
 - F9 and the environment checks (A5a) read `register_path`;
 - F6, F5, F7, F8, the deploy checks (A5b), `doctor-gcp` (B3, B5, B6) and the verdict (V1-V4) read
   `deploy_register_path`;
+- the [sign-in Environment check](#the-sign-in-environment-check) takes its pairs from
+  `deploy_register_path` and looks up a pair of another repository in `register_path`;
 - A4 validates both files.
 
 When it is empty (the default), every reader uses `register_path`, exactly as before. A caller with
@@ -456,6 +460,32 @@ the policy read is `CANNOT-VERIFY` at once.
 The closing line reads "every account, act-as line, service and secret is present in `<P>`". The
 verdict needs `SA` (the `service_account` input) in its step `env:` for V2. Callers (`public`,
 `invokers`) are not re-read, as today: F7's own job fails when it cannot write one.
+
+<a id="the-sign-in-environment-check"></a>
+
+### The sign-in Environment check
+
+> Added in v8.5.0 (not released yet), only in the mode. See
+> [repos-register.md §13](repos-register.md#13-test-sign-in-accounts-test_signin).
+
+A test sign-in is tied to one repository and one GitHub Environment. Google checks those two;
+only the Environment's own rule in GitHub limits the branch. So the verdict checks every
+`{repo, environment}` pair of `test_signin` in the deploy register:
+
+| The pair's `repo` | Check | Fails with |
+|---|---|---|
+| the caller | reads the Environment with `GITHUB_TOKEN`; it must exist with at least one branch or tag rule | `<repo>: Environment <env> has no branch or tag rule: any branch could sign in as <d>-tester` |
+| another repository | the pair must be listed in the register F9 read (`register_path`), so that F9 writes its rule. GitHub is not read | `<repo>: Environment <env> is not in <register>: list it there, so that its rule is written and read` |
+
+- A pair with `retire: true` is skipped, also when its account is already deleted.
+- A missing Environment or a read that fails never passes.
+- A removed key leaves no pair to check. F6, F5 and F8 report what is left.
+- A changed `repo` or `environment` is checked as the new pair.
+- The verdict job gains `actions: read`. Callers already grant it for `doctor-github`.
+- The doctor has no such check: it runs before F9 has created anything.
+
+The plan calls this check V5. V5 is already the code of the F9 `changes` check below, so the code of
+this check is [not settled](repos-register.md#137-not-settled).
 
 V5 is the check on F9's `changes` output (D3). The summary ends with what the runbook does next: the owner's hand steps (the sign-in client, whose
 id goes into Environment `<env>` as a variable; third-party secret values into Environment

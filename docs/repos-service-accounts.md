@@ -25,6 +25,8 @@ a runtime `<d>-run`); the access-provisioning config owns those accounts and the
 The old `protected_service_accounts` input was removed (owner ruling 2026-10-20).
 
 The workflow never deletes a service account, never creates a key and never grants any role.
+The accounts it manages are those under `service_accounts:`, plus (added in v8.5.0) the derived
+[test sign-in accounts](#test-sign-in-accounts).
 
 ## In the mode `accounts: project-owned`
 
@@ -57,7 +59,8 @@ create the name again at once; it is a new identity
 ([§12.7](repos-register.md#127-turning-it-on-or-off)).
 
 **Marked accounts the register does not list.** After the registered entries, F6 lists every live
-account whose description starts with the marker and whose name is not in `service_accounts:`, sorted
+account whose description starts with the marker and whose name is neither in `service_accounts:`
+nor a derived `<d>-tester`, sorted
 by name, one `unregistered-account` each, in both modes. Each is also a run warning, printed by the Report
 step: `::warning::<name> is marked [project-owned] but the register does not list it: add it to the register, or have a person delete it`.
 F6 never deletes or edits it. The usual cause is a service taken out of the register. In a normal run
@@ -79,7 +82,8 @@ refuses it, as today. F6 never waits: an account that is missing is one to creat
 
 **Second check before writing.** The Plan step writes `owned.json` from the register, not from the
 planner's output: `{"names": ["payments-api-deployer", "payments-api-run", ...]}`, the `<d>-run` and
-`<d>-deployer` of every `cloud_run`, sorted. Without the key it writes `{}`. The apply step checks the whole
+`<d>-deployer` of every `cloud_run`, sorted, plus (added in v8.5.0) the `<d>-tester` of every entry
+with `test_signin`. Without the key it writes `{}`. The apply step checks the whole
 plan against it before the first write. Every create or update must name an account in `names`, and
 every description it writes must start with the marker. Else nothing is applied:
 `::error::refusing <n> write(s) on an account the register does not own, or with a description that lacks the marker; nothing applied`.
@@ -87,6 +91,28 @@ With no file, or no `names` in it, today's check holds (`-deployer` only, today'
 A file that is there but cannot be read (not a JSON object, empty, or `names` that is not a list) is not
 "off": the run stops, nothing applied: `::error::owned.json cannot be read as {"names": [...]}; nothing applied`.
 F5 and F7 stop the same way.
+
+## Test sign-in accounts
+
+> Added in v8.5.0 (not released yet). The kind, its key and its rules:
+> [repos-register.md §13](repos-register.md#13-test-sign-in-accounts-test_signin).
+
+A `cloud_run: <d>` entry with `test_signin` makes F6 plan `<d>-tester` beside the listed accounts.
+Nobody writes it under `service_accounts:`. F6 writes exactly this description:
+`[project-owned] Test sign-in account of <d> (standard kind test_signin; derived by the register, do not edit)`.
+As for every account in the mode, F6 never adopts an unmarked account of the same name.
+
+| State | What F6 does |
+|---|---|
+| live, account missing | `create-service-account` (in `report`, `drift{would: create-service-account}`) |
+| live, account exists | checked like any other: `in-sync`, or `update-service-account` |
+| `retire: true`, account exists | keeps it and lists it as `retired-account`. F6 never deletes it |
+| `retire: true`, account already deleted | `in-sync`, creates nothing |
+| key removed, account exists | `unregistered-account`, with a warning; a `report_only` run fails |
+| `repo` or `environment` changed | no change: the account is the same |
+
+To switch one off, see [§13.4](repos-register.md#134-switching-it-off). Whether `retired-account`
+fails a `report_only` run is [not settled](repos-register.md#137-not-settled).
 
 <a id="report_only"></a>
 

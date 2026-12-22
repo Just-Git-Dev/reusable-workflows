@@ -13,7 +13,8 @@ register, the live-state JSON and the action list are defined in
 - **A secret named `<service>-env`, for a `cloud_run: <service>` the register lists, belongs to the
   project.** Only F8 creates it and writes its policy. The name is derived like `<service>-deployer`
   and `<service>-run`, never chosen: a repo that deploys `api` can never name `web-env`.
-- **The policy is exactly two principals** (the project writes both lines):
+- **The policy is two principals** (the project writes both lines), or three for a service with
+  [`test_signin`](#test-sign-in-accounts) (added in v8.5.0):
 
   | Principal | Roles | Why |
   |---|---|---|
@@ -48,8 +49,9 @@ error (the name is derived, never chosen).
 > Added in v8.2.0. Without the key everything on this page holds, unchanged. The mode:
 > [repos-register.md §12](repos-register.md#12-the-opt-in-mode-accounts-project-owned).
 
-F8 stays the one writer of the secret's policy, with the same two principals, the same roles and the
-same `prune` rule. Three things change:
+F8 stays the one writer of the secret's policy, with the same two principals (and the test sign-in
+account where [`test_signin`](#test-sign-in-accounts) is set), the same roles and the same `prune`
+rule. Three things change:
 
 1. **F8's report is the only check on who reads `<service>-env`.** The access side derives the
    expected readers from its own config. In the mode that config names no service, so its secret audit
@@ -86,6 +88,35 @@ Known limit, in every layout: `prune` cannot remove the line of a deleted accoun
 (`deleted:serviceAccount:...`). The apply step's member check refuses that form and applies nothing, so
 a person removes such a line.
 
+## Test sign-in accounts
+
+> Added in v8.5.0 (not released yet), only in the mode. The kind, its key and its rules:
+> [repos-register.md §13](repos-register.md#13-test-sign-in-accounts-test_signin).
+
+An entry with `test_signin` (it needs `env_secret: true`) adds a third wanted principal to
+`<service>-env`: `<service>-tester`, with `roles/secretmanager.secretAccessor` and no other role.
+It can read the whole value.
+
+| State | What F8 does |
+|---|---|
+| live, line missing | `add-secret-binding` |
+| live, line present | `in-sync` |
+| `retire: true`, line present | `remove-secret-binding`, without `prune` (in `report`, `drift{would: remove-secret-binding}`) |
+| `retire: true`, account already deleted | `in-sync`, adds no line |
+| key removed, line present | `drift{would: remove-secret-binding}`; removed only with `prune: true` |
+| `repo` or `environment` changed | no change: the reader line names the account |
+
+Delete a retired account only after a run has removed its line: `prune` cannot remove the line of a
+deleted account (see the known limit above).
+
+**The second check before writing.** The Plan step writes, from the register and not from the plan,
+which services have a live or a retired tester. The apply step then holds three rules:
+
+- `add-secret-binding` accepts `<service>-tester` with `secretAccessor` only. Anything else stops
+  with `refusing <n> binding(s) outside the three-principal policy`.
+- `remove-secret-binding` without `prune` is accepted for a retired tester's line.
+- A live tester's line is one the policy is meant to hold and cannot be removed. A retired one can.
+
 ## The NEVER list
 
 F8 never, in any mode:
@@ -93,16 +124,20 @@ F8 never, in any mode:
 1. deletes a secret;
 2. adds, reads (accesses), enables, disables or destroys a secret version;
 3. touches a secret that is not `<service>-env` for a `cloud_run: <service>` in the register;
-4. binds a role other than the four above to a principal other than the two above;
+4. binds a role other than the four above, or any role to a principal other than those above (a
+   test sign-in account gets `secretAccessor` only);
 5. grants a project-level role (every binding is on one secret);
-6. removes a binding unless the run is `enforce` AND `prune: true`.
+6. removes a binding unless the run is `enforce` AND `prune: true`. One exception (added in
+   v8.5.0): the line of a [retired test sign-in account](#test-sign-in-accounts) is removed in
+   `enforce` without `prune`.
 
 The planner's action vocabulary has no verb for 1 and 2 (`create-secret`, `add-secret-binding` and
 `remove-secret-binding` are the only writes). The apply step re-checks the **whole plan** before its
 first write: allowed verbs only, every secret name ends in `-env`, every role is one of the four, every
-member is a `serviceAccount:` of the form `<service>-run` / `<service>-deployer` in the project, and
-`remove-secret-binding` is refused unless `prune` is true, and never removes a line the policy is meant
-to hold. One bad action means nothing is applied. The names are matched with `\A..\z` anchors (jq's `$`
+member is a `serviceAccount:` of the form `<service>-run` / `<service>-deployer` (or a
+[`<service>-tester`](#test-sign-in-accounts)) in the project, and
+`remove-secret-binding` is refused unless `prune` is true (or the line is a retired tester's), and
+never removes a line the policy is meant to hold. One bad action means nothing is applied. The names are matched with `\A..\z` anchors (jq's `$`
 matches before a trailing newline). The live-state fetch refuses (error, nothing written) a `<service>-env`
 policy that carries an IAM condition: conditional bindings are not modelled.
 
@@ -112,7 +147,7 @@ The mode is the repo's `mode`, else `defaults.mode`, else `report`. In `report` 
 only `drift`, `adopt`, `needs-jgd` and `in-sync` and writes nothing, so the report proves the plan
 (ruling 4). In `enforce` the writes run in plan order and the first failure stops the job. `prune`
 (workflow input, default `false`) follows the fleet's no-prune-by-default convention: without it, extra
-members are only reported.
+members are only reported. A retired test sign-in account is the one exception.
 
 ## Inputs
 

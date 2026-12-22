@@ -3,7 +3,9 @@
 Feature **F1** of [repos as code](repos-register.md): validate the register. Reusable workflow
 `repos-register-check.yml`; the decision is `scripts/repos_plan.py --feature register`, which
 validates the whole file against `schemas/repos.v1.json` and applies the cross-entry rules (unique
-names, `rename_from` collisions). It writes nothing, mints no token and needs no environment, so
+names, `rename_from` collisions) and the rules of
+[`accounts: project-owned`](repos-register.md#122-keys-and-validator-rules), among them those of the
+[`test_signin`](repos-register.md#13-test-sign-in-accounts-test_signin) key (added in v8.5.0). It writes nothing, mints no token and needs no environment, so
 run it on every pull request that touches the register.
 
 ## Inputs
