@@ -58,7 +58,9 @@ rule. Three things change:
    prints "skipped, project-owned" and examines nothing. What F8 already does therefore matters more:
    every (role, member) line that is not wanted is `drift{would: "remove-secret-binding"}` and a run
    warning, in `report` and `enforce`. (With `prune: true` in `enforce` it is removed instead, as
-   today.) The exit code stays `0` in a normal run. So that "none" can be told from "not looked at",
+   today.) That warning ends `(removed only in enforce with prune)`; for the line of a
+   [retired test sign-in account](#test-sign-in-accounts), which needs no `prune`, it ends
+   `(removed in enforce)`. The exit code stays `0` in a normal run. So that "none" can be told from "not looked at",
    the summary adds one line in the mode: `Examined **N** secret(s); **M** extra policy line(s).` N
    counts the secrets that exist. M counts the extra lines found, including those this run removes.
    The weekly [`report_only`](repos-register.md#128-report_only-and-the-weekly-run) run looks again

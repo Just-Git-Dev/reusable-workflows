@@ -195,6 +195,261 @@ def s2_register(text, i):
     return yaml.safe_dump(r)
 
 
+# ---------------------------------------------------------------- test sign-in accounts (docs/repos-secrets.md)
+
+TESTER, OTHER = sa("payments-api-tester"), sa("ledger-worker-tester")
+NOT_MARKED = "payments-api-tester is not marked [project-owned]: F8 writes no policy for an account that F6 did not create"
+MISSING = ("error: payments-api: service account payments-api-tester does not exist: run F6 "
+           "(repos-service-accounts) first")
+
+
+def tester_reg(*retire, mode=None, twice=False):
+    """MODE_REG with test_signin on payments-api. `retire`: pass True for a retired one."""
+    r = yaml.safe_load(MODE_REG)
+    repo = r["repos"][0]
+    repo["deploys"][0]["test_signin"] = {"repo": "project", "environment": "e2e", **({"retire": True} if retire else {})}
+    if mode:
+        repo["mode"] = mode
+    if twice:
+        again = dict(repo["deploys"][0], region="europe-west2")
+        del again["test_signin"]
+        repo["deploys"].append(again)
+    return yaml.safe_dump(r)
+
+
+LIVE_REG, RETIRED_REG = tester_reg(), tester_reg(True)
+
+
+def tline(member=TESTER, role=ACC):
+    return {"role": role, "members": [member]}
+
+
+def tsecrets(*lines, other=()):
+    return {"payments-api-env": policy("payments-api", lines), "ledger-worker-env": policy("ledger-worker", other)}
+
+
+def tstate(secrets, tester=MK + "x"):
+    """tester: the description of payments-api-tester, None when the account does not exist."""
+    st = sec_state(secrets)
+    if tester is not None:
+        st["service_accounts"]["payments-api-tester"] = {"description": tester}
+    return st
+
+
+def b(verb, member=TESTER, role=ACC, secret="payments-api-env"):
+    return {"feature": "secrets", "repo": "payments-api", "action": verb,
+            "details": {"secret": secret, "role": role, "member": member}}
+
+
+def drift(would, member=TESTER, role=ACC):
+    a = b("drift", member, role)
+    a["details"] = dict({"would": would}, **a["details"])
+    return a
+
+
+def mine(out):
+    return [a for a in out or [] if a["repo"] == "payments-api"]
+
+
+def acts(reg, st, extra=()):
+    rc, out, err = plan(reg, st, list(extra))
+    return mine(out) if rc == 0 else (rc, err)
+
+
+def tester_planner_cases():
+    got = acts(LIVE_REG, tstate(tsecrets()))
+    check("T1 live, line missing: add secretAccessor for the tester and nothing else",
+          got == [{"feature": "secrets", "repo": "payments-api", "action": "adopt", "details": {"secret": "payments-api-env"}},
+                  b("add-secret-binding")], got)
+    got = acts(LIVE_REG, tstate({}))
+    mineadds = [a["details"] for a in got if a["details"].get("member") == TESTER]
+    check("T1 live, new secret: one tester line, secretAccessor only, after create-secret",
+          got[0]["action"] == "create-secret" and mineadds == [{"secret": "payments-api-env", "role": ACC, "member": TESTER}]
+          and got[-1]["details"]["member"] == TESTER, got)
+    rc, out, err = plan(LIVE_REG, tstate({}))
+    check("T1 live: no tester line on another service's secret",
+          rc == 0 and not [a for a in out if a["repo"] != "payments-api" and "tester" in json.dumps(a)], (rc, out, err))
+    got = acts(LIVE_REG, tstate(tsecrets(tline())), ["--prune"])
+    check("T1 live, line present: in-sync, prune never removes it", [a["action"] for a in got] == ["in-sync"], got)
+    got = acts(LIVE_REG, tstate(tsecrets(tline(), tline(role=VW))), ["--prune"])
+    check("T1 live: another role on the tester is an extra line", got == [b("remove-secret-binding", role=VW)], got)
+    for label, reg, extra in (("repo in report", tester_reg(mode="report"), []), ("report_only", LIVE_REG, ["--report-only"])):
+        got = acts(reg, tstate(tsecrets()), extra)
+        check(f"T2 {label}: the tester line is drift only",
+              got[-1] == drift("add-secret-binding") and not [a for a in got if a["action"] == "add-secret-binding"], got)
+
+    got = acts(RETIRED_REG, tstate(tsecrets(tline())))
+    check("T3 retired, line present: removed without prune", got == [b("remove-secret-binding")], got)
+    got = acts(RETIRED_REG, tstate(tsecrets(tline(), EXTRA, tline(role=VW))))
+    check("T3 retired, no prune: only the retired line goes, every other line stays drift",
+          got == [b("remove-secret-binding"), drift("remove-secret-binding", "user:someone@example.com"),
+                  drift("remove-secret-binding", role=VW)], got)
+    for label, reg, extra in (("repo in report", tester_reg(True, mode="report"), ["--prune"]),
+                              ("report_only", RETIRED_REG, ["--report-only", "--prune"])):
+        got = acts(reg, tstate(tsecrets(tline())), extra)
+        check(f"T3 retired, {label}: drift, nothing removed", got == [drift("remove-secret-binding")], got)
+    got = acts(tester_reg(True, twice=True), tstate(tsecrets(tline())))
+    check("T3 retired, the service listed twice: the line is removed once",
+          [a for a in got if a["details"].get("member") == TESTER] == [b("remove-secret-binding")], got)
+    got = acts(RETIRED_REG, tstate(tsecrets(), tester=None))
+    check("T4 retired and absent: in-sync, no error, no line", [a["action"] for a in got] == ["in-sync"], got)
+    got = acts(RETIRED_REG, tstate(tsecrets()))
+    check("T4 retired, account present, no line: adds no line", [a["action"] for a in got] == ["in-sync"], got)
+
+    got = acts(tester_reg(), tstate(tsecrets(), tester=None))
+    check("T5 a missing live tester: the 'run F6' error", got[0] == 1 and MISSING in got[1], got)
+    for label, reg in (("live", LIVE_REG), ("retired", RETIRED_REG)):
+        got = acts(reg, tstate(tsecrets(tline()), tester="made by hand"))
+        check(f"T5 an unmarked {label} tester is refused, nothing planned", got[0] == 1 and NOT_MARKED in got[1], got)
+
+    got = acts(MODE_REG, tstate(tsecrets(tline())))
+    check("T6 key removed: drift, no removal without prune", got == [drift("remove-secret-binding")], got)
+    got = acts(MODE_REG, tstate(tsecrets(tline())), ["--prune"])
+    check("T6 key removed, prune: removed like any extra line", got == [b("remove-secret-binding")], got)
+    got = acts(MODE_REG, tstate(tsecrets(), tester="made by hand"))
+    check("T6 key removed: the account is not looked at", [a["action"] for a in got] == ["in-sync"], got)
+    rc, out, err = plan(LIVE_REG, tstate(tsecrets(tline(), other=[tline()])))
+    check("T6 a tester on another service's secret is an extra line there",
+          rc == 0 and [a["details"]["member"] for a in out if a["repo"] == "ledger-worker" and a["action"] == "drift"] == [TESTER], (rc, out, err))
+
+
+def testers_file(reg_text):
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "r.yaml").write_text(reg_text)
+        p = subprocess.run([sys.executable, str(ROOT / "scripts" / "repos_secrets_plan.py"), "--feature", "secrets",
+                            "--register", str(Path(d) / "r.yaml"), "--testers"], capture_output=True, text=True)
+    return p.returncode, (json.loads(p.stdout) if p.stdout.strip() else None), p.stderr
+
+
+def tester_file_cases():
+    for label, reg, want in (("live", LIVE_REG, {"testers": {"payments-api": "live"}}),
+                             ("retired", RETIRED_REG, {"testers": {"payments-api": "retired"}}),
+                             ("the mode without the key", MODE_REG, {"testers": {}}), ("without the mode", OFF_REG, {})):
+        rc, out, err = testers_file(reg)
+        check(f"T7 --testers, {label}", rc == 0 and out == want, (rc, out, err))
+    rc, out, err = testers_file(LIVE_REG.replace("accounts: project-owned", "accounts: other"))
+    check("T7 --testers on a refused register: exit 1, no output", rc == 1 and out is None, (rc, out, err))
+
+
+def tester_fetch_cases(wf):
+    F = "Fetch live state"
+    tester = acct("payments-api-tester", MK + "x")
+    r = wf.run(F, {"repos.yaml": LIVE_REG}, live=LIVE, secrets=SECRETS_OK)
+    lists = sum(c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"])
+    check("T8 fetch: a missing live tester is waited for, with 'has F6 created it?'",
+          r["rc"] == 1 and lists == 22 and "payments-api-tester@example-proj.iam.gserviceaccount.com: still refused after "
+          "22 tries, 20 s apart (7 minutes): the account is not found (has F6 created it?)" in r["out"], (r["rc"], lists, r["out"][-400:]))
+    r = wf.run(F, {"repos.yaml": LIVE_REG}, live=LIVE, secrets=SECRETS_OK, env={"REPORT_ONLY": "true"})
+    check("T8 fetch report_only: a missing live tester is not waited for", r["rc"] == 0
+          and sum(c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"]) == 1, r["out"][-300:])
+    for label, reg in (("live", LIVE_REG), ("retired", RETIRED_REG)):
+        r = wf.run(F, {"repos.yaml": reg}, live=LIVE + [tester], secrets=SECRETS_OK)
+        st = json.loads(r["files"].get("state.json") or "{}")
+        check(f"T8 fetch: a {label} tester's description goes to the planner",
+              r["rc"] == 0 and st["service_accounts"].get("payments-api-tester") == {"description": MK + "x"}, (r["out"][-300:], st))
+    r = wf.run(F, {"repos.yaml": RETIRED_REG}, live=LIVE, secrets=SECRETS_OK)
+    st = json.loads(r["files"].get("state.json") or "{}")
+    check("T8 fetch: a retired tester that is gone is not waited for", r["rc"] == 0
+          and sum(c[1:4] == ["iam", "service-accounts", "list"] for c in r["calls"]) == 1
+          and "payments-api-tester" not in st["service_accounts"], (r["rc"], r["out"][-300:]))
+    r = wf.run("Plan", {"repos.yaml": RETIRED_REG, "state.json": tstate(tsecrets(tline()))})
+    check("T9 plan step: testers.json is written from the register, and the plan removes the retired line",
+          r["rc"] == 0 and json.loads(r["files"].get("testers.json") or "null") == {"testers": {"payments-api": "retired"}}
+          and b("remove-secret-binding") in json.loads(r["files"].get("plan.json") or "[]"), (r["rc"], r["out"][-300:], r["files"].get("testers.json")))
+
+
+def tester_apply_cases(wf):
+    A = "Apply (secrets and their policy lines only, in order)"
+    two = "refusing 1 binding(s) outside the two-principal policy; nothing applied"
+    three = "refusing 1 binding(s) outside the three-principal policy; nothing applied"
+    held = "refusing 1 removal(s) of a line the policy is meant to hold; nothing applied"
+    noprune = "plan holds 1 remove-secret-binding action(s) but prune is not true; nothing applied"
+    unreadable = 'testers.json cannot be read as {"testers": {...}}; nothing applied'
+    live = {"testers": {"payments-api": "live"}}
+    retired = {"testers": {"payments-api": "retired"}}
+
+    def apply(plan_, testers, prune="false"):
+        files = {"repos.yaml": MODE_REG, "plan.json": plan_, "mode.txt": "\n"}
+        if testers is not None:
+            files["testers.json"] = testers
+        r = wf.run(A, files, env={"PRUNE": prune})
+        r["writes"] = [c for c in r["calls"] if c[:1] == ["gcloud"]]
+        return r
+
+    def wrote(name, r, verb, member=TESTER):
+        check(name, r["rc"] == 0 and r["writes"] == [["gcloud", "secrets", verb, "payments-api-env", f"--member={member}",
+                                                      f"--role={ACC}", f"--project={PROJECT}", "--quiet"]],
+              (r["rc"], r["writes"], r["out"][-300:]))
+
+    def stops(name, r, text):
+        check(name, r["rc"] == 1 and f"::error::{text}" in r["out"] and not r["writes"], (r["rc"], r["writes"], r["out"][-300:]))
+
+    ledger = sa("ledger-worker-run")
+    wrote("G1 a live tester with secretAccessor reaches the write", apply([b("add-secret-binding")], live),
+          "add-iam-policy-binding")
+    stops("G1 secretVersionManager for a live tester", apply([b("add-secret-binding", role=VM)], live), three)
+    stops("G1 a live tester on a service without one", apply([b("add-secret-binding", secret="ledger-worker-env")], live), two)
+    stops("G1 another service's tester on a service with one", apply([b("add-secret-binding", OTHER)], live), three)
+    stops("G1 a tester the register does not have", apply([b("add-secret-binding")], {"testers": {}}), two)
+    stops("G1 no testers.json: today's two principals", apply([b("add-secret-binding")], None), two)
+    stops("G1 a retired tester gets no new line", apply([b("add-secret-binding")], retired), two)
+    r = apply([b("add-secret-binding", role=VM), b("add-secret-binding", ledger, VM, "ledger-worker-env")], live)
+    stops("G1 the two counts are separate, two-principal judged first", r, two)
+    wrote("G1 a service with no tester still takes its own run line under testers.json",
+          apply([b("add-secret-binding", sa("payments-api-run"))], {"testers": {}}), "add-iam-policy-binding",
+          sa("payments-api-run"))
+
+    rm = [b("remove-secret-binding")]
+    wrote("G2 a retired tester's line is removed without prune", apply(rm, retired), "remove-iam-policy-binding")
+    wrote("G2 and with prune", apply(rm, retired, "true"), "remove-iam-policy-binding")
+    for label, testers in (("live", live), ("not in the file", {"testers": {}}), ("no file", None), ("no testers key", {})):
+        stops(f"G2 without prune the same removal is refused: {label}", apply(rm, testers), noprune)
+    stops("G2 a retired tester's other role needs prune", apply([b("remove-secret-binding", role=VW)], retired), noprune)
+    stops("G2 another service's tester line needs prune", apply([b("remove-secret-binding", OTHER)], retired), noprune)
+    stops("G2 a retired service's run line needs prune",
+          apply([b("remove-secret-binding", "user:someone@example.com")], retired), noprune)
+    r = apply(rm + [b("remove-secret-binding", "user:someone@example.com")], retired)
+    stops("G2 one other removal beside it stops the whole plan, counted alone", r, noprune)
+    stops("G3 a live tester's line is never removed, with prune: true too", apply(rm, live, "true"), held)
+    wrote("G3 the same removal with no live tester is pruned", apply(rm, {"testers": {}}, "true"), "remove-iam-policy-binding")
+    r = apply([b("remove-secret-binding", role=VW)], live, "true")
+    check("G3 prune still removes a live tester's other role", r["rc"] == 0 and len(r["writes"]) == 1, r["out"][-300:])
+
+    for label, content in (("not JSON", "{nope"), ("empty", ""), ("a list", "[]"), ("testers a list", '{"testers": []}'),
+                           ("testers null", '{"testers": null}'), ("another word", '{"testers": {"payments-api": "gone"}}'),
+                           ("two documents", "{} {}")):
+        r = apply([b("add-secret-binding", sa("payments-api-run"))], content)
+        stops(f"G4 testers.json {label}: stops, nothing applied", r, unreadable)
+
+
+def tester_report_cases(wf):
+    def report(reg, secrets):
+        p = wf.run("Plan", {"repos.yaml": reg, "state.json": tstate(secrets)})
+        files = {"repos.yaml": reg, "state.json": tstate(secrets), "plan.json": p["files"]["plan.json"],
+                 "mode.txt": p["files"]["mode.txt"], "testers.json": p["files"]["testers.json"]}
+        out = wf.run("Report", files)["out"]
+        return [l for l in out.splitlines() if l.startswith("::warning::")]
+
+    def line(member, role=ACC, tail="(removed only in enforce with prune)"):
+        return f"::warning::payments-api: payments-api-env: extra line {role} for {member} {tail}"
+
+    user = "user:someone@example.com"
+    got = report(tester_reg(True, mode="report"), tsecrets(tline(), EXTRA, tline(role=VW)))
+    check("T10 report: a retired tester's line says '(removed in enforce)', every other extra line is as before",
+          got == [line(TESTER, tail="(removed in enforce)"), line(user), line(TESTER, VW)], got)
+    for label, reg in (("live tester, another role", tester_reg(mode="report")), ("key removed", MODE_REG)):
+        got = report(reg, tsecrets(tline(role=VW)) if "live" in label else tsecrets(tline()))
+        check(f"T10 report, {label}: today's text", got == [line(TESTER, VW if "live" in label else ACC)], got)
+
+
+def tester_cases(wf):
+    tester_report_cases(wf)
+    tester_planner_cases()
+    tester_file_cases()
+    tester_fetch_cases(wf)
+    tester_apply_cases(wf)
+
+
 def main():
     wf = Workflow()
     F, P, R, A = "Fetch live state", "Plan", "Report", "Apply (secrets and their policy lines only, in order)"
@@ -414,6 +669,8 @@ def main():
     fs = wf.step(F)
     check("I2 the fetch step runs python3 -I and puts .repos-src/scripts on sys.path", fs is not None
           and "python3 -I -" in fs["run"] and ".repos-src" in fs["run"] and "sys.path.insert" in fs["run"], fs)
+
+    tester_cases(wf)
 
     print(f"{RAN} checks, {len(FAILURES)} failed")
     if FAILURES or RAN == 0:
