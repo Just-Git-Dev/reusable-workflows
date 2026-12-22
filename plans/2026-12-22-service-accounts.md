@@ -741,6 +741,9 @@ parts of phases 5 and 6; 7 limits phase 7; 8 and 9 block nothing and close the t
      push to an unprotected main: a writer, or the holder of the App key, pushes there and signs in.
    - Recommendation: A now, C as its own engine phase (a form already in use); D only if Google must
      check the Environment too.
+   - **ANSWERED 2026-12-22: A now, C later as its own engine phase.** Until C is built, Google checks
+     the repository and the Environment, and GitHub's Environment rule alone checks the branch. No
+     other phase waits for C. B and D are not pursued.
 4. **Project-wide grants that no name condition can narrow (blocks part of phases 5 and 6).**
    Example: writing log entries, listing Cloud Run revisions, reading log entries as `log-reader`.
    - A: for these the rule is a custom role with exactly the permissions needed, pinned by a test,
