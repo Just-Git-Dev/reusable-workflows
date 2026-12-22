@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Step-body tests for bootstrap-pubsub.yml (docs/bootstrap-pubsub.md, "Test cases" 1 to 24).
+"""Step-body tests for bootstrap-pubsub.yml (docs/bootstrap-pubsub.md, "Test cases" 1 to 45).
 
 Each `run:` body is extracted as shipped and run under `bash -eo pipefail` in a scratch dir with a fake
 `gcloud` and a fake `curl` on PATH. Both are one small fake of Google Pub/Sub: they keep topics,
@@ -33,6 +33,20 @@ URLS = {"worker": "https://worker-abc.example.run.app"}
 FAILURES = []
 RAN = 0
 FORBIDDEN_SEEN = []
+
+# What the fake gcloud imitates, one row each: the rule or the text, where it comes from, and whether a real run showed it.
+GOOGLE_RULES = [
+    ("a subscription create or update that sets a dead-letter topic is refused unless the caller may publish to that topic",
+     "Google's pages 'Dead-letter topics' and 'Access control', read 2026-12-19", "seen in a real run (create)"),
+    ("the refusal text of a create: 'ERROR: Failed to create subscription [...]: Principal initiating the request does not have "
+     "pubsub.topics.publish permission on the requested dead letter topic (or the topic may not exist). This command is authenticated as ...'",
+     "the log of a real failed run, names replaced", "seen in a real run"),
+    ("the refusal text of an update: '(gcloud.pubsub.subscriptions.update) PERMISSION_DENIED: Principal initiating the request does not have "
+     "pubsub.topics.publish permission on the requested dead letter topic ...'",
+     "inferred: gcloud's update raises the HTTP error and the service words the message", "assumed, not seen"),
+    ("a grant to the caller needs time before a subscription write accepts it (the dead_lag_each knob)",
+     "Google says IAM changes usually apply within minutes", "assumed, not measured"),
+]
 
 STUB = r'''#!/usr/bin/env python3
 import json, os, sys, urllib.parse
@@ -98,6 +112,26 @@ if who == "gcloud":
                 die("ERROR: ALREADY_EXISTS")
             if verb == "update" and name not in store:
                 die("ERROR: NOT_FOUND")
+            if kind == "subscriptions" and verb in ("create", "update") and "dead-letter-topic" in flags:
+                dl = short(flags["dead-letter-topic"])
+                caller = S.get("caller", "")
+                held = S["policies"].get("topics/" + dl, {}).get("bindings", [])
+                may = "pubsub.topics.publish" in S["perm_project"] or any(
+                    b.get("role") == "roles/pubsub.publisher" and "serviceAccount:" + caller in b.get("members", []) for b in held)
+                if S.get("deny_text"):
+                    die(S["deny_text"])
+                if S.get("dl_rule", True):
+                    seen = S.setdefault("dead_seen", {})
+                    lag = may and seen.get(name, 0) < S.get("dead_lag_each", 0)
+                    if lag:
+                        seen[name] = seen.get(name, 0) + 1
+                        save()
+                    if lag or not may:
+                        what = "Principal initiating the request does not have pubsub.topics.publish permission on the requested dead letter topic (or the topic may not exist)."
+                        if verb == "create":
+                            sys.stderr.write(f"ERROR: Failed to create subscription [projects/{P}/subscriptions/{name}]: {what} This command is authenticated as {caller} using the credentials in credentials.json, specified by the [auth/credential_file_override] property.\n")
+                            die(f"ERROR: (gcloud.pubsub.subscriptions.create) Failed to create the following: [{name}].")
+                        die("ERROR: (gcloud.pubsub.subscriptions.update) PERMISSION_DENIED: " + what)
             if (kind + " " + verb) in S.get("swallow", []):
                 sys.exit(0)
             if verb == "create":
@@ -338,7 +372,7 @@ class World:
             (t / "bin" / tool).chmod(0o755)
         self.t, self.project, self.urls = t, project, urls if urls is not None else URLS
         self.state = {"project_number": number, "topics": {}, "subs": {}, "policies": {}, "perm_project": PERMS,
-                      "perm_actas": {}, "unknown": {}, "fail": {}, "http": {}}
+                      "perm_actas": {}, "unknown": {}, "fail": {}, "http": {}, "caller": SA, "dl_rule": True}
         self.save()
 
     def save(self):
@@ -358,8 +392,9 @@ class World:
         e.update(extra or {})
         return {k: v for k, v in e.items() if v is not None}       # a value of None removes the variable
 
-    def run(self, manifest=None, dry=False, env=None, steps=(S_PATH, S_VALIDATE, S_CONVERGE), keep_manifest=False):
-        """Run the steps in order, stop at the first failure. Returns rc, out, calls, outputs, summary."""
+    def run(self, manifest=None, dry=False, env=None, steps=(S_PATH, S_VALIDATE, S_CONVERGE), keep_manifest=False, mutate=None, timeout=None):
+        """Run the steps in order, stop at the first failure. Returns rc, out, calls, outputs, summary.
+        mutate: a function from the converge python to a changed one (the in-suite mutants); timeout: seconds per step."""
         work = self.t / "work"
         rel = (env or {}).get("MANIFEST_PATH", MANIFEST)
         mp = Path(work / (rel if rel and not rel.startswith("/") and ".." not in rel else MANIFEST))
@@ -373,8 +408,11 @@ class World:
         e = self.env(dict(env or {}, DRY_RUN="true" if dry else "false"))
         out, rc = "", 0
         for n in steps:
-            p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body(n)],
-                               capture_output=True, text=True, env=e, cwd=work)
+            b = body(n)
+            if mutate and n == S_CONVERGE:
+                b = mutated(b, mutate)
+            p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", b],
+                               capture_output=True, text=True, env=e, cwd=work, timeout=timeout)
             out += p.stdout + p.stderr
             rc = p.returncode
             if rc != 0:
@@ -471,8 +509,12 @@ def mk_policy(w, key, role, members, extra_bindings=None):
 def converged(project=PROJECT, number=NUMBER, urls=None, manifest=None):
     """A world a first real run on an empty project has left behind."""
     w = World(project, number, urls)
+    w.state["dl_rule"] = False        # the seed is not a test of Google's dead-letter rule; the run after it is
+    w.save()
     r = w.run(manifest or FULL)
     assert r["rc"] == 0, r["out"]
+    w.state["dl_rule"] = True
+    w.save()
     return w
 
 
@@ -502,7 +544,7 @@ def wiring():
     check("no secrets", not ON["workflow_call"].get("secrets"))
     outs = ON["workflow_call"].get("outputs", {})
     check("outputs changed and pending", set(outs) == {"changed", "pending"}, outs)
-    check("job limit is 60 minutes (v8.2.0; W4-4 holds the sum)", JOB.get("timeout-minutes") == 60, JOB.get("timeout-minutes"))
+    check("job limit is 65 minutes (39 holds the sum)", JOB.get("timeout-minutes") == 65, JOB.get("timeout-minutes"))
     c = DOC.get("concurrency", {})
     check("concurrency group per project, no cancel", c.get("group") == "bootstrap-pubsub-${{ inputs.gcp_project }}"
           and c.get("cancel-in-progress") is False, c)
@@ -547,7 +589,7 @@ def empty_cases():
     order = [wdesc(c) for c in writes(r)]
     want = ["topics create orders.poke", "topics create orders.poke.dead", "topics create order.created",
             "topics create order.cancelled",
-            "policy topics/orders.poke", "policy topics/orders.poke.dead", "policy topics/order.created",
+            "policy topics/orders.poke", "policy topics/orders.poke.dead", "policy topics/orders.poke.dead", "policy topics/order.created",
             "policy topics/order.cancelled",
             "subscriptions create worker-orders-poke", "subscriptions create orders-poke-dead-review",
             "policy subscriptions/worker-orders-poke", "policy subscriptions/orders-poke-dead-review"]
@@ -556,7 +598,7 @@ def empty_cases():
           and set(w.state["subs"]) == {"worker-orders-poke", "orders-poke-dead-review"}, w.state["subs"].keys())
     check("1: publisher grants hold the derived accounts and Google's agent",
           policy_members(w, "topics/orders.poke", PUB) == [f"serviceAccount:{sa('api-run')}"]
-          and policy_members(w, "topics/orders.poke.dead", PUB) == [f"serviceAccount:{agent()}"]
+          and policy_members(w, "topics/orders.poke.dead", PUB) == sorted([f"serviceAccount:{SA}", f"serviceAccount:{agent()}"])
           and policy_members(w, "subscriptions/worker-orders-poke", SUB) == [f"serviceAccount:{agent()}"]
           and policy_members(w, "subscriptions/orders-poke-dead-review", SUB) == [f"serviceAccount:{sa('worker-run')}"],
           w.state["policies"])
@@ -568,7 +610,7 @@ def empty_cases():
           and s["retryPolicy"] == {"minimumBackoff": "10s", "maximumBackoff": "600s"}
           and s["deadLetterPolicy"]["maxDeliveryAttempts"] == 5, s)
     check("1: changed=true, pending=0", r["outputs"].get("changed") == "true" and r["outputs"].get("pending") == "0", r["outputs"])
-    check("1: the read-back line", has_line(r, "read back: 4 topics, 2 subscriptions, 6 grants match the manifest"), r["out"][-500:])
+    check("1: the read-back line", has_line(r, "read back: 4 topics, 2 subscriptions, 7 grants match the manifest"), r["out"][-500:])
     check("1: created/granted lines and the summary", "created topic orders.poke" in r["out"]
           and f"granted {PUB} on topic orders.poke to api-run" in r["out"] and "created topic orders.poke" in r["summary"], r["out"])
     check("the token is never printed", "tok-SECRET" not in r["out"] + r["summary"])
@@ -589,7 +631,7 @@ def empty_cases():
     r4 = w4.run(FULL, dry=True)
     wl = [l for l in lines(r4) if l.startswith("would ") and not l.startswith("would update") or l.startswith("would update")]
     check("4: dry run, rc 0, no write call", r4["rc"] == 0 and not writes(r4), (r4["rc"], r4["out"][-400:]))
-    check("4: pending equals the number of would lines and counts all 12", r4["outputs"].get("pending") == str(len(wl)) == "12", (r4["outputs"], len(wl)))
+    check("4: pending equals the number of would lines and counts all 13", r4["outputs"].get("pending") == str(len(wl)) == "13", (r4["outputs"], len(wl)))
     check("4: changed is false on a dry run", r4["outputs"].get("changed") == "false", r4["outputs"])
     check("4: header says dry run", "plan for proj-stage from deploy/pubsub.yaml (dry run)" in r4["out"], r4["out"][:300])
     check("4: nothing was created", not w4.state["topics"] and not w4.state["subs"])
@@ -607,7 +649,10 @@ def empty_cases():
 
     # 16: another project, another URL: only accounts, agent, endpoints change
     w16 = World("proj-prod2", "999999999999", {"worker": "https://worker-xyz.example.run.app"})
-    r16 = w16.run(FULL)
+    sa16 = sa("pubsub-provisioner", "proj-prod2")        # a login of its own project, so the run's own grant normalises too
+    w16.state["caller"] = sa16
+    w16.save()
+    r16 = w16.run(FULL, env={"SERVICE_ACCOUNT": sa16})
 
     def norm(r, proj, num, host):
         t = json.dumps([{k: v for k, v in c.items() if k != "argv"} for c in r["calls"] if is_write(c)])   # argv holds temp paths
@@ -641,7 +686,7 @@ def doc_example():
     pos = [got.index(l) for l in block if l in got]
     check("doc example: the lines come in the page's order", pos == sorted(pos), pos)
     check("doc example: summary holds the same lines", all(l in r["summary"] for l in block), r["summary"][:300])
-    check("doc example: pending is 6", r["outputs"].get("pending") == "6", r["outputs"])
+    check("doc example: pending is 7", r["outputs"].get("pending") == "7", r["outputs"])
 
 
 # ---------------------------------------------------------------------------------------- case 5, 6, 23
@@ -1079,8 +1124,9 @@ def clear_cases():
     s = w.state["subs"]["worker-orders-poke"]
     check("13: the live settings are gone", "retryPolicy" not in s and "deadLetterPolicy" not in s and "messageRetentionDuration" not in w.state["topics"]["orders.poke"], s)
     check("13: read-back matches", r["rc"] == 0 and "read back:" in r["out"], r["out"][-300:])
-    check("13: the agent's grants stay (not in the manifest, kept, reported)", "::warning::" in r["out"] and "not in the manifest" in r["out"] and
-          policy_members(w, "topics/orders.poke.dead", PUB) == [f"serviceAccount:{agent()}"], r["out"][-500:])
+    check("13: the grants of Google's agent and of the own account stay (not in the manifest, kept, both reported)",
+          all(f"::warning::topic orders.poke.dead: {m} holds {PUB} but is not in the manifest" in r["out"] for m in (f"serviceAccount:{SA}", f"serviceAccount:{agent()}")) and
+          policy_members(w, "topics/orders.poke.dead", PUB) == sorted([f"serviceAccount:{SA}", f"serviceAccount:{agent()}"]), r["out"][-500:])
 
 
 # ------------------------------------------------------------------------------------------ case 14, 22
@@ -1125,13 +1171,14 @@ def wait_cases():
           r["rc"] == 1 and f"Google's Pub/Sub agent {ag} does not exist in {PROJECT}. Re-running may not create it. An owner runs: "
           f"gcloud beta services identity create --service=pubsub.googleapis.com --project={PROJECT}. Then re-run." in r["out"], r["out"][-500:])
     check("22: and not the 're-run' message of an app account", "is still unknown" not in r["out"])
-    check("22: 22 tries were made", len([c for c in writes(r) if c["tool"] == "curl"]) == 22 + 1, len([c for c in writes(r) if c["tool"] == "curl"]))
+    check("22: 22 tries were made", len([c for c in writes(r) if c["tool"] == "curl"]) == 22 + 2, len([c for c in writes(r) if c["tool"] == "curl"]))
 
 
 # ---------------------------------------------------------------------------------------- case 15
 def readback_cases():
     w = World()
     w.state["swallow_policy"] = True
+    w.state["perm_project"] = PERMS + ["pubsub.topics.publish"]        # else the fake refuses the create and the run never reaches the read-back
     w.save()
     r = w.run(FULL)
     check("15: a read-back that differs fails the run", r["rc"] == 1 and "::error::read-back differs from the manifest: " in r["out"]
@@ -1494,11 +1541,6 @@ def input_cases():
 
 
 # ---------------------------------------------------------------------------------------- v8.2.0 fixes
-BIG = {"version": 1,
-       "topics": [{"name": f"t{i:02d}", "publishers": ["api-run"]} for i in range(25)],
-       "subscriptions": [{"name": f"s{i:02d}", "topic": f"t{i:02d}", "pull": {"subscribers": ["worker-run"]}} for i in range(25)]}
-
-
 def grant_world():
     """A live topic with another publisher and an admin group, and a grant due for api-run."""
     w = shared_policy_world()
@@ -1547,22 +1589,7 @@ def fix_cases():
         r = w.run(FULL)
         check("W4-3: the member's own address, alone or between other words, still waits 22 tries",
               len(policy_writes(r)) == 22 and "is still unknown" in r["out"], (len(policy_writes(r)), r["out"][-200:]))
-    # 4. the job's time limit covers six different new accounts with 25 topics and 25 subscriptions
-    w = World()
-    r = w.run(BIG)
-    n_g = len([c for c in r["calls"] if c["tool"] == "gcloud"])
-    n_c = len([c for c in r["calls"] if c["tool"] == "curl"])
-    waits = 6 * 21 * 20
-    total = waits + n_g * 3 + n_c + 6 * 21
-    minutes = -(-total // 60)
-    limit = JOB["timeout-minutes"]
-    check("W4-4: the 25 + 25 run itself completes", r["rc"] == 0 and n_g > 100, (r["rc"], n_g, n_c))
-    check(f"W4-4: timeout-minutes ({limit}) holds six waits ({waits // 60} min), {n_g} gcloud calls at 3 s and {n_c + 126} REST calls at 1 s "
-          f"({minutes} min in all) and 3 min of set-up", limit * 60 >= total + 180, (limit, total))
-    page = DOC_PAGE.read_text()
-    tail = page.split(f"`timeout-minutes` is {limit}")[1][:1200]
-    check("W4-4: the page states the sum and the limit", f"{minutes} minutes" in page and f"`timeout-minutes` is {limit}" in page, (minutes, limit))
-    check("W4-4: the page says what happens beyond it", "cut off" in tail and "re-run" in tail, tail[:300])
+    # 4. the job's time limit and the token: case 39 (dead_letter_cases) holds the sum
     check("W4-4: a caller cannot set the limit today (no timeout input)", not any("timeout" in k for k in ON["workflow_call"]["inputs"]),
           list(ON["workflow_call"]["inputs"]))
     # 5. "Earlier writes stay" only when something was written
@@ -1623,11 +1650,437 @@ def fix_cases():
     check("W4-6b: an empty list of bindings is read as a policy with no lines", "Traceback" not in r["out"] and "bindings" not in r["out"], r["out"][-200:])
 
 
+# ------------------------------------------------------------------------------------ cases 33 to 45 (dead letter)
+# The workflow's own account may not publish to a dead-letter topic unless it is granted that: Google refuses a
+# subscription whose dead-letter topic the caller may not publish to. The fake gcloud above now enforces that rule.
+OWN_NAME = "this workflow's own account"
+OWN = f"serviceAccount:{SA}"
+OWN_SHORT = SA.split("@")[0]        # the same account, as a manifest's publishers would name it
+DEAD = "orders.poke.dead"
+DEAD_TRIES = 7
+GOOGLE_SENTENCE = "does not have pubsub.topics.publish permission on the requested dead letter topic"
+FINAL_MSG = ("could not create subscription worker-orders-poke: Google still refuses its dead-letter topic orders.poke.dead after 7 tries in total "
+             "in this run, 20 s apart (2 minutes). Most often the new publisher grant on that topic has not applied yet: re-run. If the re-run ends the same "
+             "way, the cause is something else: read Google's text. Earlier writes stay.")
+HAND_FIX = (f"This is the workflow's own grant: without it Google refuses the dead-letter topic. An owner can run: gcloud pubsub topics "
+            f"add-iam-policy-binding {DEAD} --project={PROJECT} --member={OWN} --role={PUB}. Then re-run.")
+
+
+class MutantMissing(Exception):
+    pass
+
+
+def py_of(b):
+    m = re.search(r"python3 - <<'PY'\n(.*?)\nPY\n", b, re.S)
+    return m
+
+
+def inserter(name, line):
+    """One line put right after the 'def <name>(...):' line of the converge source; the def must be there exactly once."""
+    def go(src):
+        pat = re.compile(r"^def " + re.escape(name) + r"\(.*\):[ \t]*$", re.M)
+        if len(pat.findall(src)) != 1:
+            raise MutantMissing(name)
+        return pat.sub(lambda m: m.group(0) + "\n    " + line, src, count=1)
+    return go
+
+
+def mutated(b, fn):
+    m = py_of(b)
+    return b[:m.start(1)] + fn(m.group(1)) + b[m.end(1):]
+
+
+def sub_calls(r, verb, name):
+    return [c for c in r["calls"] if c["tool"] == "gcloud" and c["args"][:4] == ["pubsub", "subscriptions", verb, name]]
+
+
+def dead_wait(sub, n, topic=DEAD):
+    return (f"waiting for Google to apply the publisher grant on dead-letter topic {topic}: subscription {sub} was refused "
+            f"(try {n} of {DEAD_TRIES}, next in 20 s)")
+
+
+def waits_of(r):
+    return [l for l in lines(r) if l.startswith("waiting for Google")]
+
+
+def limit_of(mutate):
+    return 120 if mutate else None
+
+
+def s33(mutate=None):
+    w = World()
+    r = w.run(FULL, mutate=mutate, timeout=limit_of(mutate))
+    own_in = sorted(k for k, p in w.state["policies"].items() for b in p.get("bindings", []) if OWN in b.get("members", []))
+    idx = {}
+    for i, c in enumerate(r["calls"]):
+        if c["tool"] == "curl" and ":setIamPolicy" in c["url"] and "topics/" + DEAD + ":" in c["url"]:
+            idx.setdefault("own", i) if OWN in (c["body"] or "") else None
+            idx.setdefault("agent", i) if agent() in (c["body"] or "") else None
+        if c["tool"] == "gcloud" and c["args"][:4] == ["pubsub", "subscriptions", "create", "worker-orders-poke"]:
+            idx.setdefault("sub", i)
+    ordered = "own" in idx and "sub" in idx and idx["own"] < idx["sub"] and ("agent" not in idx or idx["own"] < idx["agent"])
+    cond = (r["rc"] == 0 and own_in == ["topics/" + DEAD] and ordered
+            and has_line(r, "read back: 4 topics, 2 subscriptions, 7 grants match the manifest"))
+    return cond, (r["rc"], own_in, idx, r["out"][-400:])
+
+
+def s34(mutate=None):
+    w = converged()
+    r = w.run(FULL, mutate=mutate, timeout=limit_of(mutate))
+    unchanged = [l for l in lines(r) if l.startswith("unchanged grant") and l.endswith("to " + OWN_NAME) and DEAD in l]
+    cond = (r["rc"] == 0 and not writes(r) and r["outputs"].get("changed") == "false" and len(unchanged) == 1
+            and not any("::warning::" in l and SA in l for l in lines(r)) and "0 not in the manifest" in r["out"])
+    return cond, (r["rc"], unchanged, [wdesc(c) for c in writes(r)], r["out"][-400:])
+
+
+def s35(mutate=None):
+    w = World()
+    w.state["dead_lag_each"] = 3
+    w.save()
+    r = w.run(FULL, mutate=mutate, timeout=limit_of(mutate))
+    creates = sub_calls(r, "create", "worker-orders-poke")
+    first = [l for l in lines(r) if GOOGLE_SENTENCE in l]
+    cond = (r["rc"] == 0 and len(creates) == 4 and waits_of(r) == [dead_wait("worker-orders-poke", n) for n in (1, 2, 3)]
+            and len(first) == 1)
+    return cond, (r["rc"], len(creates), waits_of(r), len(first), r["out"][-400:])
+
+
+def s36(mutate=None):
+    # (a) refused for good: 7 calls, 6 waiting lines, the final message, the next subscription is never tried
+    w = World()
+    w.state["dead_lag_each"] = 10 ** 6
+    w.save()
+    r = w.run(FULL, mutate=mutate, timeout=limit_of(mutate))
+    creates = sub_calls(r, "create", "worker-orders-poke")
+    a = (r["rc"] == 1 and len(creates) == DEAD_TRIES and waits_of(r) == [dead_wait("worker-orders-poke", n) for n in range(1, 7)]
+         and FINAL_MSG in r["out"] and r["outputs"].get("changed") == "true" and not sub_calls(r, "create", "orders-poke-dead-review"))
+    # (b) two dead-letter subscriptions share the one budget of the run
+    m = mf()
+    m["subscriptions"][1]["dead_letter"] = {"topic": "order.created", "max_delivery_attempts": 5}
+    w2 = World()
+    w2.state["dead_lag_each"] = 4
+    w2.save()
+    r2 = w2.run(m, mutate=mutate, timeout=limit_of(mutate))
+    c1, c2 = sub_calls(r2, "create", "worker-orders-poke"), sub_calls(r2, "create", "orders-poke-dead-review")
+    # the second is refused 3 times only: the message must say the 7 are the total of the run
+    total_msg = ("could not create subscription orders-poke-dead-review: Google still refuses its dead-letter topic order.created "
+                 "after 7 tries in total in this run, 20 s apart (2 minutes).")
+    b = r2["rc"] == 1 and len(c1) == 5 and len(c2) == 3 and total_msg in r2["out"]
+    return a and b, ("a", r["rc"], len(creates), waits_of(r)[:2], r["out"][-300:], "b", r2["rc"], len(c1), len(c2), r2["out"][-300:])
+
+
+def s37(mutate=None):
+    m0 = mf()
+    m0["subscriptions"][0].pop("dead_letter")
+    w = World()
+    r0 = w.run(m0)
+    w.state["dead_lag_each"] = 1
+    w.save()
+    r = w.run(FULL, mutate=mutate, timeout=limit_of(mutate))
+    ups = sub_calls(r, "update", "worker-orders-poke")
+    flags = all(any(a.startswith("--dead-letter-topic=") for a in u["args"]) and any(a.startswith("--max-delivery-attempts=") for a in u["args"])
+                for u in ups)
+    cond = (r0["rc"] == 0 and r["rc"] == 0 and len(ups) == 2 and flags and OWN in policy_members(w, "topics/" + DEAD, PUB))
+    return cond, (r0["rc"], r["rc"], len(ups), r["out"][-400:])
+
+
+def refused_grant(code, manifest, topic, mutate):
+    """A run whose policy write on `topic` is answered with `code`."""
+    w = World()
+    w.state["http"] = {"topics/" + topic + ":setIamPolicy": code}
+    w.save()
+    return w.run(manifest, mutate=mutate, timeout=limit_of(mutate))
+
+
+def s38(mutate=None):
+    r = refused_grant(403, FULL, DEAD, mutate)
+    pw = [c for c in writes(r) if wdesc(c) == "policy topics/" + DEAD]
+    cond = (r["rc"] == 1 and len(pw) == 1 and HAND_FIX in r["out"] and not any(wdesc(c).startswith("subscriptions") for c in writes(r)))
+    bad = [] if cond else [("403", r["rc"], len(pw), r["out"][-500:])]
+    # the account is also declared under publishers: still its own grant, so still the hand fix
+    declared = mf()
+    next(t for t in declared["topics"] if t["name"] == DEAD)["publishers"] = [OWN_SHORT]
+    r = refused_grant(403, declared, DEAD, mutate)
+    if not (r["rc"] == 1 and HAND_FIX in r["out"]):
+        bad.append(("403, declared", r["rc"], r["out"][-500:]))
+    # anything but a 403 is not a missing right: a re-run is the step, and no owner is asked
+    for code in (409, 401, 500, 0):
+        r = refused_grant(code, FULL, DEAD, mutate)
+        if not (r["rc"] == 1 and f"(HTTP {code})" in r["out"] and "re-run to pick up" in r["out"] and "An owner can run" not in r["out"]):
+            bad.append((code, r["rc"], r["out"][-500:]))
+    # the own account on a topic that is no dead-letter topic is an ordinary publisher grant
+    plain = mf()
+    plain["topics"][0]["publishers"] = [OWN_SHORT]
+    r = refused_grant(403, plain, plain["topics"][0]["name"], mutate)
+    if not (r["rc"] == 1 and "(HTTP 403)" in r["out"] and "An owner can run" not in r["out"]):
+        bad.append(("403, not a dead-letter topic", r["rc"], r["out"][-500:]))
+    return not bad, bad
+
+
+def s41(mutate=None):
+    odd = "not-an-address"
+    w = World()
+    w.state["perm_project"] = PERMS + ["pubsub.topics.publish"]
+    w.save()
+    r = w.run(FULL, env={"SERVICE_ACCOUNT": odd}, mutate=mutate, timeout=limit_of(mutate))
+    note = (f"::notice::service_account '{odd}' is not a service account address, so this run gives itself no roles/pubsub.publisher "
+            f"on dead-letter topics. Google must already let it publish there.")
+    m = mf()
+    m["subscriptions"][0].pop("dead_letter")
+    w2 = World()
+    r2 = w2.run(m, env={"SERVICE_ACCOUNT": odd}, mutate=mutate, timeout=limit_of(mutate))
+    cond = (r["rc"] == 0 and has_line(r, note) and OWN_NAME not in r["out"] and r2["rc"] == 0 and "is not a service account address" not in r2["out"])
+    return cond, (r["rc"], r["out"][-400:], r2["rc"], r2["out"][-200:])
+
+
+def s42(mutate=None):
+    other = "prov@other-proj.iam.gserviceaccount.com"
+    w = World()
+    w.state["caller"] = other
+    w.save()
+    r = w.run(FULL, env={"SERVICE_ACCOUNT": other}, mutate=mutate, timeout=limit_of(mutate))
+    cond = r["rc"] == 0 and f"serviceAccount:{other}" in policy_members(w, "topics/" + DEAD, PUB)
+    return cond, (r["rc"], policy_members(w, "topics/" + DEAD, PUB), r["out"][-400:])
+
+
+def tampered_runs(src, items):
+    """exec the converge python with a plan that holds one extra, bad grant: rc, output and the writes made."""
+    out = []
+    for bad in items:
+        w = converged()
+        w.run(FULL, steps=(S_VALIDATE,))
+        e = w.env({"DRY_RUN": "false"})
+        old = dict(os.environ)
+        os.environ.update(e)
+        ns = {"__name__": "pubsub_under_test"}
+        exec(compile(src, "converge", "exec"), ns)
+        orig = ns["build_plan"]
+
+        def with_bad(*a, _o=orig, _b=bad, **k):
+            plan = _o(*a, **k)
+            plan.append(dict(_b))
+            return plan
+        ns["build_plan"] = with_bad
+        buf, rc = io.StringIO(), 0
+        before = len((w.t / "stub" / "calls.log").read_text().splitlines()) if (w.t / "stub" / "calls.log").exists() else 0
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                try:
+                    ns["main"]()
+                except SystemExit as x:
+                    rc = x.code or 0
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        log = [json.loads(l) for l in (w.t / "stub" / "calls.log").read_text().splitlines()][before:] if (w.t / "stub" / "calls.log").exists() else []
+        out.append((bad, rc, buf.getvalue(), [wdesc(c) for c in log if is_write(c)]))
+    return out
+
+
+def s43(mutate=None):
+    src = exec_source()
+    if src is None:
+        return False, "no inline python"
+    if mutate:
+        src = mutate(src)
+
+    def item(kind, name, role):
+        return {"kind": "grant", "action": "grant", "resource": (kind, name), "role": role, "member": OWN, "who": OWN_NAME,
+                "text": "would grant bad", "name": "bad"}
+    items = [item("topic", "order.created", PUB), item("topic", DEAD, SUB), item("subscription", "worker-orders-poke", PUB)]
+    res = tampered_runs(src, items)
+    cond = all(rc == 1 and f"refusing to grant {b['role']} to {OWN}: not in the closed list" in text and not wr for b, rc, text, wr in res)
+    return cond, [(b["resource"], b["role"], rc, text[-200:], wr) for b, rc, text, wr in res]
+
+
+def s44(mutate=None):
+    m = mf()
+    m["topics"][1]["publishers"] = ["pubsub-provisioner"]
+    w = World()
+    r = w.run(m, mutate=mutate, timeout=limit_of(mutate))
+    mine = [l for l in lines(r) if l == f"granted {PUB} on topic {DEAD} to pubsub-provisioner"]
+    members = policy_members(w, "topics/" + DEAD, PUB)
+    r2 = w.run(m, mutate=mutate, timeout=limit_of(mutate))
+    cond = (r["rc"] == 0 and len(mine) == 1 and OWN_NAME not in r["out"] and members == sorted([OWN, f"serviceAccount:{agent()}"])
+            and r2["rc"] == 0 and not writes(r2) and not any("::warning::" in l and SA in l for l in lines(r2)))
+    return cond, (r["rc"], mine, members, r2["rc"], [wdesc(c) for c in writes(r2)], r["out"][-300:])
+
+
+def s45(mutate=None):
+    # (a) a dead-letter create fails with another text: one call, today's message
+    w = World()
+    w.state["deny_text"] = "ERROR: (gcloud.pubsub.subscriptions.create) INVALID_ARGUMENT: the request is invalid"
+    w.save()
+    ra = w.run(FULL, mutate=mutate, timeout=limit_of(mutate))
+    a = (ra["rc"] == 1 and len(sub_calls(ra, "create", "worker-orders-poke")) == 1 and not waits_of(ra)
+         and "could not create subscription worker-orders-poke." in ra["out"])
+    # (b) no dead letter on the subscription, Google's dead-letter sentence anyway: one call
+    m = mf()
+    m["subscriptions"][0].pop("dead_letter")
+    w = World()
+    w.state["fail"] = {"pubsub subscriptions create worker-orders-poke": {
+        "stderr": f"ERROR: Failed to create subscription [x]: Principal initiating the request {GOOGLE_SENTENCE} (or the topic may not exist).", "rc": 1}}
+    w.save()
+    rb = w.run(m, mutate=mutate, timeout=limit_of(mutate))
+    b = (rb["rc"] == 1 and len(sub_calls(rb, "create", "worker-orders-poke")) == 1 and not waits_of(rb)
+         and "could not create subscription worker-orders-poke." in rb["out"])
+    # (c) the login is not an address and Google refuses: one call
+    w = World()
+    rc_ = w.run(FULL, env={"SERVICE_ACCOUNT": "not-an-address"}, mutate=mutate, timeout=limit_of(mutate))
+    c = (rc_["rc"] == 1 and len(sub_calls(rc_, "create", "worker-orders-poke")) == 1 and not waits_of(rc_)
+         and "could not create subscription worker-orders-poke." in rc_["out"])
+    return a and b and c, (a, ra["out"][-200:], b, rb["out"][-200:], c, rc_["out"][-200:])
+
+
+def s46(mutate=None):
+    """Two accounts run the workflow on one project: the second is told the first's grant may be another run's."""
+    other = "prov-b@" + PROJECT + ".iam.gserviceaccount.com"
+    w = converged()
+    mk_policy(w, "topics/order.created", PUB, policy_members(w, "topics/order.created", PUB) + ["serviceAccount:stray@other.iam.gserviceaccount.com"])
+    w.save()
+    r = w.run(FULL, env={"SERVICE_ACCOUNT": other}, dry=True, mutate=mutate, timeout=limit_of(mutate))
+    hint = "It may be another account that runs this workflow: if that account still runs it, keep the grant. Otherwise remove it by hand."
+    on_dead = [l for l in lines(r) if l.startswith("::warning::topic " + DEAD) and OWN in l]
+    off_dead = [l for l in lines(r) if l.startswith("::warning::topic order.created") and "stray@" in l]
+    cond = (r["rc"] == 0 and len(on_dead) == 1 and on_dead[0].endswith(hint) and len(off_dead) == 1
+            and off_dead[0].endswith("It is left as it is: remove it by hand.") and "2 not in the manifest" in r["out"])
+    return cond, (r["rc"], on_dead, off_dead, r["out"][-400:])
+
+
+def is_perm_parity(page, head, code_perms, perms=PERMS):
+    """The page's grants table names the own account, the workflow header names it, and the 12 permissions agree (no publish)."""
+    row = any(l.startswith("|") and "dead_letter.topic" in l and "own account" in l for l in page.splitlines())
+    blk = re.search(r"## Required IAM.*?```text\n(.*?)```", page, re.S)
+    listed = blk.group(1).split() if blk else []
+    return (row and "own account" in head and len(listed) == 12 and set(listed) == set(code_perms) == set(perms)
+            and "pubsub.topics.publish" not in listed)
+
+
+def s40(mutate=None):
+    page = DOC_PAGE.read_text()
+    head = "\n".join((ROOT / ".github" / "workflows" / WORKFLOW).read_text().splitlines()[:25])
+    src = exec_source() or ""
+    m = re.search(r"PROJECT_PERMS = \[(.*?)\]", src, re.S)
+    code = re.findall(r'"([a-z.A-Z]+)"', m.group(1)) if m else []
+    return is_perm_parity(page, head, code), (len(code), "own account" in head)
+
+
+def limit_case():
+    big = {"version": 1,
+           "topics": [{"name": f"t{i:02d}", "publishers": ["api-run"]} for i in range(25)],
+           "subscriptions": [{"name": f"s{i:02d}", "topic": f"t{i:02d}", "pull": {"subscribers": ["worker-run"]},
+                              "dead_letter": {"topic": f"t{(i + 1) % 25:02d}", "max_delivery_attempts": 5}} for i in range(25)]}
+    w = World()
+    r = w.run(big)
+    n_g = len([c for c in r["calls"] if c["tool"] == "gcloud"])
+    n_c = len([c for c in r["calls"] if c["tool"] == "curl"])
+    waits = 6 * 21 * 20
+    extra = 6 * 21
+    dead_wait_s = 6 * 20 + 6 * 3
+    total = waits + n_g * 3 + n_c + extra + dead_wait_s
+    limit = JOB["timeout-minutes"]
+    page = DOC_PAGE.read_text()
+    tail = page.split(f"`timeout-minutes` is {limit}")[1][:1200] if f"`timeout-minutes` is {limit}" in page else ""
+    old_style = waits + n_g * 3 + n_c + extra + 21 * 20 + 21 * 3          # 22 tries of 20 s would not fit the token
+    states = (str(total) in page or f"{total:,}" in page or f"{total // 60} min" in page)
+    cond = (r["rc"] == 0 and n_g > 100 and total <= 3600 and total + 180 <= limit * 60 and total + 180 > 3600 and old_style > 3600
+            and states and "HTTP 401" in page and "cut off" in tail and "re-run" in tail)
+    check("39: the job limit and the token hold the worst case (25 + 25, every subscription dead-letters): "
+          f"{n_g} gcloud calls at 3 s, {n_c + extra} REST calls at 1 s, six member waits, six dead-letter waits = {total} s of 3600; "
+          f"with the set-up {total + 180} s against timeout-minutes {limit}", cond,
+          (r["rc"], n_g, n_c, total, limit, states, "HTTP 401" in page, r["out"][-300:]))
+
+
+def dead_letter_cases():
+    def case(name, scenario):
+        try:
+            cond, detail = scenario()
+        except MutantMissing as e:
+            cond, detail = False, f"missing {e}"
+        except Exception:
+            import traceback
+            cond, detail = False, traceback.format_exc()[-500:]
+        check(name, cond, detail)
+    case("33: empty project with a dead_letter converges under Google's rule", s33)
+    case("34: second run writes nothing and does not warn about itself", s34)
+    case("35: refused three times, then accepted", s35)
+    case("36: one budget of 7 tries for the whole run", s36)
+    case("37: an update that sets a dead letter gets the grant and the wait", s37)
+    case("38: Google refuses the own grant: stop with the hand fix", s38)
+    try:
+        limit_case()
+    except Exception:
+        import traceback
+        check("39: the job limit and the token hold the worst case", False, traceback.format_exc()[-500:])
+    case("40: the page, the header and the code name the same grants and the same 12 permissions", s40)
+    case("41: a login that is not an account address: notice, no grant, no stop", s41)
+    case("42: a provisioner of another project is granted as given", s42)
+    case("43: the own account is refused anywhere else", s43)
+    case("44: the provisioner listed under publishers is one grant, not two", s44)
+    case("45: nothing else is retried", s45)
+    case("46: another account's grant on a dead-letter topic is not to be removed unasked", s46)
+    # the parity check can fail: a page without the row, a 13th permission
+    good_page = ("| `roles/pubsub.publisher` | a topic named by a `dead_letter.topic` | this workflow's own account |\n"
+                 "## Required IAM\n```text\n" + "\n".join(PERMS) + "\n```\n")
+    check("40: self-test: the parity check passes a page that is right", is_perm_parity(good_page, "its own account", PERMS))
+    check("40: self-test: a page without the own-account row fails it", not is_perm_parity(good_page.split("\n", 1)[1], "its own account", PERMS))
+    check("40: self-test: a 13th permission fails it", not is_perm_parity(good_page.replace("## Required IAM\n```text\n", "## Required IAM\n```text\npubsub.topics.publish\n"), "its own account", PERMS))
+
+
+# Each mutant puts one line into the converge python and runs the scenarios that must now fail. A target that is not
+# in the workflow yet is one FAIL line, and the rest of the suite goes on.
+MUTANTS = [
+    ("A: own_member returns None", [("own_member", "return None")], [s33, s34]),
+    ("B: sets_dead returns None", [("sets_dead", "return None")], [s35]),
+    ("C: a budget of tries per write", [("gcloud_write", 'STATE["dead_tries"] = 0')], [s36]),
+    ("D: sets_dead ignores an update", [("sets_dead", 'if it["action"] != "create": return None')], [s37]),
+    ("E: write_grant skips the own account", [("write_grant", 'if it["member"] == own_member(): return')], [s38]),
+    ("F: own_member takes any text", [("own_member", 'return "serviceAccount:" + SERVICE_ACCOUNT')], [s41, s45]),
+    ("G: own_member rebuilt with gcp_project", [("own_member", 'return "serviceAccount:" + SERVICE_ACCOUNT.split("@")[0] + "@" + PROJECT + ".iam.gserviceaccount.com"')], [s42]),
+    ("H: the closed list also allows the own account", [("check_plan", "allowed = set(allowed) | {own_member()}"), ("own_member", "pass")], [s43]),
+    ("I: with_own adds the account twice", [("with_own", "return wanted + [own]")], [s44]),
+    ("J: dead_refused is always true", [("dead_refused", "return True")], [s45]),
+    ("K: sets_dead is always the dead-letter topic", [("sets_dead", 'return "orders.poke.dead"')], [s45]),
+]
+
+
+def mutation_cases():
+    src = exec_source()
+    seen = len(FORBIDDEN_SEEN)
+    for label, edits, scenarios in MUTANTS:
+        try:
+            if src is None:
+                raise MutantMissing("the converge python")
+            for name, _ in edits:
+                inserter(name, "pass")(src)
+        except MutantMissing as e:
+            check(f"mutation target missing: {e.args[0]} (mutant {label})", False, "the def line is not in the converge step exactly once")
+            continue
+
+        def mutate(s, _e=edits):
+            for name, line in _e:
+                s = inserter(name, line)(s)
+            return s
+        try:
+            held = []
+            for sc in scenarios:
+                try:
+                    cond, detail = sc(mutate=mutate)
+                except subprocess.TimeoutExpired:
+                    cond, detail = False, "timed out"
+                held.append(cond)
+            check(f"mutation caught: {label}", not all(held), f"the scenarios still pass with the mutant: {[s.__name__ for s in scenarios]}")
+        except Exception:
+            import traceback
+            check(f"mutation caught: {label}", False, "the mutant scenario crashed: " + traceback.format_exc()[-400:])
+    del FORBIDDEN_SEEN[seen:]
+
+
 def main():
     wiring()
     for fn in (empty_cases, doc_example, validation_cases, closed_list_cases, policy_cases, permission_cases, read_cases,
                fixed_cases, clear_cases, wait_cases, readback_cases, signer_cases, cut_read_cases, grant_edge_cases,
-               listing_cases, message_cases, secret_cases, input_cases, fix_cases):
+               listing_cases, message_cases, secret_cases, input_cases, fix_cases, dead_letter_cases, mutation_cases):
         try:
             fn()
         except (SystemExit, Exception) as e:
