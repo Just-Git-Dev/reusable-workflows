@@ -173,7 +173,7 @@ Form as today: `error: <who>: <text>`, every broken rule listed, exit `1`, no pl
 | # | Refused | Text after `error: <who>: ` | Phase |
 |---|---|---|---|
 | 12 | `test_signin` that is not an object with exactly `repo` and `environment` (and optionally `retire`), or whose `repo` fails the repo-name pattern, or whose `environment` fails `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$` | `deploys[i].test_signin holds <json>: want {repo: <a repo of this org>, environment: <its GitHub Environment>}` | 1 |
-| 13 | `test_signin` on an entry without `env_secret: true` | `deploys[i].test_signin needs env_secret: true: the account exists only to read <d>-env` | 1 (dropped in 4 if open point 2 is answered A) |
+| 13 | `test_signin` on an entry without `env_secret: true` | `deploys[i].test_signin needs env_secret: true: the account exists only to read <d>-env` | 1 (in 4 it becomes: refused with `env_secret: false`, open point 2) |
 | 14 | `retire` present and not the boolean `true` | `deploys[i].test_signin.retire must be true (omit the key for a live account)` | 1 |
 | 15 | `<d>-tester` shorter than 6 or longer than 30 characters | `<d>-tester is <n> characters; a derived account id must be 6-30` | 1 |
 | 16 | the subject `repo:<org>/<repo>:environment:<env>` over 127 bytes | `the sign-in subject is <n> bytes, Google allows 127: shorten the Environment name` | 1 |
@@ -717,6 +717,13 @@ parts of phases 5 and 6; 7 limits phase 7; 8 and 9 block nothing and close the t
      `create-secret` (an empty secret) for each service that has none.
    - B: `env_secret: true` stays the switch, and answer 3 is read as "the entry with its switches".
    - Recommendation: A, as written by the owner.
+   - **ANSWERED 2026-12-22: A, with an opt-out.** Every service in the mode gets `<d>-env` without a
+     line for it. `env_secret: false` on an entry turns the creation off for that service;
+     `env_secret: true` stays valid and means the same as no line. Two consequences for the phase 4
+     spec: rule 13 changes from "`test_signin` needs `env_secret: true`" to "`test_signin` is refused
+     with `env_secret: false`", because the tester exists only to read that secret; and (proposed by
+     the plan, not said by the owner) `false` on a service whose secret already exists deletes
+     nothing: the secret stays and is reported.
 3. **Who checks the branch and the workflow file of a sign-in (decides an engine phase)?**
    Example: `api-tester`, used from Environment `e2e` of the root repo.
    - A (phases 1 and 3 as designed): Google checks repo + Environment; GitHub's Environment rule
