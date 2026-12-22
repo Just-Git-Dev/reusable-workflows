@@ -2,8 +2,9 @@
 
 ## Index
 
-218 entries total — 84 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+219 entries total — 85 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-22` — [service-alerts gets the optional environment input (minor)](#2026-12-22--service-alerts-gets-the-optional-environment-input-minor)
 - `2026-12-22` — [Test sign-in accounts: a standard kind in the register (phase 1, minor)](#2026-12-22--test-sign-in-accounts-a-standard-kind-in-the-register-phase-1-minor)
 - `2026-12-19` — [bootstrap-pubsub: a dead-letter subscription was refused because the run's own account may not publish to the dead-letter topic (RCA, minor)](#2026-12-19--bootstrap-pubsub-a-dead-letter-subscription-was-refused-because-the-runs-own-account-may-not-publish-to-the-dead-letter-topic-rca-minor)
 - `2026-12-18` — [A deployment status description over 140 characters was refused, and the step still said it recorded the deployment (RCA, patch)](#2026-12-18--a-deployment-status-description-over-140-characters-was-refused-and-the-step-still-said-it-recorded-the-deployment-rca-patch)
@@ -222,6 +223,14 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-22 — service-alerts gets the optional environment input (minor)
+
+- **What.** `service-alerts` (its one job, `alerts`, which is the job that signs in to Google) gets the optional input `environment` (string, not required, default `''`), with the same description and the same job-level `environment: ${{ inputs.environment != '' && inputs.environment || null }}` as the cleanup workflows. `docs/service-alerts.md` gains the input row and a "Running in an environment" section. `tests/run_cleanup_environment_tests.py` now checks five workflows; it keeps its name.
+- **Why.** A job that calls a reusable workflow cannot set its own GitHub Environment, so a caller could not make its alerts service account trust only an Environment limited to `main`.
+- **Default keeps today's behaviour.** Empty means `null`, so the job has no Environment. No step changed.
+- **Limit, stated in the docs.** `dry_run` still signs in to Google (live-data check, query execution, plan), so a pull request run cannot use a main-only Environment and no input skips the sign-in. A Google-free pull request check of an AlertSpec is not provided by this change.
+- **Semver.** Additive input, minor release.
 
 ## 2026-12-22 — Test sign-in accounts: a standard kind in the register (phase 1, minor)
 

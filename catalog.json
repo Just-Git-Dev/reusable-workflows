@@ -6201,6 +6201,12 @@
           "required": false,
           "type": "boolean"
         },
+        "environment": {
+          "default": "",
+          "description": "The calling repo's environment the job runs in; needed when the caller's GCP service account is WIF-trusted to an environment subject. Empty = no environment.",
+          "required": false,
+          "type": "string"
+        },
         "force_update": {
           "default": false,
           "description": "Rewrite every managed policy even when its spec is unchanged \u2014 resets hand edits the run reported as drift. Hand-written policies are never touched.",

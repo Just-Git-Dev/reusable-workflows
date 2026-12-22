@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Tests for the optional `environment` input of the four cleanup workflows (docs/cleanup-gar-images.md,
-docs/cleanup-cloud-run-revisions.md, docs/cleanup-secret-versions.md, docs/retire-gar-packages.md,
-"Running in an environment"): cleanup-gar-images, cleanup-cloud-run-revisions, cleanup-secret-versions,
-retire-gar-packages.
+"""Tests for the optional `environment` input of the four cleanup workflows and service-alerts
+(docs/cleanup-gar-images.md, docs/cleanup-cloud-run-revisions.md, docs/cleanup-secret-versions.md,
+docs/retire-gar-packages.md, docs/service-alerts.md, "Running in an environment"): cleanup-gar-images,
+cleanup-cloud-run-revisions, cleanup-secret-versions, retire-gar-packages, service-alerts.
 
 E1 each workflow declares `environment`: type string, not required, default ''.
 E2 every job that requests a GCP login (a google-github-actions/auth step) sets the job-level
@@ -12,7 +12,7 @@ E3 each workflow has at least one such job (a guard against a check that examine
 Every check prints how many items it examined and fails unless that is the expected number.
 
 Usage:  python3 tests/run_cleanup_environment_tests.py
-        CLEANUP_ENV_WORKFLOWS=<dir> python3 ...   # the same checks on a copy of the four files
+        CLEANUP_ENV_WORKFLOWS=<dir> python3 ...   # the same checks on a copy of the five files
 """
 import os
 import sys
@@ -23,7 +23,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 WF = Path(os.environ.get("CLEANUP_ENV_WORKFLOWS") or ROOT / ".github" / "workflows")
 WORKFLOWS = ["cleanup-gar-images.yml", "cleanup-cloud-run-revisions.yml",
-             "cleanup-secret-versions.yml", "retire-gar-packages.yml"]
+             "cleanup-secret-versions.yml", "retire-gar-packages.yml", "service-alerts.yml"]
 AUTH = "google-github-actions/auth@"
 EXPR = "${{ inputs.environment != '' && inputs.environment || null }}"
 FAILURES = []
@@ -57,7 +57,7 @@ def e1():
         got = {k: (inp or {}).get(k) for k in want}
         if inp is None or got != want:
             bad.append(f"{w}: {got if inp else 'input missing'}")
-    report("E1 `environment` is a string input, not required, default ''", not bad, len(WORKFLOWS), 4, "; ".join(bad))
+    report("E1 `environment` is a string input, not required, default ''", not bad, len(WORKFLOWS), 5, "; ".join(bad))
 
 
 def e2():
@@ -67,12 +67,12 @@ def e2():
             n += 1
             if job.get("environment") != EXPR:
                 bad.append(f"{w} job {name}: {job.get('environment')!r}")
-    report("E2 every job with a GCP login sets the environment expression", not bad, n, 4, "; ".join(bad))
+    report("E2 every job with a GCP login sets the environment expression", not bad, n, 5, "; ".join(bad))
 
 
 def e3():
     empty = [w for w in WORKFLOWS if not login_jobs(load(w)[1])]
-    report("E3 each workflow has a job with a GCP login", not empty, len(WORKFLOWS) - len(empty), 4, ", ".join(empty))
+    report("E3 each workflow has a job with a GCP login", not empty, len(WORKFLOWS) - len(empty), 5, ", ".join(empty))
 
 
 def main():

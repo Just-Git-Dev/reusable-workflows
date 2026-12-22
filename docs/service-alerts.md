@@ -79,9 +79,36 @@ with no logs.
 | `channel_file` | `infra/alerts/email-channel.yaml` | Notification channel, same format as bootstrap-alerts. |
 | `dry_run` | `true` | Plan only. Pass `false` (or an expression) to apply. |
 | `force_update` | `false` | Rewrite every managed policy even if its spec is unchanged, to reset hand edits reported as drift. |
+| `environment` | `''` | The calling repo's GitHub environment the job runs in. Empty = no environment (existing callers unchanged); see [Running in an environment](#running-in-an-environment). |
 
 Outputs: `policies_rendered`, `policies_created`, `policies_updated`, `policies_unchanged`,
 `policies_drifted`, `spec_hash`. Under `dry_run` the counts are the plan.
+
+### Running in an environment
+
+A consumer that binds its GCP Workload Identity Federation to a main-only GitHub environment passes
+`environment: <name>`. A caller job that `uses:` this workflow cannot declare `environment:` itself,
+so the called job does: it is applied as the job-level `environment:` of the job that authenticates
+to GCP, and is no environment at all when the input is empty (existing callers unchanged). With an
+environment the OIDC subject becomes `repo:<owner>/<repo>:environment:<name>` (not
+`...:ref:refs/heads/<branch>`), so the consumer's WIF binding (`principalSet` / attribute condition)
+must match that subject. The environment must exist in the calling repo, and its deployment-branch
+policy applies to the run. Create the environment and its branch rule **before** a job names it:
+GitHub creates a missing environment on first use, with no rule, so it would then accept every branch.
+
+**Secrets and variables of the environment.** This workflow declares no secret, so none has to reach it.
+A variable written as `${{ vars.X }}` under `with:` is read in the calling job, which is in no
+environment, so it gives the repository's or organisation's variable, or nothing. An environment-only
+value for `wif_provider` or `service_account` does not arrive.
+
+**Pull requests.** A run from a pull request cannot enter an environment that allows only `main`.
+`dry_run` does not help: this workflow has one job, and it signs in to Google under `dry_run` too,
+for the live-data check, the query execution and the plan. No input skips the sign-in. So a caller that
+also runs on pull requests (as in the [copy-paste example](#copy-paste-plan-on-prs-apply-on-main))
+limits this job to `main` (for example `if: github.ref == 'refs/heads/main'`) and gives pull requests
+a second job without a sign-in for their checks. [validate-alerts](validate-alerts.md) without
+`gcp_project` runs its offline lint without Google, but only on policy files already in your repo: it
+does not render or check an AlertSpec.
 
 ## IAM
 
