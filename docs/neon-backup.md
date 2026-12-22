@@ -35,6 +35,30 @@ Both formats emit a `MANIFEST.txt` (reason, timestamp, table count, sha256).
 | `name_prefix` | no | `db` | artifact and file name prefix |
 | `reason` | no | `''` | free-text note recorded in `MANIFEST.txt` |
 | `retention_days` | no | `30` | artifact retention |
+| `environment` | no | `''` | the calling repo's GitHub environment the job runs in. Empty = no environment (existing callers unchanged); see [Running in an environment](#running-in-an-environment) |
+
+### Running in an environment
+
+A consumer that binds its GCP Workload Identity Federation to a main-only GitHub environment passes
+`environment: <name>`. A caller job that `uses:` this workflow cannot declare `environment:` itself,
+so the called job does: it is applied as the job-level `environment:` of the `backup` job, which
+authenticates to GCP, and is no environment at all when the input is empty (existing callers
+unchanged). With an environment the OIDC subject becomes `repo:<owner>/<repo>:environment:<name>`
+(not `...:ref:refs/heads/<branch>`), so the consumer's WIF binding (`principalSet` / attribute
+condition) must match that subject. The environment must exist in the calling repo, and its
+deployment-branch policy applies to the run. Create the environment and its branch rule **before** a
+job names it: GitHub creates a missing environment on first use, with no rule, so it would then accept
+every branch.
+
+**Secrets and variables of the environment.** This workflow declares no `workflow_call` secret, so no
+GitHub secret is passed to it and an environment secret changes nothing. The database password is read
+from Secret Manager by `service_account`, after the sign-in, so that account's trust must accept the
+environment subject. A variable written as `${{ vars.X }}` under `with:` is read in the calling job,
+which is in no environment, so it gives the repository's or organisation's variable, or nothing (see
+the table in [deploy-cloud-run](deploy-cloud-run.md#secrets-and-variables-of-the-environment)). An
+environment-only value for `wif_provider`, `service_account` or any `db_*` input does not arrive,
+so keep the `vars` in the example below at repository or organisation level.
+
 
 ## Outputs
 

@@ -107,7 +107,7 @@ for the live-data check, the query execution and the plan. No input skips the si
 also runs on pull requests (as in the [copy-paste example](#copy-paste-plan-on-prs-apply-on-main))
 limits this job to `main` (for example `if: github.ref == 'refs/heads/main'`) and gives pull requests
 a second job without a sign-in for their checks. [validate-alerts](validate-alerts.md) without
-`gcp_project` runs its offline lint without Google, but only on policy files already in your repo: it
+`gcp_project` (and with no `environment`) runs its offline lint without Google, but only on policy files already in your repo: it
 does not render or check an AlertSpec.
 
 ## IAM

@@ -95,6 +95,33 @@ past is a gate someone disables.
 | `wif_provider` | no | `''` | required when `gcp_project` is set |
 | `service_account` | no | `''` | required when `gcp_project` is set |
 | `policies_artifact` | no | `''` | name of an Actions artifact holding rendered policy files + the channel file; when set it replaces `alerts_dir` as the source, downloaded to `.alertgen-policies` (a download failure fails the job) |
+| `environment` | no | `''` | the calling repo's GitHub environment the job runs in. Empty = no environment (existing callers unchanged); see [Running in an environment](#running-in-an-environment) |
+
+### Running in an environment
+
+A consumer that binds its GCP Workload Identity Federation to a main-only GitHub environment passes
+`environment: <name>`. A caller job that `uses:` this workflow cannot declare `environment:` itself,
+so the called job does: it is applied as the job-level `environment:` of the `validate` job, which
+authenticates to GCP, and is no environment at all when the input is empty (existing callers
+unchanged). With an environment the OIDC subject becomes `repo:<owner>/<repo>:environment:<name>`
+(not `...:ref:refs/heads/<branch>`), so the consumer's WIF binding (`principalSet` / attribute
+condition) must match that subject. The environment must exist in the calling repo, and its
+deployment-branch policy applies to the run. Create the environment and its branch rule **before** a
+job names it: GitHub creates a missing environment on first use, with no rule, so it would then accept
+every branch.
+
+**Secrets and variables of the environment.** This workflow declares no secret, so none has to reach it.
+A variable written as `${{ vars.X }}` under `with:` is read in the calling job, which is in no
+environment, so it gives the repository's or organisation's variable, or nothing (see the table in
+[deploy-cloud-run](deploy-cloud-run.md#secrets-and-variables-of-the-environment)). An environment-only
+value for `wif_provider`, `service_account` or `gcp_project` does not arrive.
+
+**Offline lint runs.** The environment belongs to the job, not to the sign-in: with `environment` set
+and `gcp_project` empty, the job still enters the environment and its branch rule still applies,
+although nothing signs in to Google. A run from a pull request cannot enter an environment that allows
+only `main`, so for the offline lint on a pull request pass no `environment`. The query execution
+(layer 2) signs in, so it cannot use a main-only environment from a pull request.
+
 
 ## Outputs
 
