@@ -775,6 +775,10 @@ parts of phases 5 and 6; 7 limits phase 7; 8 and 9 block nothing and close the t
      checks do without one.
 6. **A fact (blocks the people part of phases 5 and 6):** does the group exist on the owner's domain,
    and can the owner's present account be a member? If not, O1 comes first.
+   - **ANSWERED 2026-12-22: not known, so the plan takes the group as missing.** O1 is a required owner
+     step before any people line moves to the group: look for the group, create it if it is not there,
+     allow members from outside the domain if the owner's account is outside it, add the people, and
+     prove one log read through the group before the old `user:` line is removed.
 7. **Expiry for an account that a service runs as (limits phase 7).** Example: a custom account on a
    Cloud Run job that publishes to a topic: no sign-in to expire, and the topic takes no condition.
    - A: not allowed; a custom account is a sign-in account, and a runtime need becomes a standard
