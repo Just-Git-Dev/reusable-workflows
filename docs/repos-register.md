@@ -25,6 +25,7 @@ here. Nothing on this page is implemented until that page exists.
 10. [Minimal caller](#10-minimal-caller)
 11. [Branch protection — not supported yet](#11-branch-protection--not-supported-yet)
 12. [The opt-in mode `accounts: project-owned`](#12-the-opt-in-mode-accounts-project-owned) (added in v8.2.0)
+13. [Test sign-in accounts (`test_signin`)](#13-test-sign-in-accounts-test_signin) (added in v8.5.0)
 
 Sections 1 to 11 describe the default layout. A register that sets `defaults.accounts: project-owned`
 follows section 12 wherever the two differ.
@@ -99,6 +100,7 @@ repos:
 | `defaults.accounts` | F1, F5, F6, F7, F8, env-up | added in v8.2.0: `project-owned`, or absent (today's layout) ([§12](#12-the-opt-in-mode-accounts-project-owned)) |
 | `repos[].deploys[].also_deployed_by` | F7, env-up | added in v8.2.0, only in `accounts: project-owned`: shared deploy accounts that may also act as `<d>-run` |
 | `repos[].deploys[].invokers` | F7, env-up | added in v8.2.0, only in `accounts: project-owned`: service accounts that may call this service |
+| `repos[].deploys[].test_signin` | F1, F5, F6, F7 (validation), F8, env-up | added in v8.5.0, only in `accounts: project-owned`: derives the account `<d>-tester` ([§13](#13-test-sign-in-accounts-test_signin)) |
 | `repos[].environments` | F9 environments | GitHub deployment environments of this repo and their branch/tag policy ([§6](#6-features-f1-f9-each-works-alone)); no secrets, no reviewers |
 | `repos[].kind` | nobody yet | inventory only |
 
@@ -145,7 +147,9 @@ F1 validates against it; every planner validates the parts it reads before plann
       `runtime_service_account` is optional and **derived**: the runtime SA is always
       `<cloud_run>-run`; a value that is present must equal it, or F7 exits `1`.
       `env_secret` is optional and must be the boolean `true` when present (F8; the secret name
-      `<cloud_run>-env` is derived, so a string such as `web-env` is refused). `public` is optional
+      `<cloud_run>-env` is derived, so a string such as `web-env` is refused). `test_signin` (added
+      in v8.5.0, only in `accounts: project-owned`) is `{repo, environment}` with an optional
+      `retire: true` ([§13](#13-test-sign-in-accounts-test_signin)). `public` is optional
       and must be the boolean `true` when present (F7); a private service omits the key. A `cloud_run` name
       may appear under only one repo (a deployable belongs to exactly one repo; F1-F9 refuse a
       register that lists it twice);
@@ -189,7 +193,9 @@ a repo inherits it. A repo moves to `enforce` only by a reviewed register change
 repo: one repo can be enforced while the rest are reported.
 
 F1 has no mode (it writes nothing). F6 has no repo, so it reads `defaults.mode` (an SA entry may
-carry its own `mode`, same enum).
+carry its own `mode`, same enum). A derived test sign-in account (`<d>-tester`, [§13](#13-test-sign-in-accounts-test_signin),
+added in v8.5.0) has no entry of its own: in F5, F6 and F8 its mode is that of the repo whose
+`deploys` holds the `test_signin` key (that repo's `mode`, else `defaults.mode`, else `report`).
 
 ## 5. The NEVER list
 
@@ -206,8 +212,11 @@ No feature, in any mode, ever:
 7. **grants a project-level IAM role** (only resource-level bindings: on one SA, one Cloud Run
    service, one Artifact Registry repository, one `<d>-env` secret; project-level grants are the
    access-provisioning owner's, done by a human config change);
-8. removes or changes a binding it did not add — F5 only ever **adds**
-   `roles/iam.workloadIdentityUser` principalSets; it never removes one;
+8. removes or changes a binding it did not add — F5 **adds**
+   `roles/iam.workloadIdentityUser` principalSets and never removes one. The one exception (added in
+   v8.5.0) is the sign-in line of a test sign-in account, `<d>-tester`: F5 removes a retired or
+   replaced line, and F8 removes a retired tester's reader line without `prune`
+   ([§13](#13-test-sign-in-accounts-test_signin));
 9. **writes the policy of, or creates or edits, a service account that is not the project's own.**
    One writer per service-account policy (owner ruling 21): the NAME says who writes it. A
    `^[a-z][a-z0-9-]*-deployer$` account is the project's (F5 links it, F6 creates and updates it);
@@ -219,8 +228,9 @@ No feature, in any mode, ever:
    This is a mistake-guard, not a barrier: `repo-admin` can still write project-wide, and the exact
    audit on the access-provisioning side is what detects a breach. In `accounts: project-owned`
    (added in v8.2.0) the project also owns `<d>-run`, and the marker, not the name alone, says who
-   owns an account ([§12](#12-the-opt-in-mode-accounts-project-owned)); there is still one writer per
-   policy;
+   owns an account ([§12](#12-the-opt-in-mode-accounts-project-owned)), and `<d>-tester` of a
+   service with `test_signin` is the project's too ([§13](#13-test-sign-in-accounts-test_signin));
+   there is still one writer per policy;
 10. **changes the visibility of an existing repository, in either direction** (F3 reports a
     difference and never writes it, in `report` and `enforce` mode alike; a human flips it in
     GitHub). Making a public repository private cannot be undone: stars and watchers are lost.
@@ -307,7 +317,8 @@ Inputs: the GCP project id and number, pool id, the `repo-admin` SA email and th
 The SA must already exist — a missing SA is an error (F5 never creates one; that is F6). The
 ORG-level pool and provider are set up once by the access-provisioning owner and are never
 touched here; the provider's condition limits every link to repos of the same org.
-**A repo links only its own deployers** ([§5](#5-the-never-list), item 9): repo R may link only
+**From `gcp.service_accounts` a repo links only its own deployers** (the one other sign-in link is a
+test sign-in account, [§13](#13-test-sign-in-accounts-test_signin)) ([§5](#5-the-never-list), item 9): repo R may link only
 `<d>-deployer` for a `cloud_run: <d>` in R's own `deploys:`. Anything else makes the planner exit `1`
 with no plan at all (not a partial one), in report and enforce mode alike: `github-releaser`
 gives `error: <repo>: github-releaser is not a project SA: ask JGD (wif_repos) ...`, and another
@@ -391,7 +402,7 @@ missing `<d>-deployer` is `error: <repo>: ... run F6 first` (exit `1`, no plan a
 `<d>-run` is `needs-jgd` and nothing else for that deployable; a missing secret is `create-secret`
 (empty, no version); an existing one is `adopt`ed (never recreated, versions never read); a missing
 policy line is `add-secret-binding`; a line that is not wanted is `drift{would:
-"remove-secret-binding"}`, written only in `enforce` with `--prune`. **F8 never** deletes a secret,
+"remove-secret-binding"}`, written only in `enforce` with `--prune` (except a retired tester's line). An entry with `test_signin` adds `<d>-tester` → `secretAccessor` to the desired policy ([§13](#13-test-sign-in-accounts-test_signin)). **F8 never** deletes a secret,
 adds/reads/disables/destroys a version, touches a secret that is not `<d>-env` for a registered `d`,
 or binds any other role. `env_secret` must be boolean `true`: a name is derived, never chosen.
 
@@ -635,6 +646,7 @@ partial plan:** one error refuses the whole run.
 | `skip` | `{"reason": string}` — e.g. `"exists"`, `"rename already done"` |
 | `drift` | `{"would": <write verb>, ...that verb's details}` — a difference in `report` mode; and in ANY mode: (F3) every `visibility` difference, because visibility is never written, and (F7) `would: "remove-public-invoker"` for a public service whose entry has no `public: true`, because F7 never removes a grant |
 | `unsupported` | `{"key": string, "reason": string}` — something this org, plan or feature cannot honour: branch protection, (F3) `key: "secret_scanning"` when the live repo does not return its `security_and_analysis` status (cannot-verify), or (F7) `key: "gke"`, a `deploys` entry the feature does not act on |
+| `retired-account` | `{"service_account": string, "description": string}` (the short name; the live description, marker included), the shape of `unregistered-account`. F6, added in v8.5.0: a marked `<d>-tester` whose entry says `retire: true` and whose account still exists ([§13](#13-test-sign-in-accounts-test_signin)). Reported in both modes, never changed or deleted. It is a run warning and never fails a run, a `report_only` run included ([§12.8](#128-report_only-and-the-weekly-run)) |
 | `unregistered-binding` | `{"service_account": string, "role": string, "member": string}` — F5: a binding on a registered SA that the register does not list; reported, never removed |
 | `needs-jgd` | `{"resource_type": "iam.serviceAccount", "resource": string, "role": "roles/iam.serviceAccountUser", "member": string, "needs": string}` — F7: a line on the runtime SA `<d>-run`'s policy that the access-provisioning side must declare (`deployed_by: <d>-deployer`, or `act_as: repo-admin` while a service is still to be created); reported in both modes, never written. F8 uses the same verb for a missing runtime SA, with `{"resource_type": "iam.serviceAccount", "resource": "<d>-run@<project>...", "needs": "service account <d>-run"}` (no `role`/`member`) |
 | `unmanaged-environment` | `{"environment": string}` — F9: an environment exists on a registered repo and the register does not list it; reported in both modes, never changed or deleted |
@@ -650,12 +662,13 @@ partial plan:** one error refuses the whole run.
 | `settings` | `update-repo` | `{"field": string, "from": any, "to": any}` — one action per differing field |
 | `variables` | `set-variable` | `{"name": string, "from": string\|null, "to": string}` — `from: null` = create |
 | `wif-link` | `add-wif-binding` | `{"service_account": string, "role": "roles/iam.workloadIdentityUser", "member": string}` |
+| `wif-link` | `remove-wif-binding` | same fields; added in v8.5.0, only for a test sign-in account's own sign-in line ([§13](#13-test-sign-in-accounts-test_signin)) |
 | `service-accounts` | `create-service-account` | `{"name": string, "display_name": string, "description": string}` |
 | `service-accounts` | `update-service-account` | `{"name": string, "field": "description"\|"display_name", "from": string, "to": string}` |
 | `deploy-scope` | `create-service` | `{"service": string, "region": string, "runtime_service_account": string (derived `<service>-run`), "image": "placeholder"}` |
 | `deploy-scope` | `add-resource-binding` | `{"resource_type": "run.service"\|"artifactregistry.repository", "resource": string, "role": string, "member": string}`; a `run.service` binding adds `"region": string` (from the register). `member` is a `serviceAccount:` except for one shape: `public: true` gives `run.service` + `roles/run.invoker` + `"allUsers"`; the apply refuses every other non-SA member |
 | `secrets` | `create-secret` | `{"secret": string (`<d>-env`), "labels": {"managed-by": "repos-secrets", "deployable": string}}` |
-| `secrets` | `add-secret-binding` | `{"secret": string, "role": one of the four F8 roles, "member": "serviceAccount:<d>-run@..." or "serviceAccount:<d>-deployer@..."}` |
+| `secrets` | `add-secret-binding` | `{"secret": string, "role": one of the four F8 roles, "member": "serviceAccount:<d>-run@..." or "serviceAccount:<d>-deployer@..."}`; also `<d>-tester` (added in v8.5.0) |
 | `environments` | `create-environment` | `{"environment": string}` — created with custom deployment policies on; its policies follow as `add-branch-policy` actions |
 | `environments` | `add-branch-policy` | `{"environment": string, "name": string, "type": "branch"\|"tag"}` |
 | `environments` | `remove-branch-policy` | same fields; a policy on a listed environment that the register does not list. In `report` a `drift` with `would: "remove-branch-policy"` |
@@ -817,6 +830,7 @@ which changes what is written:
 | On `<d>-deployer` | F5 (login link) | F5 (login link) |
 | On `<d>-run` | access side | F7 (who may act as it) |
 | On the Cloud Run service | F7; callers other than `allUsers`: access side | F7, callers included |
+| On `<d>-tester` (added in v8.5.0) | refused | F5 (sign-in line) |
 | On the secret `<d>-env` | F8 | F8 |
 
 Ruling 21 ("one writer per service-account policy") stands. What changes is who the writer of
@@ -904,7 +918,7 @@ planner repeats the check. The schema states the types too. Names match the whol
 |---|---|---|
 | 1 | `defaults.accounts` is present and is not exactly `project-owned` | `defaults.accounts must be project-owned (omit the key for the default layout)` |
 | 2 | `also_deployed_by` or `invokers` while the mode is off | `deploys[i].<key> needs defaults.accounts: project-owned` |
-| 3 | either key on an entry without `cloud_run` | `deploys[i].<key> belongs to a cloud_run entry` |
+| 3 | either key, or (added in v8.5.0) `test_signin`, on an entry without `cloud_run` | `deploys[i].<key> belongs to a cloud_run entry` |
 | 4 | either key is not a non-empty list of unique names matching the account pattern. `allUsers`, `allAuthenticatedUsers`, an email and a `serviceAccount:` prefix all fail here | `deploys[i].<key> holds <value>: want a non-empty list of unique short service account names`; for `allUsers` and `allAuthenticatedUsers` add ` (public: true is the only way to let anyone call a service)` |
 | 5 | `also_deployed_by` holds `repo-admin`, or a name ending `-run` or `-deployer` | `deploys[i].also_deployed_by holds <name>: name only a shared deploy account the access-provisioning side declares` |
 | 6 | `public: true` and `invokers` on one entry | `deploys[i] has both public: true and invokers: anyone may already call a public service, drop one` |
@@ -913,8 +927,29 @@ planner repeats the check. The schema states the types too. Names match the whol
 | 9 | a `service_accounts` description over 240 bytes in UTF-8 | `description is <n> bytes, the limit is 240 in accounts: project-owned (Google allows 256 and the marker takes 16)` |
 | 10 | a description that starts with `[project-owned]` | `description must not start with [project-owned]: F6 adds the marker` |
 | 11 | an `invokers` name ending `-run` or `-deployer` that is not in `service_accounts` | `deploys[i].invokers holds <name>, which is not in service_accounts` |
+| 12 | `test_signin` that is not an object with exactly `repo` and `environment` (and optionally `retire`), or whose `repo` fails the repo-name pattern, or whose `environment` fails `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$` | `deploys[i].test_signin holds <json>: want {repo: <a repo of this org>, environment: <its GitHub Environment>}` |
+| 13 | `test_signin` on an entry without `env_secret: true` | `deploys[i].test_signin needs env_secret: true: the account exists only to read <d>-env` |
+| 14 | `retire` present and not the boolean `true` | `deploys[i].test_signin.retire must be true (omit the key for a live account)` |
+| 15 | `<d>-tester` shorter than 6 or longer than 30 characters | `<d>-tester is <n> characters; a derived account id must be 6-30` |
+| 16 | the subject `repo:<org>/<repo>:environment:<env>` over 127 bytes | `the sign-in subject is <n> bytes, Google allows 127: shorten the Environment name` |
+| 17 | a name ending `-tester` in `service_accounts` or in a repo's `gcp.service_accounts` | `<name> is a standard account, derived from test_signin; remove this line` |
+| 18 | `also_deployed_by` or `invokers` holding a name that ends `-tester` | `deploys[i].<key> holds <name>: a test sign-in account reads one secret and nothing else` |
+| 19 | a second `test_signin` for one `cloud_run` name, in any other entry of the register, the same value or not (with two regions, one entry carries the key) | `deploys[i].test_signin is a second one for <d>, which deploys[j] already has: keep the key on one entry` |
 
-Rules 3 to 11 are judged only in the mode. Every broken rule is listed, not only the first: in the
+Rules 12 to 19 were added in v8.5.0. Rules 2 and 3 cover `test_signin` too:
+`deploys[i].test_signin needs defaults.accounts: project-owned` and
+`deploys[i].test_signin belongs to a cloud_run entry`. Rule 4 does not judge `test_signin`: rule 12
+checks its shape. On an entry without `cloud_run`, rules 12 and 14 still run and rules 13, 15 and 16
+are skipped, because they need `<d>`.
+
+In rule 17 `<who>` is the account name for a line under `service_accounts` (as in rules 8 to 10),
+and the repo name for a line under that repo's `gcp.service_accounts`:
+`error: api-tester: api-tester is a standard account, derived from test_signin; remove this line` and
+`error: api: api-tester is a standard account, derived from test_signin; remove this line`. Within the
+rule the `service_accounts` lines come first, then the repos in register order. A `<d>-tester` under
+`service_accounts` breaks rule 17, and also rule 8 when no entry derives it.
+
+Rules 3 to 19 are judged only in the mode. Every broken rule is listed, not only the first: in the
 table's order, and within one rule in register order. Four details:
 
 - **Rule 1 broken:** rule 2 is not judged then, so a mistyped value gives one line, not one per key.
@@ -950,7 +985,9 @@ In code, all in `scripts/repos_protected.py`:
 - `PROJECT_OWNED_MARKER`, the constant, and `is_marked(description)`, a plain "starts with" test
   (`False` for anything that is not a string). In a shell pattern `[` opens a character class, so env-up's scripts must quote the marker.
 - `is_project_owned_name(name, deployables)`: true for `<d>-run` and `<d>-deployer` of a registered
-  `<d>`. Only F6 and the validator use it, and only in the mode.
+  `<d>`, and (added in v8.5.0) for `<d>-tester` of a `<d>` whose entry has `test_signin`. Only F6 and
+  the validator use it, and only in the mode. `repos_plan.py --owned-names` includes the testers that
+  are not retired (F6 never writes to a retired one).
 - **`is_project_sa` does not change.** It stays "ends in `-deployer`". F5 relies on it to refuse
   `<d>-run`; widening it would remove that guard from every register, also those without the key.
 
@@ -964,7 +1001,10 @@ In code, all in `scripts/repos_protected.py`:
 
 ### 12.4 Live state and plan shapes in the mode
 
-Only these shapes change, and only in the mode.
+Only these shapes change, and only in the mode. Test sign-in accounts (added in v8.5.0) add the
+verb `remove-wif-binding` (F5; in `report` a `drift` with `would: "remove-wif-binding"`) and the
+entry `retired-account` (F6), and F8 may plan `remove-secret-binding` for a retired tester without
+`--prune` ([§13](#13-test-sign-in-accounts-test_signin)).
 
 | Feature | Live state adds | Plan adds |
 |---|---|---|
@@ -1075,13 +1115,15 @@ messages:
 
 | Refusal | `<email>` | `<reason>` |
 |---|---|---|
-| W1, the account's name ends in `-run` or `-deployer` | the account | `the account is not found (has F6 created it?)` |
+| W1, the account's name ends in `-run`, `-deployer` or (added in v8.5.0) `-tester` | the account | `the account is not found (has F6 created it?)` |
 | W1, any other name | the account | `the account is not found (the access-provisioning side declares it)` |
 | W1, any name, when the command's last text holds `may not exist` | the account | `the account is not found (has F6 created it?), or repo-admin lacks the permission for this call` |
 | W2 | the member | `the member is not known yet` |
 | W3 | `<d>-run` | `repo-admin may not act as it yet` |
 
 The third row comes before the first two. It never applies to the account list, which gives no such text.
+A live `<d>-tester` is a wanted name in F5 and F8, so it is waited for like the others and gets the
+first row's reason. A retired one (`retire: true`) is never waited for.
 
 When several accounts are missing, the fetch step prints one progress line a minute for each, and one
 final line for each, in the order they were asked for. In a normal run this is how a really missing
@@ -1208,7 +1250,7 @@ changes.**
 | F6 | `iam.serviceAccounts.create` | `roles/iam.serviceAccountCreator` |
 | F6 | `iam.serviceAccounts.update` | `repoAdmin` |
 | F5, F6, F7, F8, env-up: list the accounts | `iam.serviceAccounts.list` | `roles/iam.serviceAccountCreator` |
-| F5: login link; F7: act-as lines | `iam.serviceAccounts.getIamPolicy`, `setIamPolicy` | `repoAdmin` |
+| F5: login link (also adding and removing a tester's sign-in line); F7: act-as lines | `iam.serviceAccounts.getIamPolicy`, `setIamPolicy` | `repoAdmin` |
 | F7: create a service | `run.services.create`, `get`, `run.operations.get` | `repoAdmin` |
 | F7: create a service | `iam.serviceAccounts.actAs` on `<d>-run` | **neither role**: the act-as line F7 writes for `repo-admin` on that one account, just before (the reason for W3) |
 | F7: `run.developer`, `public`, `invokers` | `run.services.getIamPolicy`, `setIamPolicy` | `repoAdmin` |
@@ -1242,6 +1284,7 @@ changes.**
 > Added in v8.2.0, on F5, F6, F7 and F8. Unset or `false` = today's behaviour.
 
 In the mode the access side no longer reads the policies of `<d>-run`, `<d>-deployer` and `<d>-env`.
+F5 also reads the policy of every marked `<d>-tester` ([§13](#13-test-sign-in-accounts-test_signin)).
 A weekly `report_only` run of all four features takes over that check. Example: someone gives a person
 `roles/iam.serviceAccountTokenCreator` on `payments-api-run`; the next weekly run fails and names the
 line.
@@ -1264,6 +1307,13 @@ line.
 The error is `::error::report_only: <D> difference(s), <X> extra`. **D** counts plan entries with the verb
 `drift`, so one account whose description and display name both differ counts as 2. **X** counts
 entries with the verb `unregistered-binding` or `unregistered-account`.
+
+`retired-account` (F6, added in v8.5.0) is counted in neither number and never fails the run: the
+owner chose that state. What a retired account can still do is counted by the other two jobs. F5
+reports each sign-in line left on it as `drift` (its own subject lines) or `unregistered-binding`
+(any other line), and F8 reports its reader line as `drift`. So the weekly run is red while a retired
+tester can still sign in or read the secret, and green once it holds nothing. F6's summary and its
+warning go on naming the account until a person deletes it.
 
 The summary's first line ends with the same two numbers, in a `report_only` run only. For F5, F7 and F8
 it is today's line with its last full stop replaced by
@@ -1395,3 +1445,161 @@ Numbered for the builders. "Off" cases run on the existing fixtures and expect t
 22. No sleep when an account is missing: one read, exit `1`.
 23. F6, off, with a marked live account: the warning of
     [repos-service-accounts.md](repos-service-accounts.md#report_only), exit unchanged.
+
+## 13. Test sign-in accounts (`test_signin`)
+
+> **Added in v8.5.0** (not released yet). Only in the mode of [§12](#12-the-opt-in-mode-accounts-project-owned).
+> Nothing here has been run against a real project.
+
+A test job often has to read the running service's configuration, for example to sign in to a
+staging copy. This kind gives it an account of its own that reads one secret and does nothing else.
+
+### 13.1 The key
+
+```yaml
+    deploys:
+      - cloud_run: api
+        region: europe-west1
+        env_secret: true
+        test_signin: {repo: project, environment: e2e}   # derives the account api-tester
+```
+
+`repo` is a repository of `org`. It need not be in the register. `environment` is the GitHub
+Environment of that repository whose jobs may sign in. The only other key is `retire: true`
+([§13.4](#134-switching-it-off)). The refusals are rules 2 and 12 to 19 of
+[§12.2](#122-keys-and-validator-rules). The account is not written under `service_accounts:`.
+
+### 13.2 What is made
+
+`<d>` is the entry's `cloud_run` name.
+
+| Part | Value | Writer | Read back by |
+|---|---|---|---|
+| account | `<d>-tester`, description `[project-owned] Test sign-in account of <d> (standard kind test_signin; derived by the register, do not edit)` | F6 | F6 |
+| sign-in | on the policy of `<d>-tester`, exactly one line: `roles/iam.workloadIdentityUser` for `principal://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/subject/repo:<org>/<repo>:environment:<env>` | F5 | F5; any other line is `unregistered-binding` |
+| secret | on `<d>-env`: `roles/secretmanager.secretAccessor` for `<d>-tester`, a third wanted principal | F8 | F8; any other line is `drift{would: remove-secret-binding}` |
+| branch or tag rule | the Environment's own rule in GitHub | F9 if the register it reads lists that repository and Environment; else a person | [env-up's verdict](env-up.md#the-verdict) |
+
+The account holds nothing else: no role on the service, the registry, another secret or the
+project. Rule 18 keeps it out of `also_deployed_by` and `invokers`. No IAM condition is written.
+
+**Mode.** One key, one mode: in F5, F6 and F8 a tester is planned in the mode of the repo whose
+`deploys` holds the key ([§4](#4-report-vs-enforce)). The sign-in repository plays no part in it,
+because it may not be in the register. So a repo in `report` gets no account, no sign-in line and
+no reader line, and each shows as `drift`.
+
+### 13.3 What each feature does
+
+| State | F6 | F5 | F8 | env-up verdict |
+|---|---|---|---|---|
+| live | creates and checks the account | keeps exactly the one sign-in line | adds and checks the reader line | V1 checks the account, V6 the Environment |
+| live or retired, an account of that name exists without the marker | refused: exit `1`, no plan | refused: exit `1`, no plan | refused: exit `1`, no plan | the doctor's B12 stops the run before anything is written |
+| `retire: true`, account exists | keeps it, `retired-account` | `remove-wif-binding` for its sign-in line | `remove-secret-binding` for its line, without `prune` | skips the pair |
+| `retire: true`, account already deleted | `in-sync`, creates nothing | `in-sync`, does not wait | `in-sync`, adds no line | skips the pair |
+| key removed first | `unregistered-account` | `unregistered-binding` for each line | `drift` for the reader line | nothing to check |
+| `repo` or `environment` changed | no change to the account | adds the new line, removes the old one | no change | checks the new pair |
+
+Removals are written only in `enforce`. In `report` they are `drift{would: ...}`. The pages have
+the detail: [F6](repos-service-accounts.md#test-sign-in-accounts),
+[F5](repos-wif-link.md#test-sign-in-accounts), [F8](repos-secrets.md#test-sign-in-accounts),
+[env-up](env-up.md#the-verdict).
+
+**Who creates the Environment.** F9 never acts on a repository that is not in the register. It
+depends on the sign-in repository:
+
+- **It is the repository that calls env-up.** List it with an `environments` entry, or make the
+  Environment by hand, as the `repo-admin` Environment is made
+  ([§9](#9-the-repo-admin-environment)). env-up reads its rule from GitHub.
+- **It is any other repository.** A hand-made Environment is not enough, because env-up cannot read
+  it. The register F9 reads must list that repository with that Environment under `environments`,
+  with `branches` or `tags`, and the repository must be in `enforce`. F9 then writes the rules, and
+  removes a rule that the list does not hold.
+
+Either way, no branch or tag rule may be made only of `*`, `?` and `/`, such as `*` or `**/*`. F9 accepts such a
+rule; the verdict refuses it for a sign-in Environment
+([env-up](env-up.md#the-sign-in-environment-check)).
+
+**It must exist with a
+branch or tag rule before any job names it.** A job that names a missing Environment makes GitHub
+create one with no rule, and then any branch of that repository can sign in as the tester.
+
+### 13.4 Switching it off
+
+Removing the key is not enough: F5 would have no line to remove and F8 removes nothing without
+`prune`.
+
+1. Set `retire: true` on the `test_signin` object and run. F5 removes the sign-in line. F8
+   removes the reader line, without the `prune` input. F6 keeps the account and lists it as
+   `retired-account`. Both apply steps accept such a removal only for an account that the Plan
+   step's own reading of the register marks retired.
+2. A person deletes the account. Then remove the key.
+3. If the key is removed first, nothing is hidden. F5 examines every marked account whose name
+   ends `-tester`, derived or not, and each line on a non-derived one is `unregistered-binding`.
+   F8 reports its reader line as `drift`. F6 reports `unregistered-account`. The weekly run fails
+   on all three.
+
+Retired and already deleted is a normal end state, not an error.
+
+### 13.5 How to use it
+
+1. Create the Environment in the sign-in repository, with a branch or tag rule first
+   ([§13.3](#133-what-each-feature-does)). **If that repository is not the one that calls env-up,**
+   do this before anything else is written: list it in the register F9 reads, with that Environment
+   under `environments` with `branches` or `tags`, in `enforce`. A hand-made Environment alone fails
+   the verdict, and only after F6, F5 and F8 have written. Put in the Environment every secret its
+   jobs read: an Environment secret kept only in another Environment reads as empty there.
+2. Add `test_signin` to the service's entry.
+3. In one change, move the `env-up` caller and the weekly `access-weekly` caller (and any direct
+   caller of F5 to F8) to the same version.
+4. Run env-up.
+5. In the test job set `environment: <env>` and `permissions: id-token: write`, and sign in with
+   your pool's provider as `<d>-tester@<project>.iam.gserviceaccount.com`. Then read `<d>-env`.
+
+If the job also checks out another repository with an App token, the App key must be readable in
+the new Environment. A read-only deploy key or a token that only reads that one repository is
+safer than copying the App key there.
+
+**An older version ignores the key in silence**, because unknown keys are ignored
+([§2](#2-the-register--reposyaml)). On an old pin F6 reports the tester as
+`unregistered-account`, F8 reports its line as `drift`, and F5 does not look. The account keeps
+working. So retire the tester first, then pin back.
+
+### 13.6 Limits
+
+- The tester reads the whole `<d>-env` value.
+- Google checks the repository and the Environment. GitHub, not Google, checks the branch or tag,
+  through the Environment's rule.
+- Whoever can push to a branch the rule allows can sign in. On an unprotected main that is every
+  writer of the repository.
+- GitHub says repositories created after 2026-07-15 use a subject that holds owner and repository
+  ids. For such a repository the sign-in fails closed. This is not verified.
+- Only a register in the mode can use the kind.
+- A branch or tag rule made only of `*`, `?` and `/` is refused. The verdict does not judge how broad a
+  rule with a literal character or a character class is.
+- The verdict reads at most 100 rules of an Environment; a list that is not whole is `CANNOT-VERIFY`.
+- For a repository other than the caller, the verdict cannot read GitHub. It passes only when the
+  register F9 read has the deploy register's `org`, lists the pair with no such rule, that
+  repository is in `enforce` there, and F9 ran in the same run
+  ([env-up](env-up.md#the-sign-in-environment-check)). It does not see a rule that a person removes
+  later.
+
+### 13.7 Settled details
+
+Settled on 2026-12-22, while phase 1 was built. Nothing here is open. Each row names the page that
+holds the exact texts.
+
+| Point | Answer | Where |
+|---|---|---|
+| Code of the verdict's Environment check | **V6**. V5 stays the check on F9's `changes` output | [env-up](env-up.md#the-sign-in-environment-check) |
+| Mode of a tester in F5, F6 and F8 | the mode of the repo whose `deploys` holds the key | [§13.2](#132-what-is-made), [§4](#4-report-vs-enforce) |
+| `retired-account` | `{"service_account", "description"}`; a warning, never a failure, also in a `report_only` run. F5 and F8 fail that run while the account still holds a line | [§8](#8-the-planner-action-list--the-contract), [§12.8](#128-report_only-and-the-weekly-run), [F6](repos-service-accounts.md#test-sign-in-accounts) |
+| A `<d>-tester` that exists without the marker | F6, F5 and F8 refuse it, live or retired, each with the text it already has for `<d>-run` and `<d>-deployer` | [F6](repos-service-accounts.md#test-sign-in-accounts), [F5](repos-wif-link.md#test-sign-in-accounts), [F8](repos-secrets.md#test-sign-in-accounts) |
+| A live tester that is missing | F5 and F8 wait for it (W1, reason "has F6 created it?"); a `report_only` run gives their "does not exist" errors | [§12.5](#125-waiting-for-a-new-account-or-grant-propagation), the two pages |
+| One service listed twice (two regions) | at most one entry carries `test_signin`: rule 19 refuses a second one, identical or not | [§12.2](#122-keys-and-validator-rules) |
+| `test_signin` on an entry without `cloud_run` | rule 3 | [§12.2](#122-keys-and-validator-rules) |
+| `<who>` of rule 17 | the account under `service_accounts`, the repo under `gcp.service_accounts` | [§12.2](#122-keys-and-validator-rules) |
+| Doctor B12 and verdict V1 | B12 covers every `<d>-tester`, live or retired. V1 covers the live ones | [env-up](env-up.md#the-verdict) |
+| F5's `owned.json` | a tester entry adds `"tester": true` and `"retired": true\|false` | [F5](repos-wif-link.md#test-sign-in-accounts) |
+| The file of F8's Plan step | `testers.json`: `{"testers": {"<d>": "live"\|"retired"}}` | [F8](repos-secrets.md#test-sign-in-accounts) |
+| F8's "two-principal" text | unchanged for a service without a live tester; "three-principal" only for a service with one | [F8](repos-secrets.md#test-sign-in-accounts) |
+| A failed read of an Environment, and a sign-in repository in `report` | `CANNOT-VERIFY`; and the verdict fails unless that repository is in `enforce` in the register F9 read | [env-up](env-up.md#the-sign-in-environment-check) |

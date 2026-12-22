@@ -109,9 +109,14 @@ if [ "$MODE" = project-owned ]; then
     PROBE_ERR="the account list is not a JSON object"
     cannot_verify B12 "the accounts of $P" "$CREATOR_FIX"
   fi
+  # the services with a test sign-in account, live or retired: F6 refuses an unmarked one of either
+  PAIRS="$(python3 "$HERE/register_facts.py" test-signin "${DEPLOY_REGISTER:-$REGISTER}" "$REGISTER")"
+  TESTERS=" $(printf '%s\n' "$PAIRS" | awk 'NF {print $1}' | tr '\n' ' ')"
   while read -r d _; do
     [ -n "$d" ] || continue
-    for name in "${d}-run" "${d}-deployer"; do
+    names="${d}-run ${d}-deployer"
+    case "$TESTERS" in *" $d "*) names="$names ${d}-tester" ;; esac
+    for name in $names; do
       printf '%s' "$ACCTS" | jq -e --arg n "$name" 'has($n)' > /dev/null || continue   # not in the list: F6 will create it
       printf '%s' "$ACCTS" | jq -e --arg n "$name" '.[$n].description | startswith("[project-owned] ")' > /dev/null \
         || fail B12 "\`$name\` already exists in \`$P\` and is not marked \`[project-owned]\`" "rename the service in the register, have the account's owner delete it first, or put the marker back if F6 made it. F6 never adopts an account"

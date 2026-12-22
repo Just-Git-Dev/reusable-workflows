@@ -127,6 +127,9 @@ zizmor was added to the gate with per-rule, per-file ignores in `zizmor.yml` (re
 
 ## Ready — new capability
 
+- [x] **Closed 2026-12-22 (DECISIONS "Test sign-in accounts"): register "tool accounts" became the `test_signin` kind, specified in `docs/repos-register.md` §13; phase 1 of `plans/2026-12-22-service-accounts.md` is built, not proven live.**
+
+- [ ] **`ensure-firebase-auth.yml` cannot turn a sign-in provider OFF** (found 2026-12-22, a consumer switching phone sign-in off): add an optional `disabled_providers` input that PATCHes the provider to disabled and fails if it is back on; backward-compatible minor release. Also add this trap to `docs/ensure-firebase-auth.md`: with `sms_allowed_regions` empty, a registered test phone number is refused too (HTTP 400 `OPERATION_NOT_ALLOWED : SMS unable to be sent until this region enabled by the app developer`, seen in a browser 2026-12-21; the dry run read back 10 test numbers and no regions), and allowing a region so test numbers work also allows real, billed SMS to that region. That Firebase checks the region before the test-number list is inferred; no Google doc states it. Parked behind the wave-tooling plan until the owner says otherwise. Size S.
 - [ ] **This repo's own `ci.yml` Docker Hub pulls** (`ci.yml:420,468,795,803`, and `buildx-live` at `:823`) still fail in a Docker Hub outage. Most are digest-pinned, so a mirror fallback would be exact there; `buildx-live` pulls `moby/buildkit:buildx-stable-1` by tag, and `hub-outage-live`'s healthy leg pulls three images by tag (`moby/buildkit:buildx-stable-1`, the `docker/dockerfile:1` frontend, `busybox:latest`), so a fallback is not exact for those. Size S.
 - [ ] **preconditions helper takes the token from the job's LAST login** (`actions/preconditions/check.sh`,
       `get_token`, `gcloud auth print-access-token`): env-up logs in twice in one job

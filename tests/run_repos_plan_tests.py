@@ -1276,6 +1276,231 @@ def mode_wait_helper_exists():
     assert (ROOT / "scripts" / "repos_wait.py").is_file()
 
 
+# ---------------------------------------------------------------- test_signin (§13; rules 2, 3 and 12-19 of §12.2)
+
+def ts_reg(ts=None, **keys):
+    """One service in the mode; `ts` is the entry's test_signin, `keys` set (None removes) other entry keys."""
+    dep = {"cloud_run": "api", "region": "europe-west1", "env_secret": True,
+           "test_signin": {"repo": "project", "environment": "e2e"} if ts is None else ts}
+    for k, v in keys.items():
+        if v is None:
+            dep.pop(k, None)
+        else:
+            dep[k] = v
+    return {"version": 1, "org": "Example-Org", "defaults": {"mode": "enforce", "accounts": "project-owned"},
+            "service_accounts": [{"name": "api-run", "description": "runtime"},
+                                 {"name": "api-deployer", "description": "deployer"}],
+            "repos": [{"name": "api", "deploys": [dep]}]}
+
+
+def fixture_lines(name, *want):
+    import yaml
+    path = FIX / name
+    expect_lines(yaml.safe_load(path.read_text()), *want)
+    err = refused("register", path)
+    assert err.splitlines() == list(want), f"{name}: F1 prints {err!r}"
+
+
+def ts_shape_line(shown):
+    return (f"error: api: deploys[0].test_signin holds {shown}: "
+            "want {repo: <a repo of this org>, environment: <its GitHub Environment>}")
+
+
+@case
+def signin_valid_fixture_passes_f1_and_the_validator():
+    import yaml
+    path = FIX / "testsignin-valid.yaml"
+    assert mode_errors(yaml.safe_load(path.read_text())) == []
+    assert [x["repo"] for x in plan("register", path)] == ["api", "ledger", "web"]
+
+
+@case
+def signin_rule2_key_without_the_mode():
+    r = ts_reg()
+    r["defaults"] = {"mode": "enforce"}
+    line = "error: api: deploys[0].test_signin needs defaults.accounts: project-owned"
+    expect_lines(r, line)
+    assert line in refused("register", r)
+
+
+@case
+def signin_rule3_entry_without_cloud_run():
+    r = ts_reg()
+    r["repos"][0]["deploys"].append({"gke": {"cluster": "a/b", "namespace": "ns", "workload": "w"},
+                                     "test_signin": {"repo": "project", "environment": "e2e"}})
+    expect_lines(r, "error: api: deploys[1].test_signin belongs to a cloud_run entry")
+    # rules 12 and 14 still run there; 13, 15 and 16 are skipped, they need <d>
+    r["repos"][0]["deploys"][1]["test_signin"] = {"repo": "project", "retire": "yes"}
+    expect_lines(r, "error: api: deploys[1].test_signin belongs to a cloud_run entry",
+                 'error: api: deploys[1].test_signin holds {"repo": "project", "retire": "yes"}: '
+                 "want {repo: <a repo of this org>, environment: <its GitHub Environment>}",
+                 "error: api: deploys[1].test_signin.retire must be true (omit the key for a live account)")
+
+
+@case
+def signin_rule12_fixture():
+    fixture_lines("testsignin-rule12.yaml", ts_shape_line('{"repo": "project"}'))
+
+
+@case
+def signin_rule12_every_wrong_shape_and_its_accepted_twin():
+    ok = {"repo": "project", "environment": "e2e"}
+    assert mode_errors(ts_reg(ok)) == []
+    for bad in (True, "e2e", [], {}, {"environment": "e2e"}, dict(ok, extra=1), dict(ok, repo=7),
+                dict(ok, repo="-x"), dict(ok, repo=".."), dict(ok, repo="org/project"), dict(ok, repo="project" + chr(10)),
+                dict(ok, environment=None), dict(ok, environment="-x"), dict(ok, environment="a b"),
+                dict(ok, environment="e2e" + chr(10)), dict(ok, environment="a" * 101), dict(ok, environment="a/b")):
+        got = mode_errors(ts_reg(bad))
+        assert got[:1] == [ts_shape_line(json.dumps(bad))], (bad, got)
+    r = ts_reg()
+    r["repos"][0]["deploys"][0]["test_signin"] = None
+    expect_lines(r, ts_shape_line("null"))
+    assert mode_errors(ts_reg(dict(ok, environment="a" * 79))) == []
+
+
+@case
+def signin_rule13_fixture_and_env_secret_must_be_true():
+    line = "error: api: deploys[0].test_signin needs env_secret: true: the account exists only to read api-env"
+    fixture_lines("testsignin-rule13.yaml", line)
+    for bad in (False, "true", 1):
+        assert line in mode_errors(ts_reg(env_secret=bad)), bad
+    expect_lines(ts_reg({"repo": "project", "environment": "e2e", "retire": True}, env_secret=None), line)
+
+
+@case
+def signin_rule14_fixture_retire_must_be_the_boolean_true():
+    line = "error: api: deploys[0].test_signin.retire must be true (omit the key for a live account)"
+    fixture_lines("testsignin-rule14.yaml", line)
+    for bad in (None, "true", 1, 0, []):
+        expect_lines(ts_reg({"repo": "project", "environment": "e2e", "retire": bad}), line)
+    assert mode_errors(ts_reg({"repo": "project", "environment": "e2e", "retire": True})) == []
+
+
+@case
+def signin_rule15_fixture_derived_id_length():
+    fixture_lines("testsignin-rule15.yaml", "error: api: a-service-name-of-24-chr-tester is 31 characters; "
+                                            "a derived account id must be 6-30")
+    r = ts_reg()                                        # the accepted twin: exactly 30
+    d = "a" * 23
+    r["repos"][0]["deploys"][0]["cloud_run"] = d
+    r["service_accounts"] = [{"name": f"{d}-run", "description": "x"}, {"name": f"{d}-deployer", "description": "x"}]
+    assert mode_errors(r) == []
+
+
+@case
+def signin_rule16_fixture_subject_bytes():
+    fixture_lines("testsignin-rule16.yaml", "error: api: the sign-in subject is 128 bytes, Google allows 127: "
+                                            "shorten the Environment name")
+    env = "e" * (127 - len("repo:Example-Org/project:environment:"))
+    assert mode_errors(ts_reg({"repo": "project", "environment": env})) == []
+
+
+@case
+def signin_rule17_fixture_tester_is_never_hand_listed():
+    text = "api-tester is a standard account, derived from test_signin; remove this line"
+    fixture_lines("testsignin-rule17.yaml", f"error: api-tester: {text}", f"error: api: {text}")
+    # no entry derives it: rule 8 too, and rule 17 comes after it
+    r = ts_reg()
+    del r["repos"][0]["deploys"][0]["test_signin"]
+    r["service_accounts"].append({"name": "api-tester", "description": "x"})
+    expect_lines(r, "error: api-tester: not the runtime or deploy account of a cloud_run in the register",
+                 f"error: api-tester: {text}")
+
+
+@case
+def signin_rule18_fixture_tester_gets_nothing_else():
+    tail = "a test sign-in account reads one secret and nothing else"
+    fixture_lines("testsignin-rule18.yaml", f"error: api: deploys[0].also_deployed_by holds api-tester: {tail}",
+                  f"error: api: deploys[0].invokers holds other-tester: {tail}")
+    assert mode_errors(ts_reg(also_deployed_by=["shared-releaser"], invokers=["tester-caller"])) == []
+
+
+@case
+def signin_rule19_one_test_signin_per_service():
+    line = ("error: api: deploys[1].test_signin is a second one for api, which deploys[0] already has: "
+            "keep the key on one entry")
+
+    def two(second):
+        r = ts_reg()
+        dep = {"cloud_run": "api", "region": "us-central1", "env_secret": True}
+        if second is not None:
+            dep["test_signin"] = second
+        r["repos"][0]["deploys"].append(dep)
+        return r
+    for second in ({"repo": "project", "environment": "e2e"}, {"repo": "other", "environment": "stage"},
+                   {"repo": "project", "environment": "e2e", "retire": True}):
+        expect_lines(two(second), line)
+        assert refused("register", two(second)).splitlines() == [line]
+    assert mode_errors(two(None)) == []                  # two regions, one entry carries the key
+    plan("register", two(None))
+
+
+@case
+def signin_rule4_does_not_judge_test_signin():
+    got = mode_errors(ts_reg(["x"]))
+    assert got == [ts_shape_line('["x"]')], got
+
+
+@case
+def signin_odd_shapes_never_crash_the_validator():
+    import datetime
+    for ts in ({datetime.date(2026, 1, 1): 1}, {"repo": ["a"], "environment": {"b": 1}},
+               {"repo": "project", "environment": chr(0xd800)}):
+        assert mode_errors(ts_reg(ts)), ts
+    r = ts_reg()
+    r["org"] = 7
+    r["repos"][0]["deploys"][0]["cloud_run"] = ""
+    mode_errors(r)
+
+
+@case
+def signin_project_owned_name_accepts_tester_only_with_test_signin():
+    import repos_protected as rp
+    assert rp.is_project_owned_name("api-tester", {"api", "web"}) is False
+    assert rp.is_project_owned_name("api-tester", {"api", "web"}, {"api"}) is True
+    assert rp.is_project_owned_name("web-tester", {"api", "web"}, {"api"}) is False
+    assert rp.is_project_owned_name("api-run", {"api"}, {"api"}) is True
+    assert rp.is_project_sa("api-tester") is False
+
+
+@case
+def signin_owned_names_lists_live_testers_and_leaves_out_retired_ones():
+    p = subprocess.run([sys.executable, str(ROOT / "scripts" / "repos_plan.py"), "--owned-names",
+                        "--register", str(FIX / "testsignin-valid.yaml")], capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == {"names": ["api-deployer", "api-run", "api-tester", "ledger-deployer",
+                                              "ledger-run", "web-deployer", "web-run"]}, p.stdout
+
+
+@case
+def signin_schema_states_the_key():
+    import jsonschema
+    s = _schema()
+    assert s["$defs"]["deploy"]["oneOf"][0]["properties"].get("test_signin"), "schema has no test_signin"
+    v = jsonschema.Draft202012Validator(s)
+    assert not list(v.iter_errors(ts_reg({"repo": "project", "environment": "e2e", "retire": True})))
+    for bad in ("x", {"repo": "project"}, {"repo": "project", "environment": "e2e", "extra": 1},
+                {"repo": "project", "environment": "e2e", "retire": False}, {"repo": "-x", "environment": "e2e"}):
+        assert list(v.iter_errors(ts_reg(bad))), bad
+
+
+@case
+def signin_doc_example_of_section_13_passes_schema_and_validator():
+    import re
+    import textwrap
+    import jsonschema
+    import yaml
+    doc = (ROOT / "docs" / "repos-register.md").read_text()
+    section = doc[doc.index(chr(10) + "## 13. Test sign-in accounts"):]
+    block = re.search("```yaml(.*?)```", section, re.S).group(1)
+    r = ts_reg()
+    r["repos"][0]["deploys"] = yaml.safe_load(textwrap.dedent(block))["deploys"]
+    assert "test_signin" in r["repos"][0]["deploys"][0]
+    assert not list(jsonschema.Draft202012Validator(_schema()).iter_errors(r))
+    assert mode_errors(r) == []
+    plan("register", r)
+
+
 # ---------------------------------------------------------------- runner
 
 def main():

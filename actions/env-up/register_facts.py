@@ -17,10 +17,20 @@ Three read-only commands for the mode `accounts: project-owned` (docs/env-up.md 
       the sorted unique names in also_deployed_by and invokers that do not end in -run or -deployer
       (the shared accounts the access side declares)
 
+Two more for the test sign-in accounts (`test_signin`, docs/env-up.md "The sign-in Environment check"):
+  register_facts.py test-signin <deploy-register> <environment-register>
+      one "<d> <repo> <environment> <live|retired> <listed 1|0> <mode> <match-all>" line per entry with `test_signin`;
+      `listed`, `mode` and `match-all` are the environment register's; `mode` is `-` when it does not hold <repo>,
+      `match-all` is `<branch|tag>:<name>`, the first rule of only `*`, `?` and `/` listed for the Environment, else `-`
+  register_facts.py org <register>
+      prints the register's `org`
+
 Mode resolution is the planner's: a repo's `mode`, else `defaults.mode`, else `report`
 (scripts/repos_plan.py mode_of; F6 reads `defaults.mode`, an SA entry may carry its own).
 """
 
+import os
+import re
 import sys
 
 import yaml
@@ -36,6 +46,17 @@ def lists_env(repo, env):
         if (e.get("name") if isinstance(e, dict) else e) == env:
             return True
     return False
+
+
+def match_all_rule(repo, env):
+    """`<branch|tag>:<name>` of the first listed rule made only of `*`, `?` and `/`: it names no branch or tag."""
+    for e in repo.get("environments") or []:
+        if isinstance(e, dict) and e.get("name") == env:
+            for kind, key in (("branch", "branches"), ("tag", "tags")):
+                for name in _names(e, key):
+                    if re.fullmatch(r"[*?/]+", name):
+                        return kind + ":" + name
+    return None
 
 
 def mode_of(reg, entry):
@@ -80,6 +101,25 @@ def outside_accounts(reg):
     for d in _deploys(reg):
         names.update(_names(d, "also_deployed_by") + _names(d, "invokers"))
     return sorted(n for n in names if not n.endswith(("-run", "-deployer")))
+
+
+def test_signin(deploy_reg, env_reg):
+    """The pairs, from the planner's derivation. A register without the key is not judged here at all."""
+    if not accounts_mode(deploy_reg) or not any("test_signin" in d for d in _deploys(deploy_reg)):
+        return
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+    import repos_derive
+    import repos_plan
+
+    repos_plan.validate_core(deploy_reg)
+    repos_plan.validate_accounts_mode(deploy_reg)
+    repos = {r.get("name"): r for r in env_reg.get("repos") or []}
+    for t in repos_derive.derive(deploy_reg):
+        name, env = t["sign_in_repo"], t["environment"]
+        repo = repos.get(name)
+        yield (t["service"], name, env, "retired" if t["retired"] else "live",
+               int(repo is not None and lists_env(repo, env)), "-" if repo is None else mode_of(env_reg, repo),
+               (repo is not None and match_all_rule(repo, env)) or "-")
 
 
 def a5a(reg, env, verify_repo, widget_repo):
@@ -138,6 +178,13 @@ def main(argv):
     if len(argv) == 3 and argv[1] == "outside-accounts":
         for name in outside_accounts(load(argv[2])):
             print(name)
+        return 0
+    if len(argv) == 4 and argv[1] == "test-signin":
+        for row in test_signin(load(argv[2]), load(argv[3])):
+            print(*row)
+        return 0
+    if len(argv) == 3 and argv[1] == "org":
+        print(load(argv[2]).get("org") or "")
         return 0
     if len(argv) == 7 and argv[1] == "a5":
         hit = a5(load(argv[2]), load(argv[3]), argv[4], argv[5], argv[6])

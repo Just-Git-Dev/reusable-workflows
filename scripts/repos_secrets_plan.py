@@ -11,12 +11,16 @@ For every `cloud_run: <d>` deploys entry with `env_secret: true` the secret is `
 never chosen) and its whole policy is exactly:
     <d>-run       -> roles/secretmanager.secretAccessor
     <d>-deployer  -> secretAccessor, secretVersionManager, viewer   (the sync role set)
+and, in the mode `accounts: project-owned`, for a live `test_signin` of <d>:
+    <d>-tester    -> roles/secretmanager.secretAccessor
+The line of a retired one is removed in `enforce` without prune (docs/repos-secrets.md "Test sign-in accounts").
 
 In the mode `accounts: project-owned` (docs/repos-secrets.md "In the mode") a missing `<d>-run` is an error (run F6
 first), not `needs-jgd`; every extra policy line is `drift` as before. `--report-only` plans every entry as
 `report`, whatever the register says, so prune is ignored and no write verb is planned.
 
 Usage: repos_secrets_plan.py --feature secrets --register repos.yaml --state state.json [--prune] [--report-only]
+       repos_secrets_plan.py --feature secrets --register repos.yaml --testers   (register only; for the apply step)
 """
 
 import argparse
@@ -25,6 +29,7 @@ import sys
 
 import yaml
 
+import repos_derive
 import repos_plan
 import repos_protected
 
@@ -59,7 +64,7 @@ def deployables(repo):
             if "cloud_run" in d and d.get("env_secret") is True]
 
 
-def check_repo(repo, state, errors, owned=False):
+def check_repo(repo, state, errors, owned=False, testers=()):
     """Accumulate errors; a missing deployer or a name that cannot be an SA id refuses the run."""
     name = repo["name"]
     accounts = state.get("service_accounts") or {}
@@ -83,14 +88,27 @@ def check_repo(repo, state, errors, owned=False):
                 if not repos_protected.is_marked((accounts.get(acct) or {}).get("description")):
                     errors.append("error: %s: %s is not marked [project-owned]: F8 writes no policy for an account "
                                   "that F6 did not create" % (name, acct))
+    for t in testers:
+        if t["declared_in"] != name:
+            continue
+        if t["name"] not in accounts:
+            if not t["retired"]:        # a retired tester that is already deleted is a normal end state
+                errors.append("error: %s: service account %s does not exist: run F6 "
+                              "(repos-service-accounts) first" % (name, t["name"]))
+        elif not repos_protected.is_marked((accounts.get(t["name"]) or {}).get("description")):
+            errors.append("error: %s: %s is not marked [project-owned]: F8 writes no policy for an account "
+                          "that F6 did not create" % (name, t["name"]))
 
 
-def plan_repo(repo, mode, state, prune):
+def plan_repo(repo, mode, state, prune, retired=None):
+    """`retired` maps each service with a `test_signin` to whether it is retired."""
+    retired = retired or {}
     name = repo["name"]
     project = state.get("project_id")
     secrets = state.get("secrets") or {}
     accounts = state.get("service_accounts") or {}
     out = []
+    dropped = set()       # retired tester lines already planned: a service listed twice removes its line once
 
     def write(verb, details):
         out.append(act(name, verb, details) if mode == "enforce"
@@ -109,6 +127,9 @@ def plan_repo(repo, mode, state, prune):
             return "serviceAccount:%s@%s.iam.gserviceaccount.com" % (n, project)
 
         want = [(r, sa(runtime)) for r in RUN_ROLES] + [(r, sa(deployer)) for r in DEPLOYER_ROLES]
+        tester_line = (ACCESSOR, sa("%s-tester" % d))
+        if retired.get(d) is False:
+            want.append(tester_line)
         exists = secret in secrets
         have = live_lines((secrets.get(secret)))
         add = [w for w in want if w not in have]
@@ -122,7 +143,12 @@ def plan_repo(repo, mode, state, prune):
             write("add-secret-binding", {"secret": secret, "role": role, "member": mem})
         for role, mem in extra:
             det = {"secret": secret, "role": role, "member": mem}
-            if mode == "enforce" and prune:
+            gone = retired.get(d) is True and (role, mem) == tester_line
+            if gone:
+                if secret in dropped:
+                    continue
+                dropped.add(secret)
+            if mode == "enforce" and (prune or gone):
                 out.append(act(name, "remove-secret-binding", det))
             else:
                 out.append(act(name, "drift", dict(would="remove-secret-binding", **det)))
@@ -135,11 +161,15 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--feature", required=True)
     ap.add_argument("--register", required=True)
-    ap.add_argument("--state", required=True)
+    ap.add_argument("--state")
     ap.add_argument("--prune", action="store_true")
     ap.add_argument("--report-only", action="store_true",
                     help="plan every entry as `report`, whatever the register says (never a write verb)")
+    ap.add_argument("--testers", action="store_true",
+                    help="print which services have a live or retired test sign-in account; reads the register only")
     args = ap.parse_args(argv)
+    if args.state is None and not args.testers:
+        ap.error("the following arguments are required: --state")
     if args.feature != FEATURE:
         print("error: register: unknown feature %r" % args.feature, file=sys.stderr)
         return 2
@@ -159,18 +189,23 @@ def main(argv=None):
         print("\n".join(e.errors), file=sys.stderr)
         return 1
     owned = repos_plan.accounts_mode(reg)
+    testers = repos_derive.derive(reg)
+    if args.testers:
+        print(json.dumps({"testers": {t["service"]: "retired" if t["retired"] else "live" for t in testers}}
+                         if owned else {}))
+        return 0
     with open(args.state) as f:
         state = json.load(f)
     default_mode = ((reg.get("defaults") or {}).get("mode")) or "report"
     errors, actions = [], []
     for repo in reg.get("repos") or []:
-        check_repo(repo, state, errors, owned)
+        check_repo(repo, state, errors, owned, testers)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
     for repo in reg.get("repos") or []:
         mode = "report" if args.report_only else repo.get("mode") or default_mode
-        actions.extend(plan_repo(repo, mode, state, args.prune))
+        actions.extend(plan_repo(repo, mode, state, args.prune, {t["service"]: t["retired"] for t in testers}))
     print(json.dumps(actions, indent=2))
     return 0
 

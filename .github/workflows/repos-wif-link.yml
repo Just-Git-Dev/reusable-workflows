@@ -4,9 +4,13 @@
 # `roles/iam.workloadIdentityUser` for that repo's principalSet in the ORG-level WIF pool.
 # A thin shell over scripts/repos_wif_plan.py: fetch each SA's policy -> plan -> report or apply.
 #
-# Never: removes a binding, grants any other role, creates an SA (a missing SA is an error; F6
-# creates SAs), touches the pool or provider, or grants a project-level role. Bindings on a
-# registered SA that the register does not list are REPORTED (unregistered-binding), never removed.
+# In the mode `accounts: project-owned` it also keeps the one sign-in line of each test sign-in account
+# `<d>-tester` (docs/repos-register.md section 13): one repository and one GitHub Environment.
+#
+# Never: removes a binding (one exception: a test sign-in account's own replaced or retired subject
+# line of this pool), grants any other role, creates an SA (a missing SA is an error; F6 creates SAs),
+# touches the pool or provider, or grants a project-level role. Bindings on a registered SA that the
+# register does not list are REPORTED (unregistered-binding), never removed.
 # Contract and action list: docs/repos-register.md. Page: docs/repos-wif-link.md.
 #
 # Caller example (pin the tag; the planner is fetched at the commit stamped in WORKFLOW_SOURCE_SHA):
@@ -143,6 +147,7 @@ jobs:
 
           sys.path.insert(0, os.path.join(os.getcwd(), ".repos-src", "scripts"))
           import repos_plan
+          import repos_protected
           import repos_wait
 
           project, pool = os.environ["PROJECT_ID"], os.environ["POOL"]
@@ -172,6 +177,7 @@ jobs:
                       wanted.append(sa)
           state = {"project_number": number, "pool": pool, "service_accounts": {}}
           if repos_plan.accounts_mode(reg):
+              import repos_derive
               # The mode `accounts: project-owned`: every <d>-deployer of every cloud_run is examined, linked or
               # not. One account list (it must hold repo-admin itself); in a normal run it is read again until
               # every name is in it (22 tries, 20 s apart); report_only reads once and never waits.
@@ -179,10 +185,22 @@ jobs:
               wanted = list(dict.fromkeys(
                   d["cloud_run"] + "-deployer" for r in reg.get("repos") or [] if isinstance(r, dict)
                   for d in r.get("deploys") or [] if isinstance(d, dict) and isinstance(d.get("cloud_run"), str)))
-              found = repos_wait.wait_for_accounts(project, os.environ["SERVICE_ACCOUNT"], wanted, wait=not ro)
+              # test sign-in accounts: a live one is waited for, a retired one may already be deleted. Every other
+              # marked `-tester` of the list is examined too (its key was removed).
+              testers = repos_derive.derive(reg)
+              found = repos_wait.wait_for_accounts(
+                  project, os.environ["SERVICE_ACCOUNT"],
+                  wanted + [t["name"] for t in testers if not t["retired"]], wait=not ro)
+              derived = [t["name"] for t in testers]
+              wanted += derived + sorted(n for n in found if n.endswith("-tester") and n not in derived
+                                         and repos_protected.is_marked(found[n]["description"]))
               for sa in wanted:
                   if sa not in found:
                       state["service_accounts"][sa] = {"exists": False}
+                      continue
+                  if sa.endswith("-tester") and not repos_protected.is_marked(found[sa]["description"]):
+                      # not ours: the planner refuses it, so its policy is not read
+                      state["service_accounts"][sa] = {"exists": True, "description": found[sa]["description"]}
                       continue
                   email = "%s@%s.iam.gserviceaccount.com" % (sa, project)
                   cmd = ["gcloud", "iam", "service-accounts", "get-iam-policy", email, "--project", project,
@@ -241,7 +259,7 @@ jobs:
         env:
           REPORT_ONLY: ${{ inputs.report_only }}
         run: |
-          examined=$(jq '[.[].repo] | unique | length' plan.json)
+          examined=$(jq '[.[].repo | select(. != null)] | unique | length' plan.json)
           if [ "$REPORT_ONLY" = "true" ]; then
             diffs=$(jq '[.[] | select(.action=="drift")] | length' plan.json)
             extra=$(jq '[.[] | select(.action=="unregistered-binding")] | length' plan.json)
@@ -256,31 +274,55 @@ jobs:
             echo
             echo "| repo | action | details |"
             echo "|---|---|---|"
-            jq -r '.[] | "| \(.repo) | \(.action) | `\(.details | tostring)` |"' plan.json
+            jq -r '.[] | "| \(.repo // "-") | \(.action) | `\(.details | tostring)` |"' plan.json
           } >> "$GITHUB_STEP_SUMMARY"
           [ "$examined" != "0" ] || echo "::warning::the register lists no repos with gcp.service_accounts; nothing was examined"
-          jq -r '.[] | select(.action=="unregistered-binding") | "::warning::\(.repo): \(.details.service_account) has a binding the register does not list: \(.details.role) \(.details.member)"' plan.json
+          jq -r '.[] | select(.action=="unregistered-binding") | "::warning::\(.repo // "-"): \(.details.service_account) has a binding the register does not list: \(.details.role) \(.details.member)"' plan.json
 
-      - name: Apply (add-wif-binding only, in order)
+      - name: Apply (add sign-in lines, remove a tester's old line, in order)
         if: ${{ !inputs.report_only }}
         run: |
-          writes=$(jq '[.[] | select(.action=="add-wif-binding")] | length' plan.json)
+          writes=$(jq '[.[] | select(.action=="add-wif-binding" or .action=="remove-wif-binding")] | length' plan.json)
           echo "write actions to apply: $writes"
           # Re-check the whole plan BEFORE the first write: an unknown verb or a role other than WIF-user fails with nothing applied.
-          bad=$(jq '[.[] | select(.action as $a | ["in-sync","drift","unregistered-binding","add-wif-binding"] | index($a) | not)] | length' plan.json)
+          bad=$(jq '[.[] | select(.action as $a | ["in-sync","drift","unregistered-binding","add-wif-binding","remove-wif-binding"] | index($a) | not)] | length' plan.json)
           [ "$bad" = "0" ] || { echo "::error::plan holds $bad action(s) outside the allow-list; nothing applied"; exit 1; }
           badrole=$(jq '[.[] | select(.action=="add-wif-binding" and .details.role != "roles/iam.workloadIdentityUser")] | length' plan.json)
           [ "$badrole" = "0" ] || { echo "::error::refusing $badrole binding(s) with a role other than roles/iam.workloadIdentityUser; nothing applied"; exit 1; }
-          # ruling 21: F5 links only the project's own `<d>-deployer` accounts. Re-checked on the whole
-          # plan before the first write (\z, not $: `$` would accept a trailing newline).
-          baddep=$(jq '[.[] | select(.action=="add-wif-binding") | select((.details.service_account | type == "string" and test("\\A[a-z][a-z0-9-]*-deployer\\z")) | not)] | length' plan.json)
+          # owned.json is the Plan step's own reading of the register and the live state. No file reads as
+          # empty; an unreadable file is an error, never "no file".
+          ownfile=/dev/null
+          if [ -f owned.json ]; then
+            jq -e 'type == "object"' owned.json >/dev/null || { echo "::error::owned.json is not a JSON object; nothing applied"; exit 1; }
+            ownfile=owned.json
+          fi
+          # This pool's subject prefix comes from the workflow's inputs, never from the plan or owned.json.
+          prefix="principal://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL}/subject/repo:"
+          # ruling 21: F5 links only the project's own `<d>-deployer` accounts (\z, not $: `$` would accept a
+          # trailing newline), and the test sign-in accounts that owned.json holds. On a tester the member
+          # must be its one subject. Both are re-checked on the whole plan before the first write.
+          baddep=$(jq --slurpfile own "$ownfile" '[.[] | select(.action=="add-wif-binding") | .details.service_account as $sa
+              | select($own[0].links[$sa].tester != true)
+              | select(($sa | type == "string" and test("\\A[a-z][a-z0-9-]*-deployer\\z")) | not)] | length' plan.json)
           [ "$baddep" = "0" ] || { echo "::error::refusing $baddep binding(s) on a service account that is not a <deployable>-deployer; nothing applied"; exit 1; }
+          badsign=$(jq --slurpfile own "$ownfile" --arg p "$prefix" '[.[] | select(.action=="add-wif-binding")
+              | .details as $d | $own[0].links[$d.service_account] as $l | select($l.tester == true)
+              | select(($d.member | type == "string" and startswith($p))
+                  and (($l.members // []) | index($d.member) != null) | not)] | length' plan.json)
+          [ "$badsign" = "0" ] || { echo "::error::refusing $badsign sign-in line(s) on a test sign-in account that are not its one subject; nothing applied"; exit 1; }
+          # The only removal: a marked tester's own subject line of this pool that the register no longer wants.
+          badrm=$(jq --slurpfile own "$ownfile" --arg p "$prefix" '[.[] | select(.action=="remove-wif-binding")
+              | .details as $d | $own[0].links[$d.service_account] as $l
+              | select($l.tester == true and $l.marked == true and ($l.members | type) == "array"
+                  and $d.role == "roles/iam.workloadIdentityUser"
+                  and ($d.member | type == "string" and startswith($p))
+                  and ($l.members | index($d.member)) == null | not)] | length' plan.json)
+          [ "$badrm" = "0" ] || { echo "::error::refusing $badrm removal(s) of a sign-in line that is not a test sign-in account's own replaced or retired subject; nothing applied"; exit 1; }
           # The mode (owned.json carries `links`, even an empty one): every planned link must be one the register
           # asks for, on an account that carries the marker. Without the file, or without `links`, today's checks
           # above are the only ones. An unreadable file is an error, never "no file".
           waits=0
           if [ -f owned.json ]; then
-            jq -e 'type == "object"' owned.json >/dev/null || { echo "::error::owned.json is not a JSON object; nothing applied"; exit 1; }
             if jq -e 'has("links")' owned.json >/dev/null; then
               waits=1
               badlink=$(jq --slurpfile own owned.json '[.[] | select(.action=="add-wif-binding")
@@ -294,21 +336,29 @@ jobs:
           while read -r a <&3; do
             sa=$(jq -r .details.service_account <<<"$a")
             role=$(jq -r .details.role <<<"$a")
+            op=add
+            [ "$(jq -r .action <<<"$a")" = "add-wif-binding" ] || op=remove
             mem=$(jq -r .details.member <<<"$a")
             # defence in depth: the planner can only emit this role, the workflow re-checks it
             [ "$role" = "roles/iam.workloadIdentityUser" ] || { echo "::error::refusing role $role"; exit 1; }
-            echo "add-wif-binding $sa <- $mem"
+            gone=()
+            if [ "$op" = "add" ]; then
+              echo "add-wif-binding $sa <- $mem"
+            else
+              echo "remove-wif-binding $sa: $mem"
+              gone=(--gone-ok)
+            fi
             email="${sa}@${PROJECT_ID}.iam.gserviceaccount.com"
             if [ "$waits" = "1" ]; then
               # W1: the account is listed but not yet known to its policy (22 tries, 20 s apart)
-              python3 .repos-src/scripts/repos_wait.py run --for W1 --email "$email" -- \
-                gcloud iam service-accounts add-iam-policy-binding "$email" \
+              python3 .repos-src/scripts/repos_wait.py run --for W1 --email "$email" ${gone[@]+"${gone[@]}"} -- \
+                gcloud iam service-accounts "${op}-iam-policy-binding" "$email" \
                 --member="$mem" --role="$role" --project="$PROJECT_ID" --quiet
             else
-              gcloud iam service-accounts add-iam-policy-binding "$email" \
+              gcloud iam service-accounts "${op}-iam-policy-binding" "$email" \
                 --member="$mem" --role="$role" --project="$PROJECT_ID" --quiet
             fi
-          done 3< <(jq -c '.[] | select(.action=="add-wif-binding")' plan.json)
+          done 3< <(jq -c '.[] | select(.action=="add-wif-binding" or .action=="remove-wif-binding")' plan.json)
 
       - name: Fail on a finding (report_only)
         if: ${{ inputs.report_only }}

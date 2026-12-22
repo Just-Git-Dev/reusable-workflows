@@ -2,8 +2,9 @@
 
 ## Index
 
-217 entries total — 83 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+218 entries total — 84 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-22` — [Test sign-in accounts: a standard kind in the register (phase 1, minor)](#2026-12-22--test-sign-in-accounts-a-standard-kind-in-the-register-phase-1-minor)
 - `2026-12-19` — [bootstrap-pubsub: a dead-letter subscription was refused because the run's own account may not publish to the dead-letter topic (RCA, minor)](#2026-12-19--bootstrap-pubsub-a-dead-letter-subscription-was-refused-because-the-runs-own-account-may-not-publish-to-the-dead-letter-topic-rca-minor)
 - `2026-12-18` — [A deployment status description over 140 characters was refused, and the step still said it recorded the deployment (RCA, patch)](#2026-12-18--a-deployment-status-description-over-140-characters-was-refused-and-the-step-still-said-it-recorded-the-deployment-rca-patch)
 - `2026-12-18` — [rotate-external-secret App mode asked for a permission GitHub does not have (RCA, patch, v8.4.1)](#2026-12-18--rotate-external-secret-app-mode-asked-for-a-permission-github-does-not-have-rca-patch-v841)
@@ -221,6 +222,16 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-22 — Test sign-in accounts: a standard kind in the register (phase 1, minor)
+
+Plan: `plans/2026-12-22-service-accounts.md`, phase 1 only. The owner approved phase 1 on 2026-12-22. No release is cut by this entry. This branch builds it: the register key and its rules, the account in F6, the sign-in line in F5, the reader line in F8 and the check V6 in env-up, each with step tests. Nothing is proven live. A review before the PR tightened V6: it refuses a branch or tag rule made only of `*`, `?` and `/`, a policy entry or a list it cannot judge in full, and a register of another org; and F5 treats a removal whose line is already gone as done.
+
+- **A standard kind, not a hand-made account.** A consumer's test job needs to read one service's `<d>-env`. A hand-listed account could be created but neither linked (F5 links only own deployers) nor granted read (F8 owns the whole secret policy) without a second writer. So one register key, `test_signin: {repo, environment}`, derives `<d>-tester`; its name, description, sign-in and single grant are fixed, and one writer per policy still holds.
+- **One repository plus one Environment.** The repository is named because a consumer's test workflow runs outside the service's repository. Google checks the sign-in subject, which holds repository and Environment. It does not check the branch: GitHub does, through the Environment's rule. So the Environment must exist with a rule before a job names it.
+- **Why `retire: true` exists.** Removing the key would leave the sign-in and the reader line in place: F5 would not look and F8 removes nothing without `prune`. A marked line in the register is what lets both remove exactly the tester's own lines.
+- **The env-up verdict makes the Environment check, not the doctor.** The doctor runs before F9, so on a new project the Environment does not exist yet, and a job that names a missing one would create it with no rule.
+- **Minor release.** A new optional key; a register without it plans the same as before. No new permission. An older pin ignores the key in silence, so retire the tester before pinning back.
 
 ## 2026-12-19 — bootstrap-pubsub: a dead-letter subscription was refused because the run's own account may not publish to the dead-letter topic (RCA, minor)
 

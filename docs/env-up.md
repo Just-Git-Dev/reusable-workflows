@@ -15,8 +15,8 @@ exist (or ship beside it), each safe to re-run:
 |---|---|---|---|
 | 0 | doctor | (this workflow) | nothing: read-only checks |
 | 1 | F9 environments | [`repos-environments.yml`](repos-environments.md) | GitHub Environment `<env>` on each repo whose register entry lists it. F9 takes no environment name: it converges **every** registered Environment of every enforced repo, prod's included (D3) |
-| 2 | F6 service accounts | [`repos-service-accounts.yml`](repos-service-accounts.md) | the `<d>-deployer` accounts |
-| 3 | F5 WIF link | [`repos-wif-link.yml`](repos-wif-link.md) | each repo's link to its own deployer |
+| 2 | F6 service accounts | [`repos-service-accounts.yml`](repos-service-accounts.md) | the `<d>-deployer` accounts (and `<d>-tester`, see [test sign-in](#the-sign-in-environment-check)) |
+| 3 | F5 WIF link | [`repos-wif-link.yml`](repos-wif-link.md) | each repo's link to its own deployer, and each test sign-in account's one sign-in line |
 | 4 | F7 deploy scope | [`repos-deploy-scope.yml`](repos-deploy-scope.md) | placeholder Cloud Run services, `run.developer` for the deployer, `allUsers` invoker where the register says `public: true` |
 | 5 | F8 secrets | [`repos-secrets.yml`](repos-secrets.md) | the empty `<d>-env` secrets and their whole IAM policy |
 | 6 | domain mappings | [`cloud-run-domain-mapping.yml`](cloud-run-domain-mapping.md) | Cloud Run domain mappings (never DNS) |
@@ -63,7 +63,9 @@ staging project (a copy of prod)", its step 4 (private), and
   ([repos-register.md §4](repos-register.md#4-report-vs-enforce)); env-up has no input that
   overrides it (decision D2).
 - **Not a pruner.** F8 is always called with `prune: false`. Removing a policy line is a separate,
-  reviewed F8 run.
+  reviewed F8 run. One exception (added in v8.5.0): F5 and F8 remove the lines of a test sign-in
+  account that the register retires or replaces
+  ([repos-register.md §13](repos-register.md#13-test-sign-in-accounts-test_signin)).
 - **Not the secret-value path.** Third-party secret values (database URLs, API keys) are pasted
   into Environment `<env>` by the owner after env-up, then synced by the app's own
   `sync-bundle-key` caller running as `<d>-deployer`. The Google sign-in client (made by hand in the
@@ -127,6 +129,8 @@ input) and another lists the deploy wiring of one environment (`deploys`, `servi
 - F9 and the environment checks (A5a) read `register_path`;
 - F6, F5, F7, F8, the deploy checks (A5b), `doctor-gcp` (B3, B5, B6) and the verdict (V1-V4) read
   `deploy_register_path`;
+- the [sign-in Environment check](#the-sign-in-environment-check) takes its pairs from
+  `deploy_register_path` and looks up a pair of another repository in `register_path`;
 - A4 validates both files.
 
 When it is empty (the default), every reader uses `register_path`, exactly as before. A caller with
@@ -401,7 +405,7 @@ B7, B8 to B11. B5 and B6 are listed as skipped: `<d>-run` is F6's to create, and
 | # | Check | Detected by (read-only) | Fix printed |
 |---|---|---|---|
 | B4, in the mode | as above, and it also asks `iam.serviceAccounts.list` (F5 to F8 and B12 list accounts) | the same `testIamPermissions` call | when `list`, `create` or `get` on `iam.serviceAccounts` is missing, the **creator fix**: "access-provisioning repo: `repo-admin` in `<P>`'s config needs `roles/iam.serviceAccountCreator`; run its Provision". For any other permission: the B4 fix above, naming only those. Both kinds missing: one error line, the creator fix, then "; and ", then the B4 fix |
-| B12 | no wanted account name is taken by someone else | one read: `gcloud iam service-accounts list --project P --format=json`. Then per `d`, `d-run` and then `d-deployer`: not in the list passes (F6 will create it); in the list with a description that starts with `[project-owned] ` passes; in the list without it fails | "rename the service in the register, have the account's owner delete it first, or put the marker back if F6 made it. F6 never adopts an account" (found: "`<name>` already exists in `<P>` and is not marked `[project-owned]`") |
+| B12 | no wanted account name is taken by someone else | one read: `gcloud iam service-accounts list --project P --format=json`. Then per `d`, `d-run`, then `d-deployer`, then (added in v8.5.0) `d-tester` when the entry has `test_signin`, live or retired: not in the list passes (F6 will create it); in the list with a description that starts with `[project-owned] ` passes; in the list without it fails | "rename the service in the register, have the account's owner delete it first, or put the marker back if F6 made it. F6 never adopts an account" (found: "`<name>` already exists in `<P>` and is not marked `[project-owned]`") |
 | B13 | every shared account the register names exists | each name `register_facts.py outside-accounts` prints is in the list B12 read. Skipped when there is none | "access-provisioning repo: declare `<name>` in `<P>`'s config and run its Provision; if that ran minutes ago, start env-up again" (found: "`<name>` does not exist in `<P>`, and the register names it in `also_deployed_by` or `invokers`") |
 
 B12 asks before anything is written what F6 would refuse later, after F9 had already run. It fails as
@@ -446,7 +450,7 @@ no fix text names the access-provisioning repo:
 
 | # | Check | Detected by | Fix printed |
 |---|---|---|---|
-| V1 | `<d>-deployer` and `<d>-run` exist and are marked | one `gcloud iam service-accounts list`, as in B12 | missing (found: "`<name>` does not exist in `<P>`"): "F6 did not create it: read the f6 job log". Not marked (found: "`<name>` exists in `<P>` but is not marked `[project-owned]`"): "the marker went away after the f6 job: put it back if F6 made the account, then re-run env-up". `CANNOT-VERIFY` ("the accounts of `<P>`"): "read the f6 job log, then re-run env-up" |
+| V1 | `<d>-deployer` and `<d>-run` exist and are marked; so does (added in v8.5.0) `<d>-tester` of an entry with `test_signin` and no `retire: true`. A retired tester is not asked for | one `gcloud iam service-accounts list`, as in B12 | missing (found: "`<name>` does not exist in `<P>`"): "F6 did not create it: read the f6 job log". Not marked (found: "`<name>` exists in `<P>` but is not marked `[project-owned]`"): "the marker went away after the f6 job: put it back if F6 made the account, then re-run env-up". `CANNOT-VERIFY` ("the accounts of `<P>`"): "read the f6 job log, then re-run env-up" |
 | V2 | every act-as line F7 writes is live | the policy of `d-run@P...` holds `roles/iam.serviceAccountUser` for `SA`, for `d-deployer@P...` and for each account `register_facts.py act-as` prints for `d` | found: "`<account>` may not act as `<d>-run`"; fix: "F7 did not write it: read the f7 job log, then re-run env-up". `CANNOT-VERIFY` ("the policy of `<d>-run`"): the same fix |
 | V3 | as above | as above | "F7 did not create `<d>`: read the f7 job log, then re-run env-up" |
 
@@ -456,6 +460,83 @@ the policy read is `CANNOT-VERIFY` at once.
 The closing line reads "every account, act-as line, service and secret is present in `<P>`". The
 verdict needs `SA` (the `service_account` input) in its step `env:` for V2. Callers (`public`,
 `invokers`) are not re-read, as today: F7's own job fails when it cannot write one.
+
+<a id="the-sign-in-environment-check"></a>
+
+### The sign-in Environment check
+
+> Added in v8.5.0 (not released yet), only in the mode. See
+> [repos-register.md §13](repos-register.md#13-test-sign-in-accounts-test_signin).
+
+A test sign-in is tied to one repository and one GitHub Environment. Google checks those two;
+only the Environment's own rule in GitHub limits the branch. So the verdict checks every
+`{repo, environment}` pair of `test_signin` in the deploy register.
+
+**The check is V6.** The plan calls it V5, but V5 is already the code of the check on F9's `changes`
+output, and that one keeps it. V6 runs after V5 and before the closing line, in register order, and
+fails on the first gap. Every line is `::error::V6 <found>. Fix: <fix>`, as for V1 to V5.
+
+A pair is **the caller** when `<org>/<repo>` (the deploy register's `org`, the pair's `repo`) equals
+`GITHUB_REPOSITORY` exactly. Any other pair is another repository.
+
+| The pair's `repo` | Check | Found | Fix |
+|---|---|---|---|
+| the caller | `gh api repos/<org>/<repo>/environments/<env>` with `GITHUB_TOKEN` answers `HTTP 404` | `<repo>: Environment <env> does not exist: a job that names it would create it with no rule, and any branch could sign in as <d>-tester` | `create Environment <env> on <org>/<repo> with a branch or tag rule, then re-run env-up` |
+| the caller | the Environment exists; `deployment_branch_policy.custom_branch_policies` is not `true`, or `.../environments/<env>/deployment-branch-policies` lists no policy | `<repo>: Environment <env> has no branch or tag rule: any branch could sign in as <d>-tester` | `add a branch or tag rule to Environment <env> of <org>/<repo>, then re-run env-up` |
+| the caller | either read (the second is asked with `?per_page=100`) fails with anything other than the `HTTP 404` of the first row, or answers with something that cannot be judged: an entry of `branch_policies` that is not an object with a non-empty `name` and a `type`, both strings (the text then is `a deployment branch policy has no name or no type`), or a `total_count` that is missing, not a number, or larger than the number of entries read (the text then is `the list of deployment branch policies is not whole`) | `CANNOT-VERIFY Environment <env> on <org>/<repo>: <the error text of gh>` | `the verdict reads it with GITHUB_TOKEN, as check A3 does: see that the caller grants actions: read, then re-run env-up` |
+| the caller | a rule, of a branch or of a tag, has a name with no literal character: made only of `*`, `?` and `/` | ``<repo>: Environment <env> has the <kind> rule `<name>`, which names no <kind> (only *, ? and /): any <kind> of that shape could sign in as <d>-tester`` | `replace the <kind> rule <name> of Environment <env> of <org>/<repo> with the <kinds> that may sign in, then re-run env-up` |
+| another repository | the `org` of the register F9 read is not the `org` of the deploy register | `<repo>: Environment <env>: <register> is for the org <other org>, not <org>: what it lists says nothing about <org>/<repo>` | `point register_path at a register of <org> that lists <env> under environments of <repo>, then re-run env-up` |
+| another repository | the register F9 read (`register_path`) does not list `<env>` under `environments` of `<repo>` | `<repo>: Environment <env> is not in <register>: list it there, so that its rule is written and read` | `add <env> under environments of <repo> in <register>, with branches or tags, then re-run env-up` |
+| another repository | the pair is listed, and `<repo>` does not resolve to `enforce` there (its `mode`, else `defaults.mode`, else `report`) | `<repo>: Environment <env> is listed in <register>, but <repo> is in report there: F9 wrote no rule in this run` | `switch <repo> to enforce by a register PR (repos-register.md section 4), then re-run env-up` |
+| another repository | listed and in `enforce`, and a name under `branches` or `tags` of that Environment is made only of `*`, `?` and `/` | ``<repo>: Environment <env> is listed in <register> with the <kind> rule `<name>`, which names no <kind> (only *, ? and /): any <kind> of that shape could sign in as <d>-tester`` | `replace <name> under <kinds> of <env> of <repo> in <register> with the <kinds> that may sign in, then re-run env-up: F9 removes the old rule` |
+
+`<register>` is the path of the register F9 read. `<the error text of gh>` is cut to one line, as
+`cannot_verify` does for every check.
+
+**Why the register is enough.** For another repository the verdict has no token that can read GitHub, and it
+gets none: that would be a new permission. It leans on three facts instead. The register cannot list
+an Environment without `branches` or `tags` (F9's validator refuses it). In `enforce` F9 creates
+the Environment with custom policies on, or switches them on, and adds each rule. And the verdict
+runs only when the F9 job of the same run did not fail. A repository in `report` breaks the second
+fact: F9 then writes nothing, so the pair would pass although no rule was ever written. Hence the row
+on `report`. The list also counts only for its own `org`: a repository of the same name in another
+organisation is a different repository.
+
+**A rule that names nothing.** GitHub matches a deployment branch or tag rule as a file name
+pattern, in which `*` does not cross a `/`
+([GitHub's rules for deployment branches](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags)).
+So a name made only of `*`, `?` and `/` picks refs by their shape and by nothing else: `*` is every
+branch without a `/`, `**/*` every branch, `??` every branch of two characters. V6 refuses all of them,
+as a branch rule and as a tag rule: whoever can push such a tag could sign in. `<kind>` is `branch` or
+`tag`, and `<kinds>` is `branches` or `tags`. `main`, `release/*` and `v*` hold a literal character
+and pass. V6 does not judge how broad a rule with a literal character or a character class is: that is
+the project's own choice. F9's own validator accepts a refused name in a register; V6 refuses it for a
+sign-in Environment only.
+
+**A list that is not whole is not a pass.** The policy list is asked with `per_page=100`, in one call.
+If its `total_count` is missing, is not a number, or is larger than the number of entries read, a rule
+may be unread, so V6 is `CANNOT-VERIFY`.
+
+- **A rule means a named branch or tag rule**, the kind F9 writes. An Environment set to "protected
+  branches only" has none and fails with the second row's text.
+- A pair with `retire: true` is skipped, also when its account is already deleted: no read, no line.
+- A missing Environment or a read that fails never passes.
+- A removed key leaves no pair to check. F6, F5 and F8 report what is left.
+- A changed `repo` or `environment` is checked as the new pair.
+- The verdict job gains `actions: read`, and its step gets `GH_TOKEN: ${{ github.token }}`, as the
+  `doctor-github` step has. Callers already grant `actions: read` for `doctor-github`.
+- The doctor has no such check: it runs before F9 has created anything. Its B12 does cover the
+  tester's account name.
+- **What was looked at.** When the deploy register has at least one `test_signin`, the verdict
+  prints, before its closing line:
+  `verdict: <n> test sign-in Environment(s) checked, <m> retired pair(s) not read`.
+  With no `test_signin` it prints no such line, reads nothing, and its output is what it was. The
+  closing line does not change.
+- The pairs come from one read-only command,
+  `register_facts.py test-signin <deploy-register> <environment-register>`: one line for each entry
+  with `test_signin`, `<d> <repo> <environment> <live|retired> <listed 1|0> <mode>`. `listed` and
+  `mode` are judged in the environment register; `mode` is `-` when that register does not hold
+  `<repo>`.
 
 V5 is the check on F9's `changes` output (D3). The summary ends with what the runbook does next: the owner's hand steps (the sign-in client, whose
 id goes into Environment `<env>` as a variable; third-party secret values into Environment
@@ -625,6 +706,31 @@ per-test table. Add the runner to `make step-bodies`. Each case is first seen fa
 28. Order by `needs:` is the same as case 15; no call passes `report_only`; `verdict` has
     `timeout-minutes: 30` and `SA` in its step `env:`.
 
+**Test sign-in accounts (added in v8.5.0):**
+
+29. No `test_signin` in the deploy register: cases 1 to 28 pass unchanged; the output holds no
+    `V6` and no "test sign-in" line, and the stub log holds no read of an Environment by the verdict.
+30. B12: `<d>-tester` in the list without the marker fails B12 naming it, for a live and for a
+    retired entry. V1: a live tester that is missing is waited for and then fails V1; a retired one
+    that is missing passes.
+31. V6, the caller: `HTTP 404` gives the "does not exist" text; no custom policies, or an empty
+    policy list, gives the "no branch or tag rule" text; one branch rule passes; one tag rule
+    passes; `HTTP 403` or `HTTP 500` on either read gives `V6 CANNOT-VERIFY`.
+32. V6, another repository: not listed gives the "is not in" text; listed and in `report` gives the
+    "is in report there" text; listed and in `enforce` passes, and the stub log holds no read of
+    GitHub for it.
+33. V6: a pair with `retire: true` is not read and is counted in the "not read" number.
+
+Added with the three rules above, listed here so that the numbers before stay:
+
+- 31a. V6, the caller: a branch rule or a tag rule `*`, `**`, `**/*`, `*/*`, `?`, `??`, `?*` or `?*/?`, alone or
+  beside `main`, is refused and the text says which kind; `main`, `release/*`, `v*`, `*-stable`,
+  `release/**/*` and `[ab]*` pass; an entry that cannot be judged gives `V6 CANNOT-VERIFY`, and so does a
+  `total_count` that is missing, not a number or larger than the list; 100 rules are read by one call.
+- 32a. V6, another repository: the same names under `branches` or `tags` in the register F9 read are refused;
+  `main`, `release/*`, `v*` and a list with such tags only pass.
+- 32b. V6, another repository: a register F9 read of another `org` gives the "is for the org" text.
+
 **Idempotence (DoD item "env-up re-run on a finished stage: zero writes"):** proven live, not in
 a step test: the second run on a finished environment shows `in-sync` only in every F-job summary,
 `no-op` in the mapping job and `unchanged` in the Turnstile job. Record the run id.
@@ -637,7 +743,8 @@ Verify these before relying on them; each is INFERRED, not measured:
 - `GITHUB_TOKEN` with `actions: read` can read `GET /repos/{o}/{r}/environments/{name}` and its
   deployment-branch-policies on a private repo. No measured analogue exists in this repo (F9's
   read token is an App installation token, and F9's job grants `GITHUB_TOKEN` only
-  `contents: read`); measure it on the first run.
+  `contents: read`); measure it on the first run. V6 (added in v8.5.0) leans on the same read: if
+  it is refused, V6 fails as `CANNOT-VERIFY`, never passes.
 - Which copy of `RELEASE_APP_KEY` a caller's `uses:` job (no environment) actually reads: the
   `repo-admin` Environment secret §9 documents, or a repository/organization-level copy.
   **Partly answered 2026-12-07** by a consumer's existing F9 v4.0.0 caller: its `uses:` job (no

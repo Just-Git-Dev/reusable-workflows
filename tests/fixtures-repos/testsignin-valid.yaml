@@ -1,0 +1,28 @@
+# accounts: project-owned with test_signin (docs/repos-register.md section 13): every form that is accepted
+version: 1
+org: Example-Org
+defaults: {mode: enforce, accounts: project-owned}
+service_accounts:
+  - {name: api-run, description: "Cloud Run runtime identity of api"}
+  - {name: api-deployer, description: "CI deployer for api only"}
+  - {name: ledger-run, description: "Cloud Run runtime identity of ledger"}
+  - {name: ledger-deployer, description: "CI deployer for ledger only"}
+  - {name: web-run, description: "Cloud Run runtime identity of web"}
+  - {name: web-deployer, description: "CI deployer for web only"}
+repos:
+  - name: api
+    deploys:
+      - cloud_run: api
+        region: europe-west1
+        env_secret: true
+        test_signin: {repo: project, environment: e2e}   # derives api-tester
+  - name: ledger
+    mode: report
+    deploys:
+      - cloud_run: ledger
+        region: europe-west1
+        env_secret: true
+        test_signin: {repo: ledger, environment: "stage.e2e_1-x", retire: true}
+  - name: web
+    deploys:
+      - {cloud_run: web, region: europe-west1, env_secret: true}

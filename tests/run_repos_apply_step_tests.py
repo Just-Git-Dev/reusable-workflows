@@ -29,7 +29,7 @@ FAILURES = []
 RAN = 0
 
 CREATE_STEP = "Apply the write actions in order"
-WIF_STEP = "Apply (add-wif-binding only, in order)"
+WIF_STEP = "Apply (add sign-in lines, remove a tester's old line, in order)"
 DEPLOY_STEP = "Apply (write actions, in order)"
 SA_STEP = "Apply (create/update service accounts only, in order)"
 

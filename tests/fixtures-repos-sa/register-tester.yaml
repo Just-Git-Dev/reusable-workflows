@@ -1,0 +1,17 @@
+version: 1
+org: Example-Org
+defaults:
+  mode: enforce
+  accounts: project-owned
+service_accounts:
+  - {name: payments-api-run, description: runtime of payments-api}
+  - {name: payments-api-deployer, description: deployer of payments-api}
+  - {name: ledger-worker-run, description: runtime of ledger-worker}
+  - {name: ledger-worker-deployer, description: deployer of ledger-worker}
+repos:
+  - name: payments-api
+    deploys:
+      - {cloud_run: payments-api, region: europe-west1, env_secret: true, test_signin: {repo: project, environment: e2e}}
+  - name: ledger-worker
+    deploys:
+      - {cloud_run: ledger-worker, region: europe-west1, env_secret: true, test_signin: {repo: project, environment: e2e, retire: true}}

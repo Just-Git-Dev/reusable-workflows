@@ -196,6 +196,7 @@ secret-plan-fixtures: venv
 # Repos-as-code planners (docs/repos-register.md): pure planners, fixture-tested with no cloud.
 repos-plan-fixtures: venv
 	$(PY) tests/run_repos_plan_tests.py
+	$(PY) tests/run_repos_derive_tests.py
 	$(PY) tests/run_repos_wif_plan_tests.py
 	$(PY) tests/run_repos_sa_plan_tests.py
 	$(PY) tests/run_repos_deploy_plan_tests.py

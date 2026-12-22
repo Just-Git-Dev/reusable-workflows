@@ -221,6 +221,9 @@ def cases():
     deployer = f"payments-api-deployer@{PROJECT}.iam.gserviceaccount.com"
     rc, out, err, calls = run_cli([NOT_FOUND], "run", "--for", "W1", "--email", deployer, "--", "cmd", "x")
     check("W1, a -deployer account", final(deployer, R_RUN) in err, err[-300:])
+    tester = f"payments-api-tester@{PROJECT}.iam.gserviceaccount.com"
+    rc, out, err, calls = run_cli([NOT_FOUND], "run", "--for", "W1", "--email", tester, "--", "cmd", "x")
+    check("W1, a -tester account (F6 creates it)", final(tester, R_RUN) in err, err[-300:])
     denied = {"rc": 1, "err": "ERROR: PERMISSION_DENIED: Permission denied on resource (or it may not exist).\n"}
     rc, out, err, calls = run_cli([denied], *w1, *cmd)
     check("may not exist: 22 tries, the message names both causes, Google's text follows",

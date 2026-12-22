@@ -336,9 +336,61 @@ def last_cases():
     check("last step: an empty plan, rc 0", r["rc"] == 0, r["out"])
 
 
+TESTER = "payments-api-tester"
+OLD_TESTER = "ledger-worker-tester"
+TD = "Test sign-in account of payments-api (standard kind test_signin; derived by the register, do not edit)"
+WARN_RETIRED = "::warning::%s is retired and still exists: have a person delete it, then remove test_signin from the register"
+
+
+def tester_reg():
+    """MODE_REG with a live tester on payments-api and a retired one on ledger-worker."""
+    reg = yaml.safe_load(MODE_REG)
+    for r in reg["repos"]:
+        for d in r.get("deploys") or []:
+            ts = {"repo": "project", "environment": "e2e"}
+            if d["cloud_run"] == "ledger-worker":
+                ts["retire"] = True
+            d.update(env_secret=True, test_signin=ts)
+    return yaml.safe_dump(reg, sort_keys=False)
+
+
+def tester_cases():
+    reg = tester_reg()
+    st = {"service_accounts": [{"name": OLD_TESTER, "description": MK + "old", "display_name": ""}]}
+    r = run_step(PLAN, {"repos.yaml": reg, "state.json": st})
+    owned = json.loads(r["files"].get("owned.json", "null") or "null")
+    plan = json.loads(r["files"].get("plan.json", "null") or "null") or []
+    check("tester plan: owned.json holds the live tester and not the retired one",
+          r["rc"] == 0 and owned == {"names": sorted(OWNED + [TESTER])}, (r["out"], owned))
+    check("tester plan: a create for the live one, retired-account for the other",
+          [a["details"]["name"] for a in plan if a["action"] == "create-service-account"][-1:] == [TESTER]
+          and plan[-1:] == [act("retired-account", {"service_account": OLD_TESTER, "description": MK + "old"})], plan)
+    r2 = run_step(APPLY, {"plan.json": plan, "owned.json": owned})
+    check("tester apply: the planned writes pass the second check, the retired account gets none",
+          r2["rc"] == 0 and len(r2["calls"]) == 5 and r2["calls"][-1][4] == TESTER
+          and not any(OLD_TESTER in a for c in r2["calls"] for a in c), (r2["rc"], r2["out"], r2["calls"]))
+    create = act("create-service-account", {"name": OLD_TESTER, "display_name": OLD_TESTER, "description": MK + "x"})
+    r2 = run_step(APPLY, {"plan.json": [create], "owned.json": owned})
+    check("tester apply: a write on a retired tester is refused, nothing applied",
+          r2["rc"] != 0 and r2["calls"] == [] and "an account the register does not own" in r2["out"], (r2["rc"], r2["out"]))
+
+    ret = act("retired-account", {"service_account": OLD_TESTER, "description": MK + "old"})
+    files = {"repos.yaml": reg, "plan.json": [act("in-sync", {}), ret], "state.json": st}
+    for ro, first in (("false", "Examined **6** service account(s); **2** plan entr(ies)."),
+                      ("true", "Examined **6** registered and **1** live service account(s); report_only: **0** difference(s), **0** extra.")):
+        r = run_step(REPORT, files, env={"REPORT_ONLY": ro})
+        check(f"tester report (report_only={ro}): N counts the listed and the test_signin entries, live or retired",
+              r["rc"] == 0 and (r["summary"].splitlines() + ["", "", ""])[2] == first, (r["out"], r["summary"]))
+        check(f"tester report (report_only={ro}): one retired warning",
+              [l for l in r["out"].splitlines() if l.startswith("::warning")] == [WARN_RETIRED % OLD_TESTER], r["out"])
+    r = run_step(LAST, {"plan.json": [ret]})
+    check("tester last step: a retired account alone is not a finding", r["rc"] == 0 and "::error" not in r["out"], r["out"])
+
+
 def main():
     wiring()
-    for fn in (fetch_cases, plan_cases, report_cases, apply_cases, last_cases, owned_and_poison_cases):
+    for fn in (fetch_cases, plan_cases, report_cases, apply_cases, last_cases, owned_and_poison_cases,
+               tester_cases):
         try:
             fn()
         except (SystemExit, Exception) as e:

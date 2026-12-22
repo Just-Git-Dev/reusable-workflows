@@ -1,0 +1,58 @@
+[
+  {
+    "feature": "service-accounts",
+    "repo": null,
+    "action": "create-service-account",
+    "details": {
+      "name": "payments-api-run",
+      "display_name": "payments-api-run",
+      "description": "[project-owned] runtime of payments-api"
+    }
+  },
+  {
+    "feature": "service-accounts",
+    "repo": null,
+    "action": "create-service-account",
+    "details": {
+      "name": "payments-api-deployer",
+      "display_name": "payments-api-deployer",
+      "description": "[project-owned] deployer of payments-api"
+    }
+  },
+  {
+    "feature": "service-accounts",
+    "repo": null,
+    "action": "create-service-account",
+    "details": {
+      "name": "ledger-worker-run",
+      "display_name": "ledger-worker-run",
+      "description": "[project-owned] runtime of ledger-worker"
+    }
+  },
+  {
+    "feature": "service-accounts",
+    "repo": null,
+    "action": "create-service-account",
+    "details": {
+      "name": "ledger-worker-deployer",
+      "display_name": "ledger-worker-deployer",
+      "description": "[project-owned] deployer of ledger-worker"
+    }
+  },
+  {
+    "feature": "service-accounts",
+    "repo": null,
+    "action": "create-service-account",
+    "details": {
+      "name": "payments-api-tester",
+      "display_name": "payments-api-tester",
+      "description": "[project-owned] Test sign-in account of payments-api (standard kind test_signin; derived by the register, do not edit)"
+    }
+  },
+  {
+    "feature": "service-accounts",
+    "repo": null,
+    "action": "in-sync",
+    "details": {}
+  }
+]

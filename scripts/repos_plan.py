@@ -191,7 +191,10 @@ def schema_error_who(reg, error):
 
 PROJECT_OWNED = "project-owned"
 ACCOUNT_RE = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")    # the saName pattern; fullmatch, `$` takes a newline
-ACCOUNT_KEYS = ("also_deployed_by", "invokers")
+ACCOUNT_KEYS = ("also_deployed_by", "invokers")              # lists of account names: rules 2-5, 11 and 18; F7 reads them
+MODE_ENTRY_KEYS = ACCOUNT_KEYS + ("test_signin",)           # every deploys key that needs the mode: rules 2 and 3
+ENVIRONMENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")   # the schema's envName; fullmatch
+SUBJECT_LIMIT_BYTES = 127                                   # Google's limit for a workload identity subject
 PUBLIC_WORDS = ("allUsers", "allAuthenticatedUsers")
 DESCRIPTION_LIMIT_BYTES = 240                               # Google allows 256; the 16-byte marker takes the rest
 MARKER = "[project-owned]"                                  # F6 adds the trailing space (repos_protected)
@@ -242,8 +245,54 @@ def _bad_account_list(value):
     return False, None
 
 
+def _listed_tester(name):
+    return f"{name} is a standard account, derived from test_signin; remove this line"
+
+
+def _signin_shape(value):
+    """(the value is rule 12's object, its repo or None, its environment or None)."""
+    if not isinstance(value, dict):
+        return False, None, None
+    repo, env = value.get("repo"), value.get("environment")
+    repo = repo if isinstance(repo, str) and NAME_RE.fullmatch(repo) else None
+    env = env if isinstance(env, str) and ENVIRONMENT_RE.fullmatch(env) else None
+    return set(value) - {"retire"} == {"repo", "environment"} and repo is not None and env is not None, repo, env
+
+
+def _signin_errors(reg, signins):
+    """Rules 12-16 over (repo name, index, entry, test_signin value), one rule after the other. Rules 13, 15
+    and 16 need `<d>`, so they skip an entry without cloud_run."""
+    errs = []
+    for who, i, _dep, ts in signins:                                            # rule 12
+        if not _signin_shape(ts)[0]:
+            errs.append(err(who, f"deploys[{i}].test_signin holds {_json(ts)}: want "
+                                 "{repo: <a repo of this org>, environment: <its GitHub Environment>}"))
+    services = [(who, i, dep, ts, dep["cloud_run"]) for who, i, dep, ts in signins
+                if isinstance(dep.get("cloud_run"), str)]
+    for who, i, dep, _ts, d in services:                                        # rule 13
+        if dep.get("env_secret") is not True:
+            errs.append(err(who, f"deploys[{i}].test_signin needs env_secret: true: the account exists only "
+                                 f"to read {d}-env"))
+    for who, i, _dep, ts in signins:                                            # rule 14
+        if isinstance(ts, dict) and "retire" in ts and ts["retire"] is not True:
+            errs.append(err(who, f"deploys[{i}].test_signin.retire must be true (omit the key for a live account)"))
+    for who, _i, _dep, _ts, d in services:                                      # rule 15
+        n = len(f"{d}-tester")
+        if not 6 <= n <= 30:
+            errs.append(err(who, f"{d}-tester is {n} characters; a derived account id must be 6-30"))
+    org = reg.get("org")
+    for who, _i, _dep, ts, _d in services:                                      # rule 16
+        _ok, repo, env = _signin_shape(ts)
+        if isinstance(org, str) and repo is not None and env is not None:
+            n = _nbytes(f"repo:{org}/{repo}:environment:{env}")
+            if n > SUBJECT_LIMIT_BYTES:
+                errs.append(err(who, f"the sign-in subject is {n} bytes, Google allows {SUBJECT_LIMIT_BYTES}: "
+                                     "shorten the Environment name"))
+    return errs
+
+
 def validate_accounts_mode(reg):
-    """Rules 1-11 of docs/repos-register.md section 12.2. Raises PlanError listing every broken rule, in the
+    """Rules 1-19 of docs/repos-register.md section 12.2. Raises PlanError listing every broken rule, in the
     table's order and, within a rule, in register order. A part with the wrong shape is skipped here."""
     if not isinstance(reg, dict):
         return
@@ -257,7 +306,7 @@ def validate_accounts_mode(reg):
     if not on and not rule1:                                                    # rule 2
         for who, i, dep in entries:
             for key in dep:
-                if key in ACCOUNT_KEYS:
+                if key in MODE_ENTRY_KEYS:
                     errs.append(err(who, f"deploys[{i}].{key} needs defaults.accounts: project-owned"))
     if not on:
         if errs:
@@ -267,9 +316,9 @@ def validate_accounts_mode(reg):
     sas = [s for s in sas if isinstance(s, dict) and isinstance(s.get("name"), str)] if isinstance(sas, list) else []
     sa_names = {s["name"] for s in sas}
     keyed = [(who, i, dep, [k for k in dep if k in ACCOUNT_KEYS]) for who, i, dep in entries]
-    for who, i, dep, keys in keyed:                                             # rule 3
+    for who, i, dep in entries:                                                 # rule 3
         if not isinstance(dep.get("cloud_run"), str):
-            errs.extend(err(who, f"deploys[{i}].{k} belongs to a cloud_run entry") for k in keys)
+            errs.extend(err(who, f"deploys[{i}].{k} belongs to a cloud_run entry") for k in dep if k in MODE_ENTRY_KEYS)
     passed = set()                                                              # rule 4
     for who, i, dep, keys in keyed:
         for k in keys:
@@ -302,6 +351,8 @@ def validate_accounts_mode(reg):
                 errs.append(err(f"{d}-{suffix}", "missing from service_accounts: in accounts: project-owned the "
                                                  "register declares <d>-run and <d>-deployer for every cloud_run"))
     owned = {f"{d}-{suffix}" for d in deployables for suffix in ("run", "deployer")}
+    signins = [(who, i, dep, dep["test_signin"]) for who, i, dep in entries if "test_signin" in dep]
+    owned |= {f"{dep['cloud_run']}-tester" for _who, _i, dep, _ts in signins if isinstance(dep.get("cloud_run"), str)}
     for s in sas:                                                               # rule 8
         if s["name"] not in owned:
             errs.append(err(s["name"], "not the runtime or deploy account of a cloud_run in the register"))
@@ -320,6 +371,34 @@ def validate_accounts_mode(reg):
             for name in dep["invokers"]:
                 if name.endswith(("-run", "-deployer")) and name not in sa_names:
                     errs.append(err(who, f"deploys[{i}].invokers holds {name}, which is not in service_accounts"))
+    errs.extend(_signin_errors(reg, signins))                                   # rules 12-16
+    for s in sas:                                                               # rule 17
+        if s["name"].endswith("-tester"):
+            errs.append(err(s["name"], _listed_tester(s["name"])))
+    repos = reg.get("repos")
+    for r in repos if isinstance(repos, list) else []:
+        gcp = r.get("gcp") if isinstance(r, dict) and isinstance(r.get("name"), str) else None
+        listed = gcp.get("service_accounts") if isinstance(gcp, dict) else None
+        for name in listed if isinstance(listed, list) else []:
+            if isinstance(name, str) and name.endswith("-tester"):
+                errs.append(err(r["name"], _listed_tester(name)))
+    for who, i, dep, keys in keyed:                                             # rule 18
+        for k in keys:
+            if (who, i, k) in passed:
+                for name in dep[k]:
+                    if name.endswith("-tester"):
+                        errs.append(err(who, f"deploys[{i}].{k} holds {name}: a test sign-in account reads one "
+                                             "secret and nothing else"))
+    first = {}                                                                  # rule 19
+    for who, i, dep, _ts in signins:
+        d = dep.get("cloud_run")
+        if not isinstance(d, str):
+            continue
+        if d in first:
+            errs.append(err(who, f"deploys[{i}].test_signin is a second one for {d}, which deploys[{first[d]}] "
+                                 "already has: keep the key on one entry"))
+        else:
+            first[d] = i
     if errs:
         raise PlanError(errs)
 
@@ -542,6 +621,8 @@ def main(argv=None):
                 validate_accounts_mode(reg)
                 names = {f"{d}-{s}" for _, _, dep in _deploy_entries(reg)
                          for d in [dep.get("cloud_run")] if isinstance(d, str) for s in ("run", "deployer")}
+                import repos_derive                             # here: repos_derive imports this file
+                names |= {t["name"] for t in repos_derive.derive(reg) if not t["retired"]}
                 owned = {"names": sorted(names)}
         except PlanError as e:
             for line in e.errors:

@@ -36,6 +36,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures-repos-wif"
 PLANNER = Path(os.environ.get("PLANNER") or ROOT / "scripts" / "repos_wif_plan.py")
@@ -155,6 +157,405 @@ def expect_error(name, reg, st, needle, extra=()):
     check(name + " (stderr format)", bool(lines) and all(ln.startswith("error: ") for ln in lines),
           "stderr=%r" % err[:200])
     check(name + " (names culprit)", needle in err, "stderr=%r" % err[:200])
+
+
+# ---------------------------------------------------------------- test sign-in accounts (register section 13)
+#
+# The planner, the Fetch and Apply step bodies (as shipped, with a stub gcloud) and the Report step.
+
+WORKFLOW = ROOT / ".github" / "workflows" / "repos-wif-link.yml"
+PROJECT = "example-proj"
+ADMIN = "repo-admin@%s.iam.gserviceaccount.com" % PROJECT
+MK = "[project-owned] "
+T_ = "api-tester"
+DEP = "api-deployer"
+PREFIX = ("principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/subject/repo:"
+          % (NUM, POOL))
+TEXT_SIGN = "sign-in line(s) on a test sign-in account that are not its one subject; nothing applied"
+TEXT_DEPLOYER = "binding(s) on a service account that is not a <deployable>-deployer; nothing applied"
+TEXT_RM = ("removal(s) of a sign-in line that is not a test sign-in account's own replaced or retired subject; "
+           "nothing applied")
+RM_VERB = "remove-wif-binding"
+
+
+def subject(repo_name="project", env="e2e", pool=POOL, num=NUM):
+    return ("principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/"
+            "subject/repo:Example-Org/%s:environment:%s" % (num, pool, repo_name, env))
+
+
+def treg(signin="live", mode="enforce", default="enforce", link_deployer=False, extra_repos=()):
+    """A register in the mode: repo api-repo deploys `api`. signin: "live", "retired" or None (no key)."""
+    dep = {"cloud_run": "api", "region": "europe-west1", "env_secret": True}
+    if signin:
+        dep["test_signin"] = dict({"repo": "project", "environment": "e2e"},
+                                  **({"retire": True} if signin == "retired" else {}))
+    r = {"name": "api-repo", "deploys": [dep]}
+    if mode:
+        r["mode"] = mode
+    if link_deployer:
+        r["gcp"] = {"service_accounts": [DEP]}
+    repos = [r, *extra_repos]
+    names = [d["cloud_run"] for x in repos for d in x.get("deploys") or []]
+    return {"version": 1, "org": "Example-Org", "defaults": {"mode": default, "accounts": "project-owned"},
+            "service_accounts": [{"name": "%s-%s" % (d, k), "description": "d"}
+                                 for d in names for k in ("run", "deployer")],
+            "repos": repos}
+
+
+def tsa(*bindings, desc=MK + "x", exists=True):
+    if not exists:
+        return {"exists": False}
+    return {"exists": True, "description": desc, "policy": {"etag": "e", "bindings": list(bindings)}}
+
+
+def wif(*members, role=ROLE):
+    return {"role": role, "members": list(members)}
+
+
+def tstate(**tester):
+    """api-deployer (marked, no line) plus the given accounts; keys use _ for -."""
+    sas = {DEP: tsa()}
+    sas.update({k.replace("_", "-"): v for k, v in tester.items()})
+    return state(sas)
+
+
+def tadd(member_=None, r="api-repo", s=T_):
+    return add(r, s, member_ or subject())
+
+
+def tdrift(would, member_, r="api-repo", s=T_):
+    return {"feature": "wif-link", "repo": r, "action": "drift",
+            "details": {"would": would, "service_account": s, "role": ROLE, "member": member_}}
+
+
+def trm(member_, r="api-repo", s=T_):
+    return {"feature": "wif-link", "repo": r, "action": RM_VERB,
+            "details": {"service_account": s, "role": ROLE, "member": member_}}
+
+
+def tester_plan_cases():
+    want = subject()
+    # add, and its mode: that of the repo that holds the key, never of the sign-in repo or of gcp.service_accounts
+    expect("tester: missing line -> add", treg(), tstate(api_tester=tsa()), [tadd()])
+    expect("tester: line present -> in-sync", treg(), tstate(api_tester=tsa(wif(want))), [insync("api-repo")])
+    expect("tester: repo mode enforce over default report (no gcp.service_accounts)",
+           treg(default="report"), tstate(api_tester=tsa()), [tadd()])
+    expect("tester: repo mode report over default enforce",
+           treg(mode="report"), tstate(api_tester=tsa()), [tdrift("add-wif-binding", want)])
+    expect("tester: the sign-in repo's enforce does not count",
+           treg(mode="report", extra_repos=[{"name": "project", "mode": "enforce"}]),
+           tstate(api_tester=tsa()), [tdrift("add-wif-binding", want)])
+    expect("tester: --report-only never a write verb", treg(), tstate(api_tester=tsa()),
+           [tdrift("add-wif-binding", want)], extra=["--report-only"])
+
+    # every other line is reported and never written
+    for label, b in [("whole repo", wif(member("project"))),
+                     ("other role", wif(want, role="roles/iam.serviceAccountTokenCreator")),
+                     ("other pool", wif(subject(pool="p2"))),
+                     ("other project number", wif(subject(num="999"))),
+                     ("a person", wif("user:a@example.com"))]:
+        bad = unreg("api-repo", T_, b["role"], b["members"][0])
+        expect("tester: %s beside the wanted line -> reported only" % label, treg(),
+               tstate(api_tester=tsa(wif(want), b) if b["role"] != ROLE else tsa(wif(want, *b["members"]))), [bad])
+        expect("tester: %s alone -> add and report" % label, treg(), tstate(api_tester=tsa(b)), [tadd(), bad])
+
+    # repo or environment changed: add the new line, then remove the old subject line of this pool
+    old_env, old_repo = subject(env="staging"), subject(repo_name="old-repo")
+    expect("tester: changed environment and repo -> add first, then remove", treg(),
+           tstate(api_tester=tsa(wif(old_env, old_repo, subject(pool="p2")))),
+           [tadd(), trm(old_env), trm(old_repo), unreg("api-repo", T_, ROLE, subject(pool="p2"))])
+    expect("tester: changed, report -> two drifts", treg(mode="report"), tstate(api_tester=tsa(wif(old_env))),
+           [tdrift("add-wif-binding", want), tdrift(RM_VERB, old_env)])
+
+    # retired
+    ret = tstate(api_tester=tsa(wif(want, old_env, member("project"))))
+    expect("tester retired: every subject line of this pool removed, without prune", treg("retired"), ret,
+           [trm(want), trm(old_env), unreg("api-repo", T_, ROLE, member("project"))])
+    expect("tester live, same lines: the wanted one is not removed", treg(), ret,
+           [trm(old_env), unreg("api-repo", T_, ROLE, member("project"))])
+    expect("tester retired, report -> drift", treg("retired", mode="report"), tstate(api_tester=tsa(wif(want))),
+           [tdrift(RM_VERB, want)])
+    expect("tester retired, no line -> in-sync", treg("retired"), tstate(api_tester=tsa()), [insync("api-repo")])
+    for label, st in (("absent from state", tstate()), ("exists false", tstate(api_tester=tsa(exists=False)))):
+        expect("tester retired and deleted (%s) -> in-sync, exit 0" % label, treg("retired"), st,
+               [insync("api-repo")])
+        expect_error("tester live and missing (%s)" % label, treg(), st,
+                     "error: api-tester: service account does not exist (F5 never creates one; use F6)")
+
+    # unmarked: refused live or retired, in both modes
+    for signin in ("live", "retired"):
+        for extra in ([], ["--report-only"]):
+            expect_error("tester unmarked, %s %s" % (signin, extra), treg(signin),
+                         tstate(api_tester=tsa(desc="someone's")),
+                         "error: api-tester: not marked [project-owned]: F5 links only accounts that F6 created",
+                         extra=extra)
+
+    # key removed: reported, nothing removed
+    expect("key removed: marked tester is unregistered-binding, no removal", treg(None),
+           tstate(api_tester=tsa(wif(want, member("project")))),
+           [unreg("api-repo", T_, ROLE, want), unreg("api-repo", T_, ROLE, member("project"))])
+    expect("marked tester of no deployable -> repo null", treg(None), tstate(gone_tester=tsa(wif(want))),
+           [unreg(None, "gone-tester", ROLE, want)])
+    expect("key removed, no line -> nothing", treg(None), tstate(api_tester=tsa()), [])
+    expect("unmarked non-derived -tester is not examined", treg(None),
+           tstate(api_tester=tsa(wif(want), desc="theirs")), [])
+
+    # a service whose own name ends -tester is not a tester account
+    web = {"name": "web", "gcp": {"service_accounts": ["web-tester-deployer"]},
+           "deploys": [{"cloud_run": "web-tester", "region": "europe-west1"}]}
+    old = wif(member("web"), subject())
+    expect("service named x-tester: its deployer is a deployer (principalSet, nothing removed)",
+           treg(None, extra_repos=[web]), tstate(web_tester_deployer=tsa(wif(subject()))),
+           [add("web", "web-tester-deployer"), unreg("web", "web-tester-deployer", ROLE, subject())])
+    expect("service named x-tester: a linked deployer is in-sync beside reported lines only",
+           treg(None, extra_repos=[web]), tstate(web_tester_deployer=tsa(old)),
+           [unreg("web", "web-tester-deployer", ROLE, subject())])
+
+
+def owned(name, reg, st):
+    with tempfile.TemporaryDirectory() as t:
+        rc, out, err = run(reg, st, t, extra=["--owned"])
+    if rc != 0:
+        check(name, False, "exit %d %r" % (rc, err[:300]))
+        return None
+    return json.loads(out)
+
+
+def tester_owned_cases():
+    two = {"name": "two", "deploys": [
+        {"cloud_run": "ledger", "region": "europe-west1", "env_secret": True,
+         "test_signin": {"repo": "project", "environment": "e2e", "retire": True}},
+        {"cloud_run": "gone", "region": "europe-west1", "env_secret": True,
+         "test_signin": {"repo": "project", "environment": "e2e", "retire": True}}]}
+    st = tstate(api_tester=tsa(wif(subject(env="old"))), ledger_tester=tsa(), ledger_deployer=tsa(), gone_deployer=tsa(),
+                orphan_tester=tsa(wif(subject())))
+    got = owned("owned.json: testers", treg(link_deployer=True, extra_repos=[two]), st)
+    want = {"links": {
+        DEP: {"marked": True, "members": [member("api-repo")]},
+        T_: {"marked": True, "tester": True, "retired": False, "members": [subject()]},
+        "ledger-tester": {"marked": True, "tester": True, "retired": True, "members": []}}}
+    check("owned.json: the settled shape; no deleted retired tester, no orphan", got == want, json.dumps(got))
+
+
+# ---- the step bodies, as shipped
+
+STUB = """#!/bin/bash
+{ printf '%s\\x1f' "$@"; echo; } >> "$STUB_DIR/calls.log"
+if [ "$3" = "list" ]; then
+  cat "$STUB_DIR/list.json"
+elif [ "$3" = "get-iam-policy" ]; then
+  n="${4%%@*}"
+  if [ -f "$STUB_DIR/pol-$n.json" ]; then cat "$STUB_DIR/pol-$n.json"; else echo '{"etag": "e"}'; fi
+elif [ -n "${WRITE_FAIL:-}" ]; then
+  echo "$WRITE_FAIL" >&2; exit 1
+fi
+exit 0
+"""
+
+
+def step_body(prefix):
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["wif-link"]["steps"]
+    return next(s["run"] for s in steps if s.get("name", "").startswith(prefix))
+
+
+def run_step(prefix, files, env=None, live=(), pols=None):
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        for d in ("bin", "stub", "work"):
+            (t / d).mkdir()
+        (t / "bin" / "gcloud").write_text(STUB)
+        (t / "bin" / "gcloud").chmod(0o755)
+        work = t / "work"
+        (work / ".repos-src").symlink_to(ROOT)
+        (t / "stub" / "list.json").write_text(json.dumps(list(live)))
+        for n, pol in (pols or {}).items():
+            (t / "stub" / ("pol-%s.json" % n)).write_text(json.dumps(pol))
+        for fn, content in files.items():
+            (work / fn).write_text(content if isinstance(content, str) else json.dumps(content))
+        e = dict(os.environ)
+        e.update({"PATH": "%s:%s:%s" % (t / "bin", Path(sys.executable).parent, e["PATH"]), "STUB_DIR": str(t / "stub"),
+                  "PROJECT_ID": PROJECT, "POOL": POOL, "PROJECT_NUMBER": NUM, "REGISTER": "repos.yaml",
+                  "SERVICE_ACCOUNT": ADMIN, "REPORT_ONLY": "false", "GITHUB_STEP_SUMMARY": str(t / "sum.md"),
+                  "REPOS_RETRY_SLEEP_SECONDS": "0"})
+        e.update(env or {})
+        p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step_body(prefix)],
+                           capture_output=True, text=True, env=e, cwd=work)
+        log = t / "stub" / "calls.log"
+        calls = [ln.split("\x1f")[:-1] for ln in log.read_text().splitlines()] if log.exists() else []
+        return {"rc": p.returncode, "out": p.stdout + p.stderr, "calls": calls,
+                "summary": (t / "sum.md").read_text() if (t / "sum.md").exists() else "",
+                "state": (work / "state.json").read_text() if (work / "state.json").exists() else None}
+
+
+def apply(plan_json, own, env=None):
+    files = {"plan.json": plan_json}
+    if own is not None:
+        files["owned.json"] = own
+    return run_step("Apply (", files, env=env)
+
+
+def gcall(verb, s, m):
+    return ["iam", "service-accounts", verb + "-iam-policy-binding", "%s@%s.iam.gserviceaccount.com" % (s, PROJECT),
+            "--member=" + m, "--role=" + ROLE, "--project=" + PROJECT, "--quiet"]
+
+
+def entry(members, retired=False, marked=True, tester=True):
+    return {"marked": marked, "tester": tester, "retired": retired, "members": members}
+
+
+def tester_apply_cases():
+    want, old = subject(), subject(env="staging")
+    live_own = {"links": {T_: entry([want]), DEP: {"marked": True, "members": [member("api-repo")]}}}
+    ret_own = {"links": {T_: entry([], retired=True)}}
+    good = tadd()
+    add_call, rm_call = gcall("add", T_, want), gcall("remove", T_, old)
+
+    def refused(name, plan_json, own, text, env=None):
+        r = apply(plan_json, own, env)
+        check("apply refuses: " + name, r["rc"] != 0 and text in r["out"] and r["calls"] == [],
+              (r["rc"], r["out"][-300:], r["calls"]))
+
+    r = apply([good], live_own)
+    check("apply: the one subject line of a tester is written", r["rc"] == 0 and r["calls"] == [add_call],
+          (r["out"], r["calls"]))
+    for label, m in (("whole-repo member", member("project")), ("another environment", old),
+                     ("another pool", subject(pool="p2")), ("a person", "user:a@example.com")):
+        refused("add of %s on a tester" % label, [tadd(m)], live_own, "refusing 1 " + TEXT_SIGN)
+    refused("add on a retired tester", [good], ret_own, "refusing 1 " + TEXT_SIGN)
+    refused("a wanted member that is not this pool's prefix", [tadd(member("project"))],
+            {"links": {T_: entry([member("project")])}}, "refusing 1 " + TEXT_SIGN)
+    for label, own in (("no owned.json", None), ("owned.json without links", {}), ("an empty links", {"links": {}}),
+                       ("an entry without tester", {"links": {T_: {"marked": True, "members": [want]}}}),
+                       ("tester false", {"links": {T_: entry([want], tester=False)}})):
+        refused("add on a -tester, %s" % label, [good], own, "refusing 1 " + TEXT_DEPLOYER)
+    refused("an unmarked tester entry", [good], {"links": {T_: entry([want], marked=False)}},
+            "or on an account without the marker")
+
+    # removals
+    r = apply([good, trm(old)], live_own)
+    check("apply: add, then remove the old subject line",
+          r["rc"] == 0 and r["calls"] == [add_call, rm_call], (r["out"], r["calls"]))
+    r = apply([good, trm(old)], live_own, env={"WRITE_FAIL": "ERROR: boom"})
+    check("apply: a failed add stops before the removal", r["rc"] != 0 and r["calls"] == [add_call], r["calls"])
+    r = apply([trm(want), trm(old)], ret_own)
+    check("apply: a retired tester's subject lines are removed",
+          r["rc"] == 0 and r["calls"] == [gcall("remove", T_, want), rm_call], (r["out"], r["calls"]))
+    refused("the same two removals without retire", [trm(want), trm(old)], live_own, "refusing 1 " + TEXT_RM)
+    gone = ("ERROR: (gcloud.iam.service-accounts.remove-iam-policy-binding) Policy binding with the specified "
+            "principal, role, and condition not found!")
+    said = "%s@%s.iam.gserviceaccount.com: the sign-in line is already removed" % (T_, PROJECT)
+    r = apply([trm(old), trm(want)], ret_own, env={"WRITE_FAIL": gone})
+    check("apply: a removal of a line that is already gone is done: one try each, logged, the run goes on",
+          r["rc"] == 0 and r["calls"] == [rm_call, gcall("remove", T_, want)] and r["out"].count(said) == 2
+          and "waiting" not in r["out"], (r["rc"], len(r["calls"]), r["out"][-400:]))
+    r = apply([good], live_own, env={"WRITE_FAIL": gone})
+    check("apply: the same text on an add keeps its meaning (W1, 22 tries, exit 1)",
+          r["rc"] == 1 and r["calls"] == [add_call] * 22 and "already removed" not in r["out"],
+          (r["rc"], len(r["calls"]), r["out"][-300:]))
+    r = apply([good, trm(old)], live_own)
+    check("apply: an add logs its line as before, a removal has its own text",
+          r["rc"] == 0 and ("add-wif-binding %s <- %s\n" % (T_, want)) in r["out"]
+          and ("remove-wif-binding %s: %s\n" % (T_, old)) in r["out"], r["out"])
+
+    # without test_signin: what F5 prints is what it printed before the key existed
+    one, two = member("one"), member("two")
+    plain = [{"feature": "wif-link", "repo": "a", "action": "add-wif-binding",
+              "details": {"service_account": n, "role": ROLE, "member": m}}
+             for n, m in (("one-aa-deployer", one), ("two-bb-deployer", two))]
+    r = apply(plain, None)
+    check("no key: the apply log is exactly the old one",
+          r["rc"] == 0 and r["out"] == "write actions to apply: 2\nadd-wif-binding one-aa-deployer <- %s\n"
+          "add-wif-binding two-bb-deployer <- %s\n" % (one, two)
+          and r["calls"] == [gcall("add", "one-aa-deployer", one), gcall("add", "two-bb-deployer", two)], r["out"])
+    r = run_step("Report", {"plan.json": plain})
+    check("no key: the report's log and summary are exactly the old ones",
+          r["rc"] == 0 and r["out"] == ""
+          and r["summary"] == "## repos-wif-link\n\nExamined **1** repo(s); **2** plan entr(ies).\n\n"
+          "| repo | action | details |\n|---|---|---|\n" + "".join(
+              "| a | add-wif-binding | `%s` |\n" % json.dumps(a["details"], separators=(",", ":")) for a in plain),
+          (r["out"], r["summary"]))
+
+    r = apply([trm(old)], live_own, env={"WRITE_FAIL": "ERROR: NOT_FOUND: Service account x does not exist"})
+    check("apply: a removal waits like an addition (W1, 22 tries)",
+          r["rc"] == 1 and r["calls"] == [rm_call] * 22, (r["rc"], len(r["calls"]), r["out"][-300:]))
+
+    owner_role = trm(old)
+    owner_role["details"]["role"] = "roles/owner"
+    for label, bad, own in (
+            ("a line of another pool", trm(subject(env="staging", pool="p2")), live_own),
+            ("a line of another project number", trm(subject(env="staging", num="999")), live_own),
+            ("another role", owner_role, live_own),
+            ("the wanted line of a live tester", trm(want), live_own),
+            ("a whole-repo line", trm(member("project")), ret_own),
+            ("a person", trm("user:a@example.com"), ret_own),
+            ("a deployer's line", trm(old, s=DEP), live_own),
+            ("an account not in owned.json", trm(old, s="other-tester"), live_own),
+            ("no owned.json", trm(old), None),
+            ("owned.json without links", trm(old), {}),
+            ("an unmarked tester", trm(old), {"links": {T_: entry([], retired=True, marked=False)}}),
+            ("tester false", trm(old), {"links": {T_: entry([], retired=True, tester=False)}}),
+            ("an entry without members", trm(old), {"links": {T_: {"marked": True, "tester": True}}})):
+        refused("removal of " + label, [good, bad] if own is live_own else [bad], own, "refusing 1 " + TEXT_RM)
+    # the prefix comes from the workflow's inputs, not from the plan or owned.json
+    refused("a removal when the pool input differs", [trm(old)], ret_own, "refusing 1 " + TEXT_RM, env={"POOL": "p2"})
+    refused("a removal when the project number input differs", [trm(old)], ret_own, "refusing 1 " + TEXT_RM,
+            env={"PROJECT_NUMBER": "999"})
+    refused("an unknown verb beside a good removal", [trm(old), dict(good, action="set-iam-policy")], ret_own,
+            "outside the allow-list")
+    r = apply([tdrift("add-wif-binding", want), tdrift(RM_VERB, old)], live_own)
+    check("apply: report mode writes and removes nothing", r["rc"] == 0 and r["calls"] == [], r["calls"])
+
+    # plan -> owned.json -> apply, on one register and state
+    st = tstate(api_tester=tsa(wif(want)))
+    removal = plan("retire: plan", treg("retired"), st)
+    check("retire: plans the removal", removal == [trm(want)], removal)
+    r = apply(removal, owned("retire: owned", treg("retired"), st))
+    check("retire: the apply step accepts it", r["rc"] == 0 and r["calls"] == [gcall("remove", T_, want)], r["out"])
+    refused("the retired plan against the live register's owned.json", removal or [], owned("o", treg(), st),
+            "refusing 1 " + TEXT_RM)
+
+
+def tester_fetch_report_cases():
+    def acct(n, d=MK + "x"):
+        return {"email": "%s@%s.iam.gserviceaccount.com" % (n, PROJECT), "description": d}
+
+    base = [acct("api-deployer"), acct("repo-admin", "admin")]
+
+    def fetch(reg, live, **kw):
+        r = run_step("Fetch live state", {"repos.yaml": reg}, live=live, **kw)
+        r["sas"] = json.loads(r["state"] or "{}").get("service_accounts", {})
+        r["read"] = sorted(c[3].split("@")[0] for c in r["calls"] if c[2] == "get-iam-policy")
+        r["lists"] = sum(c[2] == "list" for c in r["calls"])
+        return r
+
+    r = fetch(treg(), base + [acct(T_), acct("gone-tester"), acct("theirs-tester", "theirs")],
+              pols={T_: {"etag": "e", "bindings": [wif(subject())]}})
+    check("fetch: reads the derived tester and a marked orphan, not an unmarked stranger",
+          r["rc"] == 0 and r["read"] == ["api-deployer", T_, "gone-tester"] and "theirs-tester" not in r["sas"]
+          and r["sas"][T_]["policy"]["bindings"] == [wif(subject())], (r["rc"], r["read"], r["out"][-300:]))
+    r = fetch(treg(), base)
+    check("fetch: a live tester that is missing is waited for, then 'has F6 created it?'",
+          r["rc"] == 1 and r["lists"] == 22 and "has F6 created it?" in r["out"], (r["lists"], r["out"][-300:]))
+    r = fetch(treg(), base, env={"REPORT_ONLY": "true"})
+    check("fetch: report_only does not wait for it", r["rc"] == 0 and r["lists"] == 1
+          and r["sas"].get(T_) == {"exists": False}, (r["rc"], r["lists"], r["out"][-300:]))
+    r = fetch(treg("retired"), base)
+    check("fetch: a retired tester that is deleted is not waited for",
+          r["rc"] == 0 and r["lists"] == 1 and r["sas"].get(T_) == {"exists": False}, (r["lists"], r["out"][-300:]))
+    r = fetch(treg("retired"), base + [acct(T_)])
+    check("fetch: a retired tester that exists is read", r["rc"] == 0 and T_ in r["read"], r["out"][-300:])
+    r = fetch(treg(), base + [acct(T_, "theirs")])
+    check("fetch: an unmarked derived tester reaches the planner with its description",
+          r["rc"] == 0 and r["sas"].get(T_, {}).get("description") == "theirs", (r["sas"], r["out"][-300:]))
+    r = fetch(treg(), base + [acct(T_)], pols={T_: {"etag": "e", "bindings": [
+        dict(wif(subject()), condition={"title": "t"})]}})
+    check("fetch: a condition on a tester stops the run",
+          r["rc"] == 1 and "error: api-tester: the policy carries an IAM condition" in r["out"]
+          and r["state"] is None, r["out"][-300:])
+
+    r = run_step("Report", {"plan.json": [unreg(None, "gone-tester", ROLE, subject()), insync("api-repo")]})
+    check("report: a null repo is not counted as a repo examined",
+          r["rc"] == 0 and "Examined **1** repo(s); **2** plan" in r["summary"], r["summary"])
 
 
 def main():
@@ -350,6 +751,11 @@ def main():
                        ("1pay-deployer", False), ("payments-api-run", False), ("", False), (None, False)]:
         check("is_project_sa(%r)" % (name,), repos_protected.is_project_sa(name) is want)
 
+
+    tester_plan_cases()
+    tester_owned_cases()
+    tester_apply_cases()
+    tester_fetch_report_cases()
 
     print("repos_wif_plan: %d checks, %d failed" % (COUNT[0], len(FAILURES)))
     for f in FAILURES:
