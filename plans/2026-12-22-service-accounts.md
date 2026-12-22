@@ -809,6 +809,12 @@ parts of phases 5 and 6; 7 limits phase 7; 8 and 9 block nothing and close the t
 2. **Jobs, queues and schedules are created by `repo-admin`: A.** The register line holds them, and the service's deploy account gets rights on that one job and queue.
 3. **A running account changes owner by hand-over: A.** One owner-approved central run releases the project's app accounts and removes no grant; the project's next run takes them over and writes its grants in that same run.
 4. **`repo-admin` may write the access list of jobs and queues: A.** Six permissions, the queue ones in a separate role, with a weekly read-back of every job and queue policy.
+5. **Google services are switched on as one standard set for every project: A.** The set is chosen, not copied from live lists. A plain service outside the set needs one central line, a named exception. The right to switch services on is taken from consumer C's shared CI account.
+6. **Encryption keys stay central for now: A.** The earlier ruling (R8) stands. A new key is one central change, a named exception. A key grant may name an account the project made.
+
+Point 7 above is **ANSWERED: A, in its new form.** A custom account is only an account that a GitHub job signs in to, and it expires with its sign-in, at most 90 days ahead. An account that a service runs as, or that Google uses, is always a standard kind.
+
+Point 9 above is **ANSWERED: yes.** `repo-admin` may manage only secrets named `<d>-env`, by a role of its own with a secret-name condition, after phase 5's audit shows what exists and after a live proof that create works under the condition.
 
 ## 16. Evidence index
 
