@@ -297,6 +297,68 @@ unprotected main that is every writer of that repo (section 14.4). (d) NOT VERIF
 repos created after 2026-07-15 use a subject with owner and repo ids; the sign-in then fails closed
 and the live proof shows it. (e) Only a register in the mode can use the kind.
 
+### Settled while building phase 1 (2026-12-22)
+
+The spec left these open. Each is settled here by the code as it is today, and by the rules: least
+access, fail closed, one writer per policy, never remove a line we do not own, and the same plans
+for a project without the key. The exact texts are in the pages named in
+[repos-register.md section 13.7](../docs/repos-register.md#137-settled-details). Where this plan
+says "verdict V5" for the Environment check, read V6.
+
+1. **The Environment check is V6, not V5.** V5 is taken: it is the check on F9's `changes` output
+   (VERIFIED `actions/env-up/verdict.sh:145`), and a changed code would change an existing project's
+   output.
+2. **A tester's mode in F5, F6 and F8 is the mode of the repo that holds the `deploys` entry.** F5
+   and F8 already plan a service's lines in that repo's mode (VERIFIED `scripts/repos_wif_plan.py:56`,
+   `scripts/repos_secrets_plan.py:172`). F6 reads a mode from a `service_accounts` entry
+   (`scripts/repos_sa_plan.py:79`), and a derived account has none, so it follows the same repo: one
+   key, one mode, and no write for a repo in `report`. The sign-in repo cannot give the mode, since
+   it may not be in the register.
+3. **`retired-account` is `{"service_account", "description"}`, a warning, and never a failure,**
+   also in a `report_only` run: the owner chose that state. A retired account that can still act is
+   not hidden: F5 reports each line left on it and F8 its reader line, and both fail the weekly run
+   (`.github/workflows/repos-wif-link.yml:316-321`, `repos-secrets.yml:347-351`).
+4. **A `<d>-tester` that exists without the marker is refused by F6, F5 and F8, live or retired,**
+   each with the text it has today for `<d>-run` and `<d>-deployer` (`repos_sa_plan.py:137`,
+   `repos_wif_plan.py:132`, `repos_secrets_plan.py:84`). We never write to, or remove a line for, an
+   account we cannot show is ours. A missing live tester gets today's "does not exist" texts
+   (`repos_wif_plan.py:130`, `repos_secrets_plan.py:74`) and today's wait.
+5. **The wait reason for a `-tester` is "has F6 created it?".** Today any name that does not end
+   `-run` or `-deployer` is sent to the access side (`scripts/repos_wait.py:74-76`), which would be
+   wrong advice. `scripts/repos_wait.py` and `tests/run_repos_wait_tests.py` are in no unit above:
+   **U1 owns them**, since U3, U4 and U5 all call the helper.
+6. **Rule 3 covers `test_signin`** (`deploys[i].test_signin belongs to a cloud_run entry`). Rule 4
+   must not judge it: one list of keys drives rules 2, 3 and 4 today
+   (`scripts/repos_plan.py:257-283`). **Rule 17's `<who>`** is the account under `service_accounts`
+   (as rules 8 to 10 do, `:305-317`) and the repo under `gcp.service_accounts` (as F5's own errors
+   do, `repos_wif_plan.py:63`).
+7. **Doctor B12 covers every `<d>-tester`, live or retired; verdict V1 covers the live ones.** B12
+   asks what F6 would refuse later (`actions/env-up/doctor-gcp.sh:96-117`), and F6 now refuses an
+   unmarked tester. Neither needs a new read: both use the account list they already have.
+8. **F5's `owned.json`**: a tester's entry adds `"tester": true` and `"retired": true|false`;
+   `members` is the one wanted subject, or empty when retired. A deployer's entry keeps its two keys
+   (`repos_wif_plan.py:155-158`), so the file is the same without the key. The pool prefix comes from
+   the workflow's inputs, never from the plan. One refusal text was missing and is new:
+   `refusing <n> removal(s) of a sign-in line that is not a test sign-in account's own replaced or retired subject; nothing applied`.
+9. **F8's Plan step writes `testers.json`**, `{"testers": {"<d>": "live"|"retired"}}`, from the
+   register only (`--testers`), read the way F5 reads `owned.json`: no file means today's checks, an
+   unreadable file stops the run (`repos-wif-link.yml:278-284`).
+10. **"two-principal" stays for a service without a live tester; "three-principal" is only for a
+    service with one.** Two separate counts. One text for the whole plan would change the output of a
+    project that has no tester (`repos-secrets.yml:293`).
+11. **F6's `--owned-names` leaves a retired tester out.** F6 never writes to one, so the second check
+    refuses a write the planner should never plan.
+12. **V6, a read that fails with anything but 404, is `CANNOT-VERIFY`**, as check A3 does
+    (`actions/env-up/doctor-github.sh:52-58`). A 404 is "does not exist". A rule means a named branch
+    or tag rule, the kind F9 writes; "protected branches only" does not count.
+13. **V6, a sign-in repo other than the caller, must be listed and in `enforce` in the register F9
+    read.** The verdict has no token for that repo and gets none. A listed Environment always has a
+    rule (`scripts/repos_env_plan.py:76-78`), F9 writes it only in `enforce` (`:88-90`), and the
+    verdict runs only when F9 did not fail (`.github/workflows/env-up.yml:398-399`). A repo in
+    `report` would pass with no rule ever written, so it now fails.
+    NOT VERIFIED: that `GITHUB_TOKEN` with `actions: read` can read an Environment of the caller
+    (`docs/env-up.md`, "Open points for the builder"). If it cannot, V6 fails closed.
+
 ## 7. The generated file (phase 2)
 
 **What it is.** A consistency check and a review aid. It makes every change in access, also one

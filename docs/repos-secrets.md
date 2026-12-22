@@ -104,18 +104,63 @@ It can read the whole value.
 | `retire: true`, line present | `remove-secret-binding`, without `prune` (in `report`, `drift{would: remove-secret-binding}`) |
 | `retire: true`, account already deleted | `in-sync`, adds no line |
 | key removed, line present | `drift{would: remove-secret-binding}`; removed only with `prune: true` |
+| live, account missing | normal run: waited for (W1), then the propagation message. `report_only`: the error below |
+| live or retired, the account exists without the marker | refused: exit `1`, nothing planned for any repo |
 | `repo` or `environment` changed | no change: the reader line names the account |
 
 Delete a retired account only after a run has removed its line: `prune` cannot remove the line of a
 deleted account (see the known limit above).
 
-**The second check before writing.** The Plan step writes, from the register and not from the plan,
-which services have a live or a retired tester. The apply step then holds three rules:
+**Mode.** As for the other two lines: the mode of the repo that holds the entry. F5 and F6 use the
+same one for the tester.
 
-- `add-secret-binding` accepts `<service>-tester` with `secretAccessor` only. Anything else stops
-  with `refusing <n> binding(s) outside the three-principal policy`.
-- `remove-secret-binding` without `prune` is accepted for a retired tester's line.
-- A live tester's line is one the policy is meant to hold and cannot be removed. A retired one can.
+**Refusals.** They are the texts F8 already has for `<service>-run` and `<service>-deployer`, with
+the tester's name:
+
+- missing, live:
+  `error: <repo>: service account <service>-tester does not exist: run F6 (repos-service-accounts) first`.
+  A normal run waits first: the fetch step adds every live tester to the names it waits for, and
+  ends with the propagation message and the reason
+  `the account is not found (has F6 created it?)`
+  ([§12.5](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation)).
+- not marked, live or retired:
+  `error: <repo>: <service>-tester is not marked [project-owned]: F8 writes no policy for an account that F6 did not create`.
+
+A retired tester is never waited for. When the account list holds it, the fetch step passes its
+description to the planner, for the marker check. When it is already deleted, F8 plans nothing for
+it.
+
+**The second check before writing.** The Plan step writes `testers.json` with
+`repos_secrets_plan.py --feature secrets --register <file> --testers`. It reads the register only,
+never the live state and never the plan:
+
+```json
+{"testers": {"payments-api": "live", "ledger-worker": "retired"}}
+```
+
+One key for each service whose entry has `test_signin`: `retired` with `retire: true`, else `live`.
+In the mode with no such entry it is `{"testers": {}}`. Without the mode it is `{}`. With no file,
+or no `testers` in it, today's checks are the only ones. A file that is there but cannot be read
+(not a JSON object, or `testers` that is not an object of those two words) is not "off": the run
+stops with `::error::testers.json cannot be read as {"testers": {...}}; nothing applied`.
+
+The apply step reads the service `<service>` from each action's secret name, as today, and holds
+these rules before the first write:
+
+- **A service without a live tester** (no key, or a retired one) keeps today's check and today's
+  text, byte for byte: `refusing <n> binding(s) outside the two-principal policy; nothing applied`.
+  A line for `<service>-tester` is outside that policy.
+- **A service with a live tester** also accepts `<service>-tester` with `secretAccessor`, and no
+  other role for it. Anything else stops with
+  `refusing <n> binding(s) outside the three-principal policy; nothing applied`. The two counts are
+  separate, and the two-principal one is judged first.
+- **`remove-secret-binding` without `prune`** is accepted for exactly one line: the member
+  `serviceAccount:<service>-tester@<project>.iam.gserviceaccount.com` with `secretAccessor`, on a
+  service that `testers.json` marks `retired`. Every other removal is counted as today and stops
+  with today's text when `prune` is not true.
+- **A live tester's line is one the policy is meant to hold**: its removal stops with today's text,
+  `refusing <n> removal(s) of a line the policy is meant to hold; nothing applied`. A retired
+  tester's line is not protected.
 
 ## The NEVER list
 

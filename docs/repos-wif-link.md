@@ -100,26 +100,77 @@ ends `-tester`.
 | `retire: true`, account exists | `remove-wif-binding` for every subject line of this pool |
 | `retire: true`, account already deleted | `in-sync`; does not wait for it |
 | key removed (marked `-tester`, not derived) | each line is `unregistered-binding`; nothing is removed |
+| live, account missing | normal run: waited for (W1), then the propagation message. `report_only`: the error below |
+| live or retired, the account exists without the marker | refused: exit `1`, no plan, in both modes |
+| a `-tester` account that no entry derives and that is not marked | not examined: it is not the project's |
 
 In `report` a removal is `drift{would: remove-wif-binding}`. In `enforce` it is written, with no
 `prune` input. Only a line with this pool's `principal://.../subject/repo:` prefix can ever be
 removed. Any other line (another role, another pool, a `principalSet`, a person) is
 `unregistered-binding`: reported, never removed.
 
-**The second check before writing.** `owned.json` also lists the testers. The apply step accepts:
+**Mode.** A tester's lines are planned in the mode of the repo whose `deploys` holds the key: that
+repo's `mode`, else `defaults.mode`, else `report`, whether or not the repo lists
+`gcp.service_accounts`. The sign-in repository plays no part: it may not be in the register.
 
-- `add-wif-binding` on a `<d>-deployer` as today, or on a `<d>-tester` that `owned.json` holds with
-  a member that starts `principal://` and holds `/subject/repo:`. For a tester, any other member
-  stops the run with
-  `refusing <n> sign-in line(s) on a test sign-in account that are not its one subject; nothing applied`.
-- `remove-wif-binding` only on a tester in `owned.json`, for the sign-in role, for a member with
-  this pool's `principal://.../subject/repo:` prefix: every such line of a retired tester, and every
-  such line but the wanted one of a live tester. A retired tester is one that the Plan step's own
-  reading of the register marks retired.
+**The `repo` of a plan entry.** For a derived tester it is the repo that holds the key. For a marked
+`<x>-tester` that no entry derives it is the repo that deploys `<x>`, when `<x>` is a `cloud_run` of
+the register, else `null`. The Report step does not count `null` as a repo examined.
+
+**Refusals.** They are the texts F5 already has for a deployer, with the tester's name:
+
+- missing, in a `report_only` run (a normal run waits first, and ends with the propagation message
+  and the reason `the account is not found (has F6 created it?)`,
+  [§12.5](repos-register.md#125-waiting-for-a-new-account-or-grant-propagation)):
+  `error: <d>-tester: service account does not exist (F5 never creates one; use F6)`
+- not marked, live or retired:
+  `error: <d>-tester: not marked [project-owned]: F5 links only accounts that F6 created`
+
+A retired tester whose account is already deleted is neither: F5 does not wait for it and plans
+`in-sync`.
+
+**The second check before writing.** `owned.json` also lists the testers. A deployer's entry keeps
+exactly today's two keys, so a register without `test_signin` gives the same file as before. A
+tester's entry has two more:
+
+```json
+{"links": {
+  "payments-api-deployer": {"marked": true, "members": ["principalSet://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/attribute.repository/example-org/payments-api"]},
+  "payments-api-tester": {"marked": true, "tester": true, "retired": false, "members": ["principal://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/subject/repo:example-org/project:environment:e2e"]},
+  "ledger-worker-tester": {"marked": true, "tester": true, "retired": true, "members": []}
+}}
+```
+
+- Only a derived tester whose account exists has an entry. A retired tester that is already deleted
+  has none, and neither has a marked `-tester` that no entry derives: nothing is ever written there.
+- `members` holds the one wanted subject of a live tester, and is empty for a retired one.
+- `retired` comes from the register, never from the plan.
+- **This pool's prefix** is
+  `principal://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/subject/repo:`.
+  The apply step builds it from the workflow's own `project_number` and `pool` inputs, not from the
+  plan and not from `owned.json`.
+
+The apply step checks the whole plan before the first write, in this order:
+
+1. The allow-list of verbs gains `remove-wif-binding`.
+2. `add-wif-binding` on a `<d>-deployer`: as today. On an account that `owned.json` holds with
+   `"tester": true`: the member must be the one in `members` and start with this pool's prefix, else
+   `::error::refusing <n> sign-in line(s) on a test sign-in account that are not its one subject; nothing applied`.
+   On any other name, a `-tester` that `owned.json` does not hold included: today's text,
+   `refusing <n> binding(s) on a service account that is not a <deployable>-deployer; nothing applied`.
+3. `remove-wif-binding` is accepted only when all of these hold: the account is in `owned.json` with
+   `"tester": true` and `"marked": true`; the role is `roles/iam.workloadIdentityUser`; the member
+   starts with this pool's prefix; the member is not in `members`. So every such line of a retired
+   tester may go, and every such line but the wanted one of a live tester. Else
+   `::error::refusing <n> removal(s) of a sign-in line that is not a test sign-in account's own replaced or retired subject; nothing applied`.
+4. Today's check of every planned link against `links` runs after these, unchanged.
+
+A removal is written like an addition, through the same wait (W1).
 
 ## Modes
 
-The mode is the repo's `mode`, else `defaults.mode`, else `report`. In `report` the Apply step has
+The mode is the repo's `mode`, else `defaults.mode`, else `report`. For a test sign-in account it is
+the repo that holds the `test_signin` key ([above](#test-sign-in-accounts)). In `report` the Apply step has
 nothing to do and the job summary lists every repo examined (with the count). In `enforce` the
 `add-wif-binding` actions run in plan order and the first failure stops the job.
 

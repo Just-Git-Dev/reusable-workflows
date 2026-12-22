@@ -83,7 +83,7 @@ refuses it, as today. F6 never waits: an account that is missing is one to creat
 **Second check before writing.** The Plan step writes `owned.json` from the register, not from the
 planner's output: `{"names": ["payments-api-deployer", "payments-api-run", ...]}`, the `<d>-run` and
 `<d>-deployer` of every `cloud_run`, sorted, plus (added in v8.5.0) the `<d>-tester` of every entry
-with `test_signin`. Without the key it writes `{}`. The apply step checks the whole
+with `test_signin` and no `retire: true`. Without the key it writes `{}`. The apply step checks the whole
 plan against it before the first write. Every create or update must name an account in `names`, and
 every description it writes must start with the marker. Else nothing is applied:
 `::error::refusing <n> write(s) on an account the register does not own, or with a description that lacks the marker; nothing applied`.
@@ -100,19 +100,46 @@ F5 and F7 stop the same way.
 A `cloud_run: <d>` entry with `test_signin` makes F6 plan `<d>-tester` beside the listed accounts.
 Nobody writes it under `service_accounts:`. F6 writes exactly this description:
 `[project-owned] Test sign-in account of <d> (standard kind test_signin; derived by the register, do not edit)`.
-As for every account in the mode, F6 never adopts an unmarked account of the same name.
+The display name is the account's name, as for an entry without `display_name`.
 
 | State | What F6 does |
 |---|---|
 | live, account missing | `create-service-account` (in `report`, `drift{would: create-service-account}`) |
-| live, account exists | checked like any other: `in-sync`, or `update-service-account` |
-| `retire: true`, account exists | keeps it and lists it as `retired-account`. F6 never deletes it |
+| live, account exists and is marked | checked like any other: `in-sync`, or `update-service-account` |
+| `retire: true`, account exists and is marked | keeps it and lists it as `retired-account`. F6 never deletes it |
 | `retire: true`, account already deleted | `in-sync`, creates nothing |
+| live or retired, an account of that name exists without the marker | refused: error, exit `1`, no plan, nothing written for any account |
 | key removed, account exists | `unregistered-account`, with a warning; a `report_only` run fails |
 | `repo` or `environment` changed | no change: the account is the same |
 
-To switch one off, see [§13.4](repos-register.md#134-switching-it-off). Whether `retired-account`
-fails a `report_only` run is [not settled](repos-register.md#137-not-settled).
+**Mode.** A derived tester has no `service_accounts:` entry that could carry a `mode`. Its mode is
+that of the repo whose `deploys` holds the key: that repo's `mode`, else `defaults.mode`, else
+`report`. F5 and F8 use the same one, so a repo in `report` gets no write from any of the three.
+The sign-in repository plays no part: it may not be in the register.
+
+**Not marked.** F6 never adopts an account, and a tester is no exception, live or retired. The text
+is the one of the mode, with the tester's name:
+
+```
+error: payments-api-tester: an account of this name already exists and is not marked [project-owned]: F6 never adopts an account. Rename the service in the register, have the account's owner delete it first, or put the marker back if F6 made it
+```
+
+**`retired-account`.** One entry for each retired tester that exists and is marked, in both modes,
+and nothing else for that account: no create and no update, also when its description differs. Its
+`details` have the shape of `unregistered-account`:
+`{"service_account": "<d>-tester", "description": "<the live description, marker included>"}`.
+The Report step prints one warning for each, in every run:
+`::warning::<d>-tester is retired and still exists: have a person delete it, then remove test_signin from the register`.
+It is not a finding. It changes no exit code and is counted in neither number of a `report_only`
+run, because the owner chose that state. A retired account that can still sign in or read the secret
+does fail the weekly run, in F5 and F8, which see its lines
+([§12.8](repos-register.md#128-report_only-and-the-weekly-run)).
+
+**Second check before writing.** `repos_plan.py --owned-names` lists a live tester and leaves a
+retired one out: F6 never writes to a retired account, so a planned write on one is refused with
+the text above ("an account the register does not own").
+
+To switch one off, see [§13.4](repos-register.md#134-switching-it-off).
 
 <a id="report_only"></a>
 
@@ -122,11 +149,14 @@ fails a `report_only` run is [not settled](repos-register.md#137-not-settled).
 it, and one weekly caller runs the four: meaning, exit codes and caller are in
 [repos-register.md §12.8](repos-register.md#128-report_only-and-the-weekly-run).
 
-For F6 the findings are a `drift` and, in the mode, an `unregistered-account`. The access side's audit
+For F6 the findings are a `drift` and, in the mode, an `unregistered-account`. A `retired-account` is
+not one ([above](#test-sign-in-accounts)). The access side's audit
 counts marked accounts as the project's and does not judge them, so this run is what notices one that
 nobody registered. In a `report_only` run, and only then, this line replaces today's first summary line:
 `Examined **N** registered and **M** live service account(s); report_only: **D** difference(s), **X** extra.`
-N is the number of `service_accounts:` entries, M the number of accounts in the live state.
+N is the number of `service_accounts:` entries plus (added in v8.5.0) the entries with `test_signin`,
+live or retired. M is the number of accounts in the live state. The first line of a normal run counts
+the same N.
 
 Without the mode F6 plans no `unregistered-account`. If a live account carries the marker all the same
 (the key was taken out of the register), a `report_only` run warns once per account, from the fetch
@@ -136,7 +166,8 @@ A normal run without the mode stays silent about it, as today.
 
 ## Modes
 
-Per entry: the entry's `mode`, else `defaults.mode`, else `report`. In `report` the job summary
+Per entry: the entry's `mode`, else `defaults.mode`, else `report`. A derived `<d>-tester` takes the
+mode of the repo that holds its `test_signin` key ([above](#test-sign-in-accounts)). In `report` the job summary
 lists the count of service accounts examined and every plan entry; nothing changes. In `enforce`
 the write actions run in plan order and the first failure stops the job.
 
