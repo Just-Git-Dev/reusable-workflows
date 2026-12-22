@@ -814,6 +814,8 @@ parts of phases 5 and 6; 7 limits phase 7; 8 and 9 block nothing and close the t
 
 Point 7 above is **ANSWERED: A, in its new form.** A custom account is only an account that a GitHub job signs in to, and it expires with its sign-in, at most 90 days ahead. An account that a service runs as, or that Google uses, is always a standard kind.
 
+Point 8 above is **ANSWERED: A.** No review gate on the root repo for now: the list of writers and the weekly run are the controls. C stays the option if a gate is wanted later without a paid plan.
+
 Point 9 above is **ANSWERED: yes.** `repo-admin` may manage only secrets named `<d>-env`, by a role of its own with a secret-name condition, after phase 5's audit shows what exists and after a live proof that create works under the condition.
 
 ## 16. Evidence index
