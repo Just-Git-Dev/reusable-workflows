@@ -803,6 +803,13 @@ parts of phases 5 and 6; 7 limits phase 7; 8 and 9 block nothing and close the t
    proof that create works under the condition (NOT VERIFIED).
    - Recommendation: yes, after phase 5's audit shows what exists.
 
+### 15a. Answers to the placement review (owner, 2026-12-22)
+
+1. **Project-wide rights of a service's account: A.** The central repo gives the two harmless fixed rights (telemetry, quota) once to every service account of a project. Any other project-wide right, for example Firebase admin, is one line in a short central list with pinned roles.
+2. **Jobs, queues and schedules are created by `repo-admin`: A.** The register line holds them, and the service's deploy account gets rights on that one job and queue.
+3. **A running account changes owner by hand-over: A.** One owner-approved central run releases the project's app accounts and removes no grant; the project's next run takes them over and writes its grants in that same run.
+4. **`repo-admin` may write the access list of jobs and queues: A.** Six permissions, the queue ones in a separate role, with a weekly read-back of every job and queue policy.
+
 ## 16. Evidence index
 
 RW: `scripts/repos_wif_plan.py:68-74, 118-126, 140-142`; `scripts/repos_secrets_plan.py:32-36, 111`;
