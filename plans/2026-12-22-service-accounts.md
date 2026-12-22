@@ -707,6 +707,10 @@ parts of phases 5 and 6; 7 limits phase 7; 8 and 9 block nothing and close the t
    - C: the entry carries `owner: <team>` and `since: <date>`, and the fixed text includes them. Owner
      and date survive; the entry is no longer "the service name alone".
    - Recommendation: C if the owner and date matter in the console, else A.
+   - **ANSWERED 2026-12-22: C.** Each service entry carries `owner: <team>` and `since: <date>`, and the
+     fixed description of its derived accounts is built from them, so the owner and the date stay
+     visible in the console. An entry is therefore no longer the service name alone. The schema, the
+     rule for an entry that lacks them and the exact text are written in the phase 4 spec, before its tests.
 2. **Does every service get a secret (blocks phase 4)?** Answer 3 says `{cloud_run: api}` alone gives
    `api-env`. Today the secret is made only with `env_secret: true`.
    - A: follow the answer: every service in the mode gets `<d>-env`; the migration lists one
