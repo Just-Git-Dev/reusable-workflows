@@ -753,6 +753,10 @@ parts of phases 5 and 6; 7 limits phase 7; 8 and 9 block nothing and close the t
      which changes the command people use.
    - C: tag conditions; not designed, needs tags on every resource.
    - Recommendation: A, with B for log reading later.
+   - **ANSWERED 2026-12-22: A now, B later.** A grant that only works for the whole project is a custom
+     role with exactly the permissions needed, on a short named list pinned by a test. This is a
+     named exception to answer 4. Log reading moves to a log view with a name condition in a later
+     step; no other phase waits for it. C is not pursued.
 5. **May a read-only Environment have no branch rule (blocks the `wif_repos` part of phase 6)?**
    Example: a cleaner account that only lists and reads, used by pull-request dry runs. "Never a
    whole repo" stands; the account moves to an Environment. Dry runs from a branch then need that
