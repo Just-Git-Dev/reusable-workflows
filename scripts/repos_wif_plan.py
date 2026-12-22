@@ -5,8 +5,10 @@
 
 Prints the docs/repos-register.md §8 action list to stdout (exit 0), or nothing to stdout and one
 `error: <repo|sa|register>: <reason>` line per error to stderr (exit 1). The NEVER list is enforced
-here by vocabulary: the only write verb this planner can emit is `add-wif-binding`, always with
-`roles/iam.workloadIdentityUser`; there is no verb for removal, a key, or a project-level grant.
+here by vocabulary: the only write verbs this planner can emit are `add-wif-binding` and
+`remove-wif-binding`, always with `roles/iam.workloadIdentityUser`; there is no verb for a key or a
+project-level grant. A removal is planned only for a test sign-in account `<d>-tester` the register
+derives (section 13), and only of its own replaced or retired subject line of this pool.
 """
 
 import argparse
@@ -16,6 +18,7 @@ import sys
 
 import yaml
 
+import repos_derive
 import repos_plan
 import repos_protected
 
@@ -130,6 +133,15 @@ def main(argv=None):
             errors.append((s, "service account does not exist (F5 never creates one; use F6)"))
         elif on and not repos_protected.is_marked((live.get(s) or {}).get("description")):
             errors.append((s, "not marked [project-owned]: F5 links only accounts that F6 created"))
+    # the test sign-in accounts `<d>-tester` (empty outside the mode). A retired one may already be deleted.
+    testers = repos_derive.derive(reg)
+    for t in testers:
+        s = t["name"]
+        if not (live.get(s) or {}).get("exists"):
+            if not t["retired"]:
+                errors.append((s, "service account does not exist (F5 never creates one; use F6)"))
+        elif not repos_protected.is_marked(live[s].get("description")):
+            errors.append((s, "not marked [project-owned]: F5 links only accounts that F6 created"))
     if errors:
         for who, why in dict.fromkeys(errors):
             print("error: %s: %s" % (who, why), file=sys.stderr)
@@ -140,6 +152,12 @@ def main(argv=None):
     def member(repo):
         return ("principalSet://iam.googleapis.com/projects/%s/locations/global/"
                 "workloadIdentityPools/%s/attribute.repository/%s/%s" % (number, pool, org, repo))
+
+    prefix = ("principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/"
+              "subject/repo:" % (number, pool))
+
+    def subject(t):
+        return "%s%s/%s:environment:%s" % (prefix, org, t["sign_in_repo"], t["environment"])
 
     # every register-listed link per SA: these are the "listed" bindings
     listed = {}
@@ -155,8 +173,54 @@ def main(argv=None):
                 e = links.setdefault(s, {"marked": repos_protected.is_marked(live[s].get("description")),
                                          "members": []})
                 e["members"].append(member(name))
+        for t in testers:
+            if (live.get(t["name"]) or {}).get("exists"):
+                links[t["name"]] = {"marked": repos_protected.is_marked(live[t["name"]].get("description")),
+                                    "tester": True, "retired": t["retired"],
+                                    "members": [] if t["retired"] else [subject(t)]}
         print(json.dumps({"links": links} if on else {}))
         return 0
+
+    # marked `-tester` accounts that no entry derives (the key was removed): every line is reported, none removed
+    derived = {t["name"] for t in testers}
+    orphans = {}
+    for s in sorted(live) if on else []:
+        a = live[s] or {}
+        if s.endswith("-tester") and s not in derived and a.get("exists") \
+                and repos_protected.is_marked(a.get("description")):
+            deployer = s[:-len("-tester")] + "-deployer"
+            orphans.setdefault(next((n for n, ds in own.items() if deployer in ds), None), []).append(s)
+
+    def lines(s):
+        return [(b.get("role"), m) for b in (live.get(s, {}).get("policy") or {}).get("bindings") or []
+                for m in b.get("members") or []]
+
+    def unregistered(repo, s, role, m):
+        return act(repo, "unregistered-binding", {"service_account": s, "role": role, "member": m})
+
+    def tester_actions(t):
+        s = t["name"]
+        if not (live.get(s) or {}).get("exists"):
+            return []                                           # retired and already deleted
+        mode = "report" if args.report_only else t["mode"]
+        want = None if t["retired"] else subject(t)
+
+        def change(verb, m):
+            d = {"service_account": s, "role": ROLE, "member": m}
+            if mode == "enforce":
+                return act(t["declared_in"], verb, d)
+            return act(t["declared_in"], "drift", dict(would=verb, **d))
+
+        have = lines(s)
+        mine = [change("add-wif-binding", want)] if want and (ROLE, want) not in have else []
+        for role, m in have:                                    # after the add: the new line first, then the old
+            if role == ROLE and m == want:
+                continue
+            if role == ROLE and m.startswith(prefix):
+                mine.append(change("remove-wif-binding", m))
+            else:
+                mine.append(unregistered(t["declared_in"], s, role, m))
+        return mine
 
     by_name = {name: (mode, sas) for name, mode, sas in repos}
     out, reported = [], set()
@@ -192,8 +256,15 @@ def main(argv=None):
                 for m in b.get("members") or []:
                     mine.append(act(name, "unregistered-binding",
                                     {"service_account": s, "role": b.get("role"), "member": m}))
-        if mine or name in by_name:
+        holds = [t for t in testers if t["declared_in"] == name]
+        for t in holds:
+            mine.extend(tester_actions(t))
+        for s in orphans.get(name, []):
+            mine.extend(unregistered(name, s, role, m) for role, m in lines(s))
+        if mine or name in by_name or holds:
             out.extend(mine or [act(name, "in-sync", {})])
+    for s in orphans.get(None, []):
+        out.extend(unregistered(None, s, role, m) for role, m in lines(s))
     print(json.dumps(out))
     return 0
 
