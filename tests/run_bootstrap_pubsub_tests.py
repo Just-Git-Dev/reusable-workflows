@@ -1655,11 +1655,12 @@ def fix_cases():
 # subscription whose dead-letter topic the caller may not publish to. The fake gcloud above now enforces that rule.
 OWN_NAME = "this workflow's own account"
 OWN = f"serviceAccount:{SA}"
+OWN_SHORT = SA.split("@")[0]        # the same account, as a manifest's publishers would name it
 DEAD = "orders.poke.dead"
 DEAD_TRIES = 7
 GOOGLE_SENTENCE = "does not have pubsub.topics.publish permission on the requested dead letter topic"
-FINAL_MSG = ("could not create subscription worker-orders-poke: Google still refuses its dead-letter topic orders.poke.dead after 7 tries, "
-             "20 s apart (2 minutes). Most often the new publisher grant on that topic has not applied yet: re-run. If the re-run ends the same "
+FINAL_MSG = ("could not create subscription worker-orders-poke: Google still refuses its dead-letter topic orders.poke.dead after 7 tries in total "
+             "in this run, 20 s apart (2 minutes). Most often the new publisher grant on that topic has not applied yet: re-run. If the re-run ends the same "
              "way, the cause is something else: read Google's text. Earlier writes stay.")
 HAND_FIX = (f"This is the workflow's own grant: without it Google refuses the dead-letter topic. An owner can run: gcloud pubsub topics "
             f"add-iam-policy-binding {DEAD} --project={PROJECT} --member={OWN} --role={PUB}. Then re-run.")
@@ -1761,7 +1762,10 @@ def s36(mutate=None):
     w2.save()
     r2 = w2.run(m, mutate=mutate, timeout=limit_of(mutate))
     c1, c2 = sub_calls(r2, "create", "worker-orders-poke"), sub_calls(r2, "create", "orders-poke-dead-review")
-    b = r2["rc"] == 1 and len(c1) == 5 and len(c2) == 3
+    # the second is refused 3 times only: the message must say the 7 are the total of the run
+    total_msg = ("could not create subscription orders-poke-dead-review: Google still refuses its dead-letter topic order.created "
+                 "after 7 tries in total in this run, 20 s apart (2 minutes).")
+    b = r2["rc"] == 1 and len(c1) == 5 and len(c2) == 3 and total_msg in r2["out"]
     return a and b, ("a", r["rc"], len(creates), waits_of(r)[:2], r["out"][-300:], "b", r2["rc"], len(c1), len(c2), r2["out"][-300:])
 
 
@@ -1780,14 +1784,37 @@ def s37(mutate=None):
     return cond, (r0["rc"], r["rc"], len(ups), r["out"][-400:])
 
 
-def s38(mutate=None):
+def refused_grant(code, manifest, topic, mutate):
+    """A run whose policy write on `topic` is answered with `code`."""
     w = World()
-    w.state["http"] = {"topics/" + DEAD + ":setIamPolicy": 403}
+    w.state["http"] = {"topics/" + topic + ":setIamPolicy": code}
     w.save()
-    r = w.run(FULL, mutate=mutate, timeout=limit_of(mutate))
+    return w.run(manifest, mutate=mutate, timeout=limit_of(mutate))
+
+
+def s38(mutate=None):
+    r = refused_grant(403, FULL, DEAD, mutate)
     pw = [c for c in writes(r) if wdesc(c) == "policy topics/" + DEAD]
     cond = (r["rc"] == 1 and len(pw) == 1 and HAND_FIX in r["out"] and not any(wdesc(c).startswith("subscriptions") for c in writes(r)))
-    return cond, (r["rc"], len(pw), r["out"][-500:])
+    bad = [] if cond else [("403", r["rc"], len(pw), r["out"][-500:])]
+    # the account is also declared under publishers: still its own grant, so still the hand fix
+    declared = mf()
+    next(t for t in declared["topics"] if t["name"] == DEAD)["publishers"] = [OWN_SHORT]
+    r = refused_grant(403, declared, DEAD, mutate)
+    if not (r["rc"] == 1 and HAND_FIX in r["out"]):
+        bad.append(("403, declared", r["rc"], r["out"][-500:]))
+    # anything but a 403 is not a missing right: a re-run is the step, and no owner is asked
+    for code in (409, 401, 500, 0):
+        r = refused_grant(code, FULL, DEAD, mutate)
+        if not (r["rc"] == 1 and f"(HTTP {code})" in r["out"] and "re-run to pick up" in r["out"] and "An owner can run" not in r["out"]):
+            bad.append((code, r["rc"], r["out"][-500:]))
+    # the own account on a topic that is no dead-letter topic is an ordinary publisher grant
+    plain = mf()
+    plain["topics"][0]["publishers"] = [OWN_SHORT]
+    r = refused_grant(403, plain, plain["topics"][0]["name"], mutate)
+    if not (r["rc"] == 1 and "(HTTP 403)" in r["out"] and "An owner can run" not in r["out"]):
+        bad.append(("403, not a dead-letter topic", r["rc"], r["out"][-500:]))
+    return not bad, bad
 
 
 def s41(mutate=None):
@@ -1905,6 +1932,21 @@ def s45(mutate=None):
     return a and b and c, (a, ra["out"][-200:], b, rb["out"][-200:], c, rc_["out"][-200:])
 
 
+def s46(mutate=None):
+    """Two accounts run the workflow on one project: the second is told the first's grant may be another run's."""
+    other = "prov-b@" + PROJECT + ".iam.gserviceaccount.com"
+    w = converged()
+    mk_policy(w, "topics/order.created", PUB, policy_members(w, "topics/order.created", PUB) + ["serviceAccount:stray@other.iam.gserviceaccount.com"])
+    w.save()
+    r = w.run(FULL, env={"SERVICE_ACCOUNT": other}, dry=True, mutate=mutate, timeout=limit_of(mutate))
+    hint = "It may be another account that runs this workflow: if that account still runs it, keep the grant. Otherwise remove it by hand."
+    on_dead = [l for l in lines(r) if l.startswith("::warning::topic " + DEAD) and OWN in l]
+    off_dead = [l for l in lines(r) if l.startswith("::warning::topic order.created") and "stray@" in l]
+    cond = (r["rc"] == 0 and len(on_dead) == 1 and on_dead[0].endswith(hint) and len(off_dead) == 1
+            and off_dead[0].endswith("It is left as it is: remove it by hand.") and "2 not in the manifest" in r["out"])
+    return cond, (r["rc"], on_dead, off_dead, r["out"][-400:])
+
+
 def is_perm_parity(page, head, code_perms, perms=PERMS):
     """The page's grants table names the own account, the workflow header names it, and the 12 permissions agree (no publish)."""
     row = any(l.startswith("|") and "dead_letter.topic" in l and "own account" in l for l in page.splitlines())
@@ -1976,6 +2018,7 @@ def dead_letter_cases():
     case("43: the own account is refused anywhere else", s43)
     case("44: the provisioner listed under publishers is one grant, not two", s44)
     case("45: nothing else is retried", s45)
+    case("46: another account's grant on a dead-letter topic is not to be removed unasked", s46)
     # the parity check can fail: a page without the row, a 13th permission
     good_page = ("| `roles/pubsub.publisher` | a topic named by a `dead_letter.topic` | this workflow's own account |\n"
                  "## Required IAM\n```text\n" + "\n".join(PERMS) + "\n```\n")

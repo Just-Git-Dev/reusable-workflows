@@ -194,6 +194,10 @@ and "Access control", read 2026-12-19). The `gcloud` help text does not say this
 gets the publisher role on each dead-letter topic, written with the other publisher grants, before the
 subscriptions. It stays after the run.
 
+The grant is planned even when the account can already publish through another role (on the project, for example):
+the workflow reads only the topic's own policy. So the run still has to add it. An organisation policy that blocks
+accounts from other organisations will make the run stop at this grant when `service_account` is such an account.
+
 The code refuses to build a grant outside this table, before any write: `refusing to grant <role> to
 <member>: not in the closed list`. No user, group, `allUsers`, or account of another project can ever
 be granted, with one exception: the account `service_account` itself, as given (it may live in another
@@ -212,11 +216,26 @@ job of whoever owns the service's access, for example the register's `invokers` 
   at on both kinds: a subscriber on a topic is reported too (that role lets its holder attach a
   subscription and so read every message), and so is a publisher on a subscription. After a `dead_letter` is
   removed, the grants to Google's agent and to this workflow's own account stay and are reported; remove
-  them by hand.
+  them by hand. One report must **not** be followed unasked: see
+  [two accounts on one project](#two-accounts-on-one-project).
 - **Never looks for undeclared topics or subscriptions.** Its account cannot list them.
 - **Never recreates.** See [fixed settings](#settings-fixed-at-creation).
 - **Never publishes**, pulls or acknowledges a message.
 - **Never grants at project level**, and never touches a service account, a Cloud Run service or an API.
+
+### Two accounts on one project
+
+Each account that runs this workflow gets its own publisher grant on the dead-letter topics, and a run knows only its
+own. Say `deploy-a@...` ran it first, and `deploy-b@...` now runs it on the same project (another repository, or
+a replaced provisioner). B's plan, dry run or real, reports A's grant:
+
+```text
+::warning::topic orders.poke.dead: serviceAccount:deploy-a@<project>.iam.gserviceaccount.com holds roles/pubsub.publisher but is not in the manifest. It is left as it is. It may be another account that runs this workflow: if that account still runs it, keep the grant. Otherwise remove it by hand.
+```
+
+It is counted under `not in the manifest`. A's runs report B's grant the same way. **Keep A's grant while A still
+runs the workflow**: without it Google refuses A's next create or dead-letter change there, and A has to add it
+again. Remove it by hand only once A no longer runs the workflow, for example after it was replaced.
 
 ## What a run does
 
@@ -282,15 +301,17 @@ own text, and a refused write changes nothing at Google, so sending it again is 
 prints the first line of Google's text, once. Each refusal prints `waiting for Google to apply the publisher grant
 on dead-letter topic <topic>: subscription <name> was refused (try <n> of 7, next in 20 s)`. At the 7th refusal the
 run fails: `could not <create|update> subscription <name>: Google still refuses its dead-letter topic <topic> after
-7 tries, 20 s apart (2 minutes). Most often the new publisher grant on that topic has not applied yet: re-run. If the
+7 tries in total in this run, 20 s apart (2 minutes). Most often the new publisher grant on that topic has not applied yet: re-run. If the
 re-run ends the same way, the cause is something else: read Google's text. Earlier writes stay.`, then Google's text,
-and `changed` is `true` if anything was written. This wait is 7 tries, not the 22 above: it is for a grant on an
+and `changed` is `true` if anything was written. The 7 tries are the total of the run: a second subscription
+can be refused fewer than 7 times and still end it. This wait is 7 tries, not the 22 above: it is for a grant on an
 account that already exists, and 7 more minutes do not fit the token (below).
 
-If Google refuses the own grant itself, the run stops before any subscription write and the message ends with:
+If Google refuses the own grant itself, the run stops before any subscription write. When the answer is HTTP 403
+(also when the account is listed under `publishers` too), the message ends with:
 `This is the workflow's own grant: without it Google refuses the dead-letter topic. An owner can run: gcloud pubsub
 topics add-iam-policy-binding <topic> --project=<project> --member=serviceAccount:<account> --role=roles/pubsub.publisher.
-Then re-run.`
+Then re-run.` Any other answer (409, 401, 5xx, none) does not add this: re-run.
 
 If `service_account` is not an account address (empty, or anything else), no own grant is planned and nothing is
 retried. When the manifest has a `dead_letter`, one line is printed and nothing is stopped: `::notice::service_account
@@ -650,9 +671,10 @@ In a new file, `tests/run_bootstrap_pubsub_tests.py`. The tests extract that cod
 34. A second run writes nothing and does not warn about the own account: `unchanged grant ... to this workflow's own account`.
 35. A subscription refused three times, then accepted: 4 calls, Google's first line once, 3 waiting lines.
 36. One budget of 7 tries for the whole run: refused for good, 7 calls and the final message; with two dead-letter
-    subscriptions the second is stopped by the budget the first used.
+    subscriptions the second is stopped by the budget the first used, and the message says the 7 are the run's total.
 37. An update that sets a dead letter gets the grant and the wait (the update wording is assumed).
-38. Google refuses the own grant: the run stops with the hand fix and no subscription is written.
+38. Google refuses the own grant: the run stops and no subscription is written. A 403 adds the hand fix, also when
+    the account is listed under `publishers`; 409, 401, 500, no answer, and a topic that takes no dead letters do not.
 39. The job limit and the token hold the worst case (the sum above).
 40. The page, the workflow header and the code name the same grants and the same 12 permissions, publish not among them.
 41. A `service_account` that is not an account address: the notice, no own grant, no stop.
@@ -660,3 +682,5 @@ In a new file, `tests/run_bootstrap_pubsub_tests.py`. The tests extract that cod
 43. The own account is refused anywhere but as publisher on a dead-letter topic, before any write.
 44. A provisioner already listed under `publishers` is one grant, not two.
 45. Nothing else is retried: another error text, a subscription with no dead letter, an address that is not an account.
+46. Another account's publisher grant on a dead-letter topic is reported with the hint that it may be another run's;
+    on any other topic the warning is unchanged.

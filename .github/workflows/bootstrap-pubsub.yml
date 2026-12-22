@@ -83,9 +83,9 @@ env:
 jobs:
   pubsub:
     runs-on: ubuntu-latest
-    # Six different new accounts, each a full wait of 7 minutes (42), plus 25 topics and 25 subscriptions
-    # (about 13 minutes of calls), 2 minutes of dead-letter waits and 3 for the set-up steps: 62 of 65.
-    # See docs/bootstrap-pubsub.md.
+    # Six different new accounts, each a full wait of 7 minutes (2,520 s), plus 25 topics and 25 subscriptions
+    # (886 s of calls, about 15 minutes), the dead-letter waits (138 s) and the set-up steps (180 s): 3,724 s,
+    # just over 62 of the 65 minutes. See docs/bootstrap-pubsub.md.
     timeout-minutes: 65
     # A job that calls a reusable workflow cannot declare an environment, so this one does.
     environment: ${{ inputs.environment != '' && inputs.environment || null }}
@@ -872,11 +872,15 @@ jobs:
                   for m in wanted:
                       who = OWN_NAME if m == own and m not in declared else nice(m, agent)
                       plan.append({"kind": "grant", "action": "unchanged" if m in have else "grant", "resource": (kind, name),
-                                   "role": role, "member": m, "who": who})
+                                   "role": role, "member": m, "who": who, "own": m == own})
                   for m in have:
                       if m not in wanted:
                           notmine.append(m)
-                          warn.append(f"::warning::{kind} {name}: {m} holds {role} but is not in the manifest. It is left as it is: remove it by hand.")
+                          hint = "It is left as it is: remove it by hand."
+                          if kind == "topic" and role == PUB and name in dead_topics and m.startswith("serviceAccount:"):
+                              hint = ("It is left as it is. It may be another account that runs this workflow: if that account still "
+                                      "runs it, keep the grant. Otherwise remove it by hand.")
+                          warn.append(f"::warning::{kind} {name}: {m} holds {role} but is not in the manifest. {hint}")
 
               for t in man["topics"]:
                   d = live["topics"][t["name"]]
@@ -1050,8 +1054,8 @@ jobs:
                   if n == 1:
                       say(err.strip().splitlines()[0])
                   if n >= DEAD_TRIES:
-                      raise Fatal(f"could not {what}: Google still refuses its dead-letter topic {dead} after {DEAD_TRIES} tries, 20 s apart "
-                                  "(2 minutes). Most often the new publisher grant on that topic has not applied yet: re-run. If the re-run ends "
+                      raise Fatal(f"could not {what}: Google still refuses its dead-letter topic {dead} after {DEAD_TRIES} tries in total "
+                                  "in this run, 20 s apart (2 minutes). Most often the new publisher grant on that topic has not applied yet: re-run. If the re-run ends "
                                   "the same way, the cause is something else: read Google's text. Earlier writes stay.\n" + err.strip())
                   say(f"waiting for Google to apply the publisher grant on dead-letter topic {dead}: subscription {what.rsplit(' ', 1)[1]} "
                       f"was refused (try {n} of {DEAD_TRIES}, next in 20 s)")
@@ -1144,7 +1148,7 @@ jobs:
                   whole = re.search(r"(?<![A-Za-z0-9._-])" + re.escape(email) + r"(?![A-Za-z0-9_-])", raw + text)
                   if "does not exist" not in raw + text or not whole:
                       own_fix = ""
-                      if it["who"] == OWN_NAME:
+                      if code == 403 and it.get("own"):      # any other answer is not a missing right: re-run
                           own_fix = (f"\nThis is the workflow's own grant: without it Google refuses the dead-letter topic. An owner can run: "
                                       f"gcloud pubsub topics add-iam-policy-binding {name} --project={PROJECT} --member={member} --role={role}. Then re-run.")
                       raise Fatal(f"could not grant {role} on {kind} {name} to {email} (HTTP {code}). Earlier writes stay; re-run to "
