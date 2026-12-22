@@ -770,6 +770,9 @@ parts of phases 5 and 6; 7 limits phase 7; 8 and 9 block nothing and close the t
      without a cloud identity.
    - Recommendation: B, because it is what answer 4 says. A only if the owner decides that
      read-only dry runs from a branch are worth an exception.
+   - **ANSWERED 2026-12-22: B.** No account signs in from every branch, read-only ones included. A dry
+     run that needs a cloud identity runs on `main`, after the merge or by a manual run; pull-request
+     checks do without one.
 6. **A fact (blocks the people part of phases 5 and 6):** does the group exist on the owner's domain,
    and can the owner's present account be a member? If not, O1 comes first.
 7. **Expiry for an account that a service runs as (limits phase 7).** Example: a custom account on a
