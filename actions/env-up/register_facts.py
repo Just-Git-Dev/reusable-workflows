@@ -19,8 +19,9 @@ Three read-only commands for the mode `accounts: project-owned` (docs/env-up.md 
 
 Two more for the test sign-in accounts (`test_signin`, docs/env-up.md "The sign-in Environment check"):
   register_facts.py test-signin <deploy-register> <environment-register>
-      one "<d> <repo> <environment> <live|retired> <listed 1|0> <mode>" line per entry with `test_signin`;
-      `listed` and `mode` are the environment register's, `mode` is `-` when it does not hold <repo>
+      one "<d> <repo> <environment> <live|retired> <listed 1|0> <mode> <match-all>" line per entry with `test_signin`;
+      `listed`, `mode` and `match-all` are the environment register's; `mode` is `-` when it does not hold <repo>,
+      `match-all` is `<branch|tag>:<name>`, the first rule of only `*`, `?` and `/` listed for the Environment, else `-`
   register_facts.py org <register>
       prints the register's `org`
 
@@ -29,6 +30,7 @@ Mode resolution is the planner's: a repo's `mode`, else `defaults.mode`, else `r
 """
 
 import os
+import re
 import sys
 
 import yaml
@@ -44,6 +46,17 @@ def lists_env(repo, env):
         if (e.get("name") if isinstance(e, dict) else e) == env:
             return True
     return False
+
+
+def match_all_rule(repo, env):
+    """`<branch|tag>:<name>` of the first listed rule made only of `*`, `?` and `/`: it names no branch or tag."""
+    for e in repo.get("environments") or []:
+        if isinstance(e, dict) and e.get("name") == env:
+            for kind, key in (("branch", "branches"), ("tag", "tags")):
+                for name in _names(e, key):
+                    if re.fullmatch(r"[*?/]+", name):
+                        return kind + ":" + name
+    return None
 
 
 def mode_of(reg, entry):
@@ -105,7 +118,8 @@ def test_signin(deploy_reg, env_reg):
         name, env = t["sign_in_repo"], t["environment"]
         repo = repos.get(name)
         yield (t["service"], name, env, "retired" if t["retired"] else "live",
-               int(repo is not None and lists_env(repo, env)), "-" if repo is None else mode_of(env_reg, repo))
+               int(repo is not None and lists_env(repo, env)), "-" if repo is None else mode_of(env_reg, repo),
+               (repo is not None and match_all_rule(repo, env)) or "-")
 
 
 def a5a(reg, env, verify_repo, widget_repo):

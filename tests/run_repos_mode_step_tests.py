@@ -160,7 +160,7 @@ def s2_register(text, i):
 def f5():
     wf = Workflow("repos-wif-link.yml", "wif-link")
     F, P, R = "Fetch live state", "Plan", "Report"
-    A, L = "Apply (add-wif-binding only, in order)", "Fail on a finding (report_only)"
+    A, L = "Apply (add sign-in lines, remove a tester's old line, in order)", "Fail on a finding (report_only)"
 
     # ---- S2: a mistake in the register is met before any read or wait
     for i, (label, text) in enumerate(S2_CASES):

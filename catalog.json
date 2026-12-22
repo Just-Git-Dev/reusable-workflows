@@ -3959,6 +3959,7 @@
         "verdict": {
           "conditional": true,
           "declared_permissions": {
+            "actions": "read",
             "contents": "read",
             "id-token": "write"
           },

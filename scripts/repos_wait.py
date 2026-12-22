@@ -23,6 +23,7 @@ stderr (GitHub reads `::error::` there too); stdout carries only the stdout of t
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -64,6 +65,10 @@ def classify(text, fors, member):
     return None
 
 
+# gcloud's text for removing a line that the policy no longer holds
+BINDING_GONE = re.compile(r"Policy binding [^\n]*not found!")
+
+
 def reason(kind, email, last_text):
     if kind == "W3":
         return "repo-admin may not act as it yet"
@@ -85,8 +90,9 @@ def final_line(email, why):
             f"{PROPAGATION}")
 
 
-def run_waiting(fors, email, member, command):
-    """Run `command` with the waits in `fors`; return its exit code (stdout/stderr already forwarded)."""
+def run_waiting(fors, email, member, command, gone_ok=False):
+    """Run `command` with the waits in `fors`; return its exit code (stdout/stderr already forwarded).
+    With gone_ok (a removal), "the binding is not there" is success."""
     last = None
     for n in range(1, TRIES + 1):
         try:
@@ -99,6 +105,9 @@ def run_waiting(fors, email, member, command):
             sys.stdout.flush()
             sys.stderr.write(p.stderr)
             sys.stderr.flush()
+            return 0
+        if gone_ok and BINDING_GONE.search(p.stderr):
+            say(f"{email}: the sign-in line is already removed")
             return 0
         kind = classify(p.stderr, fors, member)
         if kind is None:
@@ -256,6 +265,7 @@ def main(argv=None):
     r.add_argument("--for", dest="fors", action="append", choices=("W1", "W2", "W3"), default=[])
     r.add_argument("--email", required=True)
     r.add_argument("--member")
+    r.add_argument("--gone-ok", action="store_true")
     sub.add_parser("numbers")
     la = sub.add_parser("list-accounts")
     la.add_argument("--project", required=True)
@@ -290,7 +300,7 @@ def main(argv=None):
         ap.error("--for W2 needs --member")
     if not command:
         ap.error("run needs a command after --")
-    return run_waiting(set(args.fors), args.email, args.member, command)
+    return run_waiting(set(args.fors), args.email, args.member, command, args.gone_ok)
 
 
 if __name__ == "__main__":

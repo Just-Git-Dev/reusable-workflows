@@ -225,7 +225,7 @@
 
 ## 2026-12-22 — Test sign-in accounts: a standard kind in the register (phase 1, minor)
 
-Plan: `plans/2026-12-22-service-accounts.md`, phase 1 only. The owner approved phase 1 on 2026-12-22. No release is cut by this entry. Documentation only so far: nothing is built or proven live.
+Plan: `plans/2026-12-22-service-accounts.md`, phase 1 only. The owner approved phase 1 on 2026-12-22. No release is cut by this entry. This branch builds it: the register key and its rules, the account in F6, the sign-in line in F5, the reader line in F8 and the check V6 in env-up, each with step tests. Nothing is proven live. A review before the PR tightened V6: it refuses a branch or tag rule made only of `*`, `?` and `/`, a policy entry or a list it cannot judge in full, and a register of another org; and F5 treats a removal whose line is already gone as done.
 
 - **A standard kind, not a hand-made account.** A consumer's test job needs to read one service's `<d>-env`. A hand-listed account could be created but neither linked (F5 links only own deployers) nor granted read (F8 owns the whole secret policy) without a second writer. So one register key, `test_signin: {repo, environment}`, derives `<d>-tester`; its name, description, sign-in and single grant are fixed, and one writer per policy still holds.
 - **One repository plus one Environment.** The repository is named because a consumer's test workflow runs outside the service's repository. Google checks the sign-in subject, which holds repository and Environment. It does not check the branch: GitHub does, through the Environment's rule. So the Environment must exist with a rule before a job names it.

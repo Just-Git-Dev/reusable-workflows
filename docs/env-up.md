@@ -483,20 +483,39 @@ A pair is **the caller** when `<org>/<repo>` (the deploy register's `org`, the p
 |---|---|---|---|
 | the caller | `gh api repos/<org>/<repo>/environments/<env>` with `GITHUB_TOKEN` answers `HTTP 404` | `<repo>: Environment <env> does not exist: a job that names it would create it with no rule, and any branch could sign in as <d>-tester` | `create Environment <env> on <org>/<repo> with a branch or tag rule, then re-run env-up` |
 | the caller | the Environment exists; `deployment_branch_policy.custom_branch_policies` is not `true`, or `.../environments/<env>/deployment-branch-policies` lists no policy | `<repo>: Environment <env> has no branch or tag rule: any branch could sign in as <d>-tester` | `add a branch or tag rule to Environment <env> of <org>/<repo>, then re-run env-up` |
-| the caller | either read fails with anything other than the `HTTP 404` of the first row | `CANNOT-VERIFY Environment <env> on <org>/<repo>: <the error text of gh>` | `the verdict reads it with GITHUB_TOKEN, as check A3 does: see that the caller grants actions: read, then re-run env-up` |
+| the caller | either read (the second is asked with `?per_page=100`) fails with anything other than the `HTTP 404` of the first row, or answers with something that cannot be judged: an entry of `branch_policies` that is not an object with a non-empty `name` and a `type`, both strings (the text then is `a deployment branch policy has no name or no type`), or a `total_count` that is missing, not a number, or larger than the number of entries read (the text then is `the list of deployment branch policies is not whole`) | `CANNOT-VERIFY Environment <env> on <org>/<repo>: <the error text of gh>` | `the verdict reads it with GITHUB_TOKEN, as check A3 does: see that the caller grants actions: read, then re-run env-up` |
+| the caller | a rule, of a branch or of a tag, has a name with no literal character: made only of `*`, `?` and `/` | ``<repo>: Environment <env> has the <kind> rule `<name>`, which names no <kind> (only *, ? and /): any <kind> of that shape could sign in as <d>-tester`` | `replace the <kind> rule <name> of Environment <env> of <org>/<repo> with the <kinds> that may sign in, then re-run env-up` |
+| another repository | the `org` of the register F9 read is not the `org` of the deploy register | `<repo>: Environment <env>: <register> is for the org <other org>, not <org>: what it lists says nothing about <org>/<repo>` | `point register_path at a register of <org> that lists <env> under environments of <repo>, then re-run env-up` |
 | another repository | the register F9 read (`register_path`) does not list `<env>` under `environments` of `<repo>` | `<repo>: Environment <env> is not in <register>: list it there, so that its rule is written and read` | `add <env> under environments of <repo> in <register>, with branches or tags, then re-run env-up` |
 | another repository | the pair is listed, and `<repo>` does not resolve to `enforce` there (its `mode`, else `defaults.mode`, else `report`) | `<repo>: Environment <env> is listed in <register>, but <repo> is in report there: F9 wrote no rule in this run` | `switch <repo> to enforce by a register PR (repos-register.md section 4), then re-run env-up` |
+| another repository | listed and in `enforce`, and a name under `branches` or `tags` of that Environment is made only of `*`, `?` and `/` | ``<repo>: Environment <env> is listed in <register> with the <kind> rule `<name>`, which names no <kind> (only *, ? and /): any <kind> of that shape could sign in as <d>-tester`` | `replace <name> under <kinds> of <env> of <repo> in <register> with the <kinds> that may sign in, then re-run env-up: F9 removes the old rule` |
 
 `<register>` is the path of the register F9 read. `<the error text of gh>` is cut to one line, as
 `cannot_verify` does for every check.
 
-**Why the last row.** For another repository the verdict has no token that can read GitHub, and it
+**Why the register is enough.** For another repository the verdict has no token that can read GitHub, and it
 gets none: that would be a new permission. It leans on three facts instead. The register cannot list
 an Environment without `branches` or `tags` (F9's validator refuses it). In `enforce` F9 creates
 the Environment with custom policies on, or switches them on, and adds each rule. And the verdict
 runs only when the F9 job of the same run did not fail. A repository in `report` breaks the second
-fact: F9 then writes nothing, so the pair would pass although no rule was ever written. Hence the
-fifth row.
+fact: F9 then writes nothing, so the pair would pass although no rule was ever written. Hence the row
+on `report`. The list also counts only for its own `org`: a repository of the same name in another
+organisation is a different repository.
+
+**A rule that names nothing.** GitHub matches a deployment branch or tag rule as a file name
+pattern, in which `*` does not cross a `/`
+([GitHub's rules for deployment branches](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags)).
+So a name made only of `*`, `?` and `/` picks refs by their shape and by nothing else: `*` is every
+branch without a `/`, `**/*` every branch, `??` every branch of two characters. V6 refuses all of them,
+as a branch rule and as a tag rule: whoever can push such a tag could sign in. `<kind>` is `branch` or
+`tag`, and `<kinds>` is `branches` or `tags`. `main`, `release/*` and `v*` hold a literal character
+and pass. V6 does not judge how broad a rule with a literal character or a character class is: that is
+the project's own choice. F9's own validator accepts a refused name in a register; V6 refuses it for a
+sign-in Environment only.
+
+**A list that is not whole is not a pass.** The policy list is asked with `per_page=100`, in one call.
+If its `total_count` is missing, is not a number, or is larger than the number of entries read, a rule
+may be unread, so V6 is `CANNOT-VERIFY`.
 
 - **A rule means a named branch or tag rule**, the kind F9 writes. An Environment set to "protected
   branches only" has none and fails with the second row's text.
@@ -701,6 +720,16 @@ per-test table. Add the runner to `make step-bodies`. Each case is first seen fa
     "is in report there" text; listed and in `enforce` passes, and the stub log holds no read of
     GitHub for it.
 33. V6: a pair with `retire: true` is not read and is counted in the "not read" number.
+
+Added with the three rules above, listed here so that the numbers before stay:
+
+- 31a. V6, the caller: a branch rule or a tag rule `*`, `**`, `**/*`, `*/*`, `?`, `??`, `?*` or `?*/?`, alone or
+  beside `main`, is refused and the text says which kind; `main`, `release/*`, `v*`, `*-stable`,
+  `release/**/*` and `[ab]*` pass; an entry that cannot be judged gives `V6 CANNOT-VERIFY`, and so does a
+  `total_count` that is missing, not a number or larger than the list; 100 rules are read by one call.
+- 32a. V6, another repository: the same names under `branches` or `tags` in the register F9 read are refused;
+  `main`, `release/*`, `v*` and a list with such tags only pass.
+- 32b. V6, another repository: a register F9 read of another `org` gives the "is for the org" text.
 
 **Idempotence (DoD item "env-up re-run on a finished stage: zero writes"):** proven live, not in
 a step test: the second run on a finished environment shows `in-sync` only in every F-job summary,

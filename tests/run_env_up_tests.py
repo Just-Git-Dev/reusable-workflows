@@ -1040,7 +1040,7 @@ def ts_register(repo="root", env="e2e", retire=False, ui=None, **kw):
 
 TS_NAMES = ALL_NAMES + ("api-tester",)
 ENV_CALL = "gh api repos/Example-Org/root/environments/e2e"
-RULE_CALL = ENV_CALL + "/deployment-branch-policies"
+RULE_CALL = ENV_CALL + "/deployment-branch-policies?per_page=100"
 CUSTOM = json.dumps({"name": "e2e", "deployment_branch_policy": {"protected_branches": False,
                                                                "custom_branch_policies": True}})
 
@@ -1148,6 +1148,57 @@ def test_signin_verdict_cases():
         check(f"31 {label}: CANNOT-VERIFY", r["rc"] == 1 and len(errors(r)) == 1 and errors(r)[0].startswith(head),
               f"{errors(r)} {r['err']}")
 
+    print("test sign-in: V6, a rule that matches every branch (case 31a)")
+    def policies(*entries):
+        return json.dumps({"total_count": len(entries), "branch_policies": list(entries)})
+
+    def branch(name):
+        return {"name": name, "type": "branch"}
+
+    def tag(name):
+        return {"name": name, "type": "tag"}
+
+    kinds = {"branch": "branches", "tag": "tags"}
+
+    def wide_line(name, kind):
+        return (f"::error::V6 root: Environment e2e has the {kind} rule `{name}`, which names no {kind} (only *, ? and /): "
+                f"any {kind} of that shape could sign in as api-tester. Fix: replace the {kind} rule `{name}` of "
+                f"Environment e2e of Example-Org/root with the {kinds[kind]} that may sign in, then re-run env-up")
+
+    wide_names = ("*", "**", "**/*", "*/*", "*/**/*", "?", "??", "?*", "?*/?")
+    for kind, rule in (("branch", branch), ("tag", tag)):
+        for name in wide_names:
+            r = ts_verdict(rule_out=policies(rule(name)))
+            check(f"31a the {kind} rule {name} is refused", r["rc"] == 1 and errors(r) == [wide_line(name, kind)]
+                  and "verdict:" not in r["out"], f"{errors(r)} {r['out']}")
+        r = ts_verdict(rule_out=policies(branch("main"), rule("*")))
+        check(f"31a a match-all {kind} rule beside a named one is refused",
+              r["rc"] == 1 and errors(r) == [wide_line("*", kind)], errors(r))
+        for name in ("main", "release/*", "v*", "*-stable", "release/**/*", "v?", "[ab]*"):
+            r = ts_verdict(rule_out=policies(rule(name)))
+            check(f"31a accepted twin: the {kind} rule {name} passes", r["rc"] == 0 and counted(1, 0) in r["out"],
+                  f"{r['out']} {r['err']}")
+    not_whole = f"{head}the list of deployment branch policies is not whole. {fix}"
+    for label, extra, entries in (("larger than the list", {"total_count": 2}, [branch("main")]),
+                                  ("larger than an empty list", {"total_count": 1}, []),
+                                  ("missing", {}, [branch("main")]),
+                                  ("a string", {"total_count": "1"}, [branch("main")]),
+                                  ("null", {"total_count": None}, [branch("main")])):
+        r = ts_verdict(rule_out=json.dumps(dict(extra, branch_policies=entries)))
+        check(f"31a total_count {label}: CANNOT-VERIFY", r["rc"] == 1 and errors(r) == [not_whole],
+              f"{errors(r)} {r['out']}")
+    r = ts_verdict(rule_out=policies(*[branch(f"release/{n}") for n in range(100)]))
+    check("31a 100 rules, all read by one call, pass", r["rc"] == 0 and gh_calls(r) == [ENV_CALL, RULE_CALL],
+          f"{r['out']} {r['err']}")
+    for label, entry in (("null", None), ("an empty object", {}), ("a string", "x"), ("no type", {"name": "main"}),
+                         ("no name", {"type": "branch"}), ("a name that is not a string", {"name": 1, "type": "branch"}),
+                         ("an empty name", {"name": "", "type": "branch"})):
+        for where, entries in (("alone", (entry,)), ("beside a good one", (branch("main"), entry))):
+            r = ts_verdict(rule_out=policies(*entries))
+            check(f"31a a policy entry that is {label}, {where}: CANNOT-VERIFY",
+                  r["rc"] == 1 and errors(r) == [f"{head}a deployment branch policy has no name or no type. {fix}"],
+                  f"{errors(r)} {r['out']}")
+
     print("test sign-in: V6, another repository (case 32)")
     other = ts_register(repo="api")
     r = ts_verdict(reg=other)
@@ -1177,6 +1228,36 @@ def test_signin_verdict_cases():
         r = ts_verdict(reg=ereg, deploy_reg=other)
         check(f"32 listed and in enforce ({label}) passes, no read of GitHub",
               r["rc"] == 0 and counted(1, 0) in r["out"] and not gh_calls(r), f"{r['out']} {r['err']}")
+    def listed(**rule):
+        return env_reg(entry=dict({"name": "e2e"}, **rule))
+
+    for kind, key, other_name in (("branch", "branches", "main"), ("tag", "tags", "v*")):
+        for name in ("*", "**", "**/*", "??", "?*/?"):
+            for names in ([name], [other_name, name]):
+                r = ts_verdict(reg=listed(**{key: names}), deploy_reg=other)
+                one_error(f"32a another repository, {key} {names} in the register F9 read: refused", r, "V6",
+                          f"api: Environment e2e is listed in repos.yaml with the {kind} rule `{name}`, which names no "
+                          f"{kind} (only *, ? and /): any {kind} of that shape could sign in as api-tester. Fix: replace "
+                          f"`{name}` under {key} of e2e of api in repos.yaml with the {key} that may sign in, then "
+                          "re-run env-up: F9 removes the old rule")
+    for label, ereg in (("main, release/* and v*", listed(branches=["main", "release/*", "v*"])),
+                        ("tags main, release/* and v*", listed(tags=["main", "release/*", "v*"])),
+                        ("a named branch and a named tag", listed(branches=["main"], tags=["v*"]))):
+        r = ts_verdict(reg=ereg, deploy_reg=other)
+        check(f"32a accepted twin: {label} passes", r["rc"] == 0 and counted(1, 0) in r["out"],
+              f"{r['out']} {r['err']}")
+    foreign = env_reg()
+    foreign["org"] = "Other-Org"
+    r = ts_verdict(reg=foreign, deploy_reg=other)
+    one_error("32b the register F9 read is for another org: its same-named repository does not count", r, "V6",
+              "api: Environment e2e: repos.yaml is for the org Other-Org, not Example-Org: what it lists says nothing "
+              "about Example-Org/api. Fix: point register_path at a register of Example-Org that lists e2e under "
+              "environments of api, then re-run env-up")
+    foreign = env_register()
+    foreign["org"] = "Other-Org"
+    r = ts_verdict(reg=foreign, deploy_reg=ts_register())
+    check("32b accepted twin: the caller's own repository is read from GitHub, whatever the other register's org",
+          r["rc"] == 0 and gh_calls(r) == [ENV_CALL, RULE_CALL], f"{r['out']} {r['err']}")
     r = ts_verdict(env={"GITHUB_REPOSITORY": "example-org/root"})
     one_error("32 the caller is matched exactly: another case is another repository", r, "V6", "is not in repos.yaml")
     check("32 ... and is not read", not gh_calls(r), r["log"])

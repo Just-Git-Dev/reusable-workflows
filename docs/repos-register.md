@@ -1504,9 +1504,22 @@ the detail: [F6](repos-service-accounts.md#test-sign-in-accounts),
 [F5](repos-wif-link.md#test-sign-in-accounts), [F8](repos-secrets.md#test-sign-in-accounts),
 [env-up](env-up.md#the-verdict).
 
-**Who creates the Environment.** F9 never acts on a repository that is not in the register. So
-either list the repository with an `environments` entry, or make the Environment by hand, as the
-`repo-admin` Environment is made ([§9](#9-the-repo-admin-environment)). **It must exist with a
+**Who creates the Environment.** F9 never acts on a repository that is not in the register. It
+depends on the sign-in repository:
+
+- **It is the repository that calls env-up.** List it with an `environments` entry, or make the
+  Environment by hand, as the `repo-admin` Environment is made
+  ([§9](#9-the-repo-admin-environment)). env-up reads its rule from GitHub.
+- **It is any other repository.** A hand-made Environment is not enough, because env-up cannot read
+  it. The register F9 reads must list that repository with that Environment under `environments`,
+  with `branches` or `tags`, and the repository must be in `enforce`. F9 then writes the rules, and
+  removes a rule that the list does not hold.
+
+Either way, no branch or tag rule may be made only of `*`, `?` and `/`, such as `*` or `**/*`. F9 accepts such a
+rule; the verdict refuses it for a sign-in Environment
+([env-up](env-up.md#the-sign-in-environment-check)).
+
+**It must exist with a
 branch or tag rule before any job names it.** A job that names a missing Environment makes GitHub
 create one with no rule, and then any branch of that repository can sign in as the tester.
 
@@ -1530,8 +1543,11 @@ Retired and already deleted is a normal end state, not an error.
 ### 13.5 How to use it
 
 1. Create the Environment in the sign-in repository, with a branch or tag rule first
-   ([§13.3](#133-what-each-feature-does)). Put in it every secret its jobs read: an Environment
-   secret kept only in another Environment reads as empty there.
+   ([§13.3](#133-what-each-feature-does)). **If that repository is not the one that calls env-up,**
+   do this before anything else is written: list it in the register F9 reads, with that Environment
+   under `environments` with `branches` or `tags`, in `enforce`. A hand-made Environment alone fails
+   the verdict, and only after F6, F5 and F8 have written. Put in the Environment every secret its
+   jobs read: an Environment secret kept only in another Environment reads as empty there.
 2. Add `test_signin` to the service's entry.
 3. In one change, move the `env-up` caller and the weekly `access-weekly` caller (and any direct
    caller of F5 to F8) to the same version.
@@ -1558,8 +1574,12 @@ working. So retire the tester first, then pin back.
 - GitHub says repositories created after 2026-07-15 use a subject that holds owner and repository
   ids. For such a repository the sign-in fails closed. This is not verified.
 - Only a register in the mode can use the kind.
+- A branch or tag rule made only of `*`, `?` and `/` is refused. The verdict does not judge how broad a
+  rule with a literal character or a character class is.
+- The verdict reads at most 100 rules of an Environment; a list that is not whole is `CANNOT-VERIFY`.
 - For a repository other than the caller, the verdict cannot read GitHub. It passes only when the
-  register F9 read lists the pair, that repository is in `enforce` there, and F9 ran in the same run
+  register F9 read has the deploy register's `org`, lists the pair with no such rule, that
+  repository is in `enforce` there, and F9 ran in the same run
   ([env-up](env-up.md#the-sign-in-environment-check)). It does not see a rule that a person removes
   later.
 

@@ -279,7 +279,7 @@ jobs:
           [ "$examined" != "0" ] || echo "::warning::the register lists no repos with gcp.service_accounts; nothing was examined"
           jq -r '.[] | select(.action=="unregistered-binding") | "::warning::\(.repo // "-"): \(.details.service_account) has a binding the register does not list: \(.details.role) \(.details.member)"' plan.json
 
-      - name: Apply (add-wif-binding only, in order)
+      - name: Apply (add sign-in lines, remove a tester's old line, in order)
         if: ${{ !inputs.report_only }}
         run: |
           writes=$(jq '[.[] | select(.action=="add-wif-binding" or .action=="remove-wif-binding")] | length' plan.json)
@@ -341,11 +341,17 @@ jobs:
             mem=$(jq -r .details.member <<<"$a")
             # defence in depth: the planner can only emit this role, the workflow re-checks it
             [ "$role" = "roles/iam.workloadIdentityUser" ] || { echo "::error::refusing role $role"; exit 1; }
-            echo "${op}-wif-binding $sa: $mem"
+            gone=()
+            if [ "$op" = "add" ]; then
+              echo "add-wif-binding $sa <- $mem"
+            else
+              echo "remove-wif-binding $sa: $mem"
+              gone=(--gone-ok)
+            fi
             email="${sa}@${PROJECT_ID}.iam.gserviceaccount.com"
             if [ "$waits" = "1" ]; then
               # W1: the account is listed but not yet known to its policy (22 tries, 20 s apart)
-              python3 .repos-src/scripts/repos_wait.py run --for W1 --email "$email" -- \
+              python3 .repos-src/scripts/repos_wait.py run --for W1 --email "$email" ${gone[@]+"${gone[@]}"} -- \
                 gcloud iam service-accounts "${op}-iam-policy-binding" "$email" \
                 --member="$mem" --role="$role" --project="$PROJECT_ID" --quiet
             else

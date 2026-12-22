@@ -184,7 +184,7 @@ def subject(repo_name="project", env="e2e", pool=POOL, num=NUM):
 
 
 def treg(signin="live", mode="enforce", default="enforce", link_deployer=False, extra_repos=()):
-    """A register in the mode: repo api-repo deploys \`api\`. signin: "live", "retired" or None (no key)."""
+    """A register in the mode: repo api-repo deploys `api`. signin: "live", "retired" or None (no key)."""
     dep = {"cloud_run": "api", "region": "europe-west1", "env_secret": True}
     if signin:
         dep["test_signin"] = dict({"repo": "project", "environment": "e2e"},
@@ -441,6 +441,40 @@ def tester_apply_cases():
     check("apply: a retired tester's subject lines are removed",
           r["rc"] == 0 and r["calls"] == [gcall("remove", T_, want), rm_call], (r["out"], r["calls"]))
     refused("the same two removals without retire", [trm(want), trm(old)], live_own, "refusing 1 " + TEXT_RM)
+    gone = ("ERROR: (gcloud.iam.service-accounts.remove-iam-policy-binding) Policy binding with the specified "
+            "principal, role, and condition not found!")
+    said = "%s@%s.iam.gserviceaccount.com: the sign-in line is already removed" % (T_, PROJECT)
+    r = apply([trm(old), trm(want)], ret_own, env={"WRITE_FAIL": gone})
+    check("apply: a removal of a line that is already gone is done: one try each, logged, the run goes on",
+          r["rc"] == 0 and r["calls"] == [rm_call, gcall("remove", T_, want)] and r["out"].count(said) == 2
+          and "waiting" not in r["out"], (r["rc"], len(r["calls"]), r["out"][-400:]))
+    r = apply([good], live_own, env={"WRITE_FAIL": gone})
+    check("apply: the same text on an add keeps its meaning (W1, 22 tries, exit 1)",
+          r["rc"] == 1 and r["calls"] == [add_call] * 22 and "already removed" not in r["out"],
+          (r["rc"], len(r["calls"]), r["out"][-300:]))
+    r = apply([good, trm(old)], live_own)
+    check("apply: an add logs its line as before, a removal has its own text",
+          r["rc"] == 0 and ("add-wif-binding %s <- %s\n" % (T_, want)) in r["out"]
+          and ("remove-wif-binding %s: %s\n" % (T_, old)) in r["out"], r["out"])
+
+    # without test_signin: what F5 prints is what it printed before the key existed
+    one, two = member("one"), member("two")
+    plain = [{"feature": "wif-link", "repo": "a", "action": "add-wif-binding",
+              "details": {"service_account": n, "role": ROLE, "member": m}}
+             for n, m in (("one-aa-deployer", one), ("two-bb-deployer", two))]
+    r = apply(plain, None)
+    check("no key: the apply log is exactly the old one",
+          r["rc"] == 0 and r["out"] == "write actions to apply: 2\nadd-wif-binding one-aa-deployer <- %s\n"
+          "add-wif-binding two-bb-deployer <- %s\n" % (one, two)
+          and r["calls"] == [gcall("add", "one-aa-deployer", one), gcall("add", "two-bb-deployer", two)], r["out"])
+    r = run_step("Report", {"plan.json": plain})
+    check("no key: the report's log and summary are exactly the old ones",
+          r["rc"] == 0 and r["out"] == ""
+          and r["summary"] == "## repos-wif-link\n\nExamined **1** repo(s); **2** plan entr(ies).\n\n"
+          "| repo | action | details |\n|---|---|---|\n" + "".join(
+              "| a | add-wif-binding | `%s` |\n" % json.dumps(a["details"], separators=(",", ":")) for a in plain),
+          (r["out"], r["summary"]))
+
     r = apply([trm(old)], live_own, env={"WRITE_FAIL": "ERROR: NOT_FOUND: Service account x does not exist"})
     check("apply: a removal waits like an addition (W1, 22 tries)",
           r["rc"] == 1 and r["calls"] == [rm_call] * 22, (r["rc"], len(r["calls"]), r["out"][-300:]))

@@ -89,7 +89,9 @@ For an entry with `test_signin: {repo, environment}`, F5 is the one writer of th
 `principal://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/subject/repo:<org>/<repo>:environment:<env>`
 
 That is one repository and one GitHub Environment, never a whole repository. `<repo>` need not be
-in the register. F5 examines every derived tester, and also every other marked account whose name
+in the register. If it is not the repository that calls env-up, the register F9 reads must list it
+with that Environment, in `enforce`: a hand-made Environment alone fails env-up's verdict
+([register, how to use it](repos-register.md#135-how-to-use-it)). F5 examines every derived tester, and also every other marked account whose name
 ends `-tester`.
 
 | State | What F5 does |
@@ -165,7 +167,13 @@ The apply step checks the whole plan before the first write, in this order:
    `::error::refusing <n> removal(s) of a sign-in line that is not a test sign-in account's own replaced or retired subject; nothing applied`.
 4. Today's check of every planned link against `links` runs after these, unchanged.
 
-A removal is written like an addition, through the same wait (W1).
+A removal is written like an addition, through the same wait (W1), with one difference: when the
+line is already gone, gcloud answers `Policy binding ... not found!`. For a removal that is done:
+the step logs `<email>: the sign-in line is already removed` and goes on. Any other "not found", and
+that text on an addition, keeps the meaning above.
+
+The step logs `add-wif-binding <account> <- <member>` for an addition and
+`remove-wif-binding <account>: <member>` for a removal.
 
 ## Modes
 

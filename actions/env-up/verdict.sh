@@ -26,10 +26,17 @@ wanted() {
   case "$LIVE_TESTERS" in *" $1 "*) printf ' %s' "$1-tester" ;; esac
 }
 
+# wide_texts <kind>:<name> <d>: the words of a rule that names nothing, for the caller and for the register
+wide_texts() {
+  WIDE_KIND="${1%%:*}"; WIDE_NAME="${1#*:}"
+  WIDE_KINDS=tags; [ "$WIDE_KIND" = tag ] || WIDE_KINDS=branches
+  WIDE_FOUND="$WIDE_KIND rule \`$WIDE_NAME\`, which names no $WIDE_KIND (only *, ? and /): any $WIDE_KIND of that shape could sign in as $2-tester"
+}
+
 # V6, a pair of the caller's own repo: the Environment exists and has a named branch or tag rule, read with
 # GITHUB_TOKEN. Anything but a readable answer, or the 404 of the Environment itself, is CANNOT-VERIFY.
 check_caller_environment() {
-  local d="$1" repo="$2" env="$3" what fix none none_fix
+  local d="$1" repo="$2" env="$3" what fix none none_fix wide
   what="Environment $env on $ORG/$repo"
   fix="the verdict reads it with GITHUB_TOKEN, as check A3 does: see that the caller grants actions: read, then re-run env-up"
   none="$repo: Environment $env has no branch or tag rule: any branch could sign in as $d-tester"
@@ -47,11 +54,21 @@ check_caller_environment() {
     || { PROBE_ERR="the answer is not an Environment"; cannot_verify V6 "$what" "$fix"; }
   printf '%s' "$PROBE_OUT" | jq -e '.deployment_branch_policy.custom_branch_policies == true' > /dev/null \
     || fail V6 "$none" "$none_fix"
-  probe gh api "repos/$ORG/$repo/environments/$env/deployment-branch-policies"
+  probe gh api "repos/$ORG/$repo/environments/$env/deployment-branch-policies?per_page=100"
   [ "$PROBE_RC" -eq 0 ] || cannot_verify V6 "$what" "$fix"
   printf '%s' "$PROBE_OUT" | jq -es 'length == 1 and (.[0].branch_policies | type == "array")' > /dev/null 2>&1 \
     || { PROBE_ERR="the answer is not a list of deployment branch policies"; cannot_verify V6 "$what" "$fix"; }
+  # an entry that cannot be judged is a failed read, never a pass
+  printf '%s' "$PROBE_OUT" | jq -e '.branch_policies | all(.[]; type == "object" and (.name | type) == "string" and .name != "" and (.type | type) == "string")' > /dev/null 2>&1 \
+    || { PROBE_ERR="a deployment branch policy has no name or no type"; cannot_verify V6 "$what" "$fix"; }
+  # an unread rule could be any rule: a list that is not whole is never a pass
+  printf '%s' "$PROBE_OUT" | jq -e '(.total_count | type) == "number" and .total_count <= (.branch_policies | length)' > /dev/null \
+    || { PROBE_ERR="the list of deployment branch policies is not whole"; cannot_verify V6 "$what" "$fix"; }
   printf '%s' "$PROBE_OUT" | jq -e '.branch_policies | length > 0' > /dev/null || fail V6 "$none" "$none_fix"
+  # a name of only `*`, `?` and `/` picks refs by their shape alone, so it names none; branch or tag alike
+  wide="$(printf '%s' "$PROBE_OUT" | jq -r 'first(.branch_policies[] | select(.name | test("\\A[*?/]+\\z")) | (if .type == "tag" then "tag:" else "branch:" end) + .name) // empty')"
+  [ -z "$wide" ] || { wide_texts "$wide" "$d"; fail V6 "$repo: Environment $env has the $WIDE_FOUND" \
+    "replace the $WIDE_KIND rule \`$WIDE_NAME\` of Environment $env of $ORG/$repo with the $WIDE_KINDS that may sign in, then re-run env-up"; }
 }
 
 # V1 and V2 in the mode: one shared count of rounds (22, from `repos_wait.py numbers`); each round reads the account
@@ -188,17 +205,25 @@ OUTSIDE="$(printf '%s' "$CH" | jq -r --arg e "$E" '.[] | select(.environment != 
 # GITHUB_TOKEN: its pair must be listed, and in enforce, in the register F9 read, so that F9 wrote its rule.
 if [ -n "$PAIRS" ]; then
   ORG="$(python3 "$HERE/register_facts.py" org "${DEPLOY_REGISTER:-$REGISTER}")"
+  F9_ORG="$(python3 "$HERE/register_facts.py" org "$REGISTER")"
   checked=0; retired=0
-  while read -r d repo env state listed mode; do
+  while read -r d repo env state listed mode wide; do
     if [ "$state" = retired ]; then retired=$((retired + 1)); continue; fi
     if [ "$ORG/$repo" = "${GITHUB_REPOSITORY:-}" ]; then
       check_caller_environment "$d" "$repo" "$env"
+    elif [ "$F9_ORG" != "$ORG" ]; then
+      fail V6 "$repo: Environment $env: $REGISTER is for the org $F9_ORG, not $ORG: what it lists says nothing about $ORG/$repo" \
+        "point register_path at a register of $ORG that lists $env under environments of $repo, then re-run env-up"
     elif [ "$listed" != 1 ]; then
       fail V6 "$repo: Environment $env is not in $REGISTER: list it there, so that its rule is written and read" \
         "add $env under environments of $repo in $REGISTER, with branches or tags, then re-run env-up"
     elif [ "$mode" != enforce ]; then
       fail V6 "$repo: Environment $env is listed in $REGISTER, but $repo is in report there: F9 wrote no rule in this run" \
         "switch $repo to enforce by a register PR (repos-register.md section 4), then re-run env-up"
+    elif [ "$wide" != - ]; then
+      wide_texts "$wide" "$d"
+      fail V6 "$repo: Environment $env is listed in $REGISTER with the $WIDE_FOUND" \
+        "replace \`$WIDE_NAME\` under $WIDE_KINDS of $env of $repo in $REGISTER with the $WIDE_KINDS that may sign in, then re-run env-up: F9 removes the old rule"
     fi
     checked=$((checked + 1))
   done <<< "$PAIRS"
