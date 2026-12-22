@@ -1,0 +1,10 @@
+version: 1
+org: Example-Org
+defaults: {mode: enforce, accounts: project-owned}
+service_accounts:
+  - {name: a-service-name-of-24-chr-run, description: "runtime"}
+  - {name: a-service-name-of-24-chr-deployer, description: "deployer"}
+repos:
+  - name: api
+    deploys:
+      - {cloud_run: a-service-name-of-24-chr, region: europe-west1, env_secret: true, test_signin: {repo: project, environment: e2e}}

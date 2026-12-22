@@ -297,6 +297,9 @@ unprotected main that is every writer of that repo (section 14.4). (d) NOT VERIF
 repos created after 2026-07-15 use a subject with owner and repo ids; the sign-in then fails closed
 and the live proof shows it. (e) Only a register in the mode can use the kind.
 
+**Rule numbers.** Phase 1 also took rule 19 (at most one `test_signin` per service). The rules this plan
+numbers 19 to 29 for later phases each move up by one when they are built.
+
 ### Settled while building phase 1 (2026-12-22)
 
 The spec left these open. Each is settled here by the code as it is today, and by the rules: least

@@ -934,8 +934,9 @@ planner repeats the check. The schema states the types too. Names match the whol
 | 16 | the subject `repo:<org>/<repo>:environment:<env>` over 127 bytes | `the sign-in subject is <n> bytes, Google allows 127: shorten the Environment name` |
 | 17 | a name ending `-tester` in `service_accounts` or in a repo's `gcp.service_accounts` | `<name> is a standard account, derived from test_signin; remove this line` |
 | 18 | `also_deployed_by` or `invokers` holding a name that ends `-tester` | `deploys[i].<key> holds <name>: a test sign-in account reads one secret and nothing else` |
+| 19 | a second `test_signin` for one `cloud_run` name, in any other entry of the register, the same value or not (with two regions, one entry carries the key) | `deploys[i].test_signin is a second one for <d>, which deploys[j] already has: keep the key on one entry` |
 
-Rules 12 to 18 were added in v8.5.0. Rules 2 and 3 cover `test_signin` too:
+Rules 12 to 19 were added in v8.5.0. Rules 2 and 3 cover `test_signin` too:
 `deploys[i].test_signin needs defaults.accounts: project-owned` and
 `deploys[i].test_signin belongs to a cloud_run entry`. Rule 4 does not judge `test_signin`: rule 12
 checks its shape. On an entry without `cloud_run`, rules 12 and 14 still run and rules 13, 15 and 16
@@ -948,7 +949,7 @@ and the repo name for a line under that repo's `gcp.service_accounts`:
 rule the `service_accounts` lines come first, then the repos in register order. A `<d>-tester` under
 `service_accounts` breaks rule 17, and also rule 8 when no entry derives it.
 
-Rules 3 to 18 are judged only in the mode. Every broken rule is listed, not only the first: in the
+Rules 3 to 19 are judged only in the mode. Every broken rule is listed, not only the first: in the
 table's order, and within one rule in register order. Four details:
 
 - **Rule 1 broken:** rule 2 is not judged then, so a mistyped value gives one line, not one per key.
@@ -1465,7 +1466,7 @@ staging copy. This kind gives it an account of its own that reads one secret and
 
 `repo` is a repository of `org`. It need not be in the register. `environment` is the GitHub
 Environment of that repository whose jobs may sign in. The only other key is `retire: true`
-([§13.4](#134-switching-it-off)). The refusals are rules 2 and 12 to 18 of
+([§13.4](#134-switching-it-off)). The refusals are rules 2 and 12 to 19 of
 [§12.2](#122-keys-and-validator-rules). The account is not written under `service_accounts:`.
 
 ### 13.2 What is made
@@ -1574,6 +1575,7 @@ holds the exact texts.
 | `retired-account` | `{"service_account", "description"}`; a warning, never a failure, also in a `report_only` run. F5 and F8 fail that run while the account still holds a line | [§8](#8-the-planner-action-list--the-contract), [§12.8](#128-report_only-and-the-weekly-run), [F6](repos-service-accounts.md#test-sign-in-accounts) |
 | A `<d>-tester` that exists without the marker | F6, F5 and F8 refuse it, live or retired, each with the text it already has for `<d>-run` and `<d>-deployer` | [F6](repos-service-accounts.md#test-sign-in-accounts), [F5](repos-wif-link.md#test-sign-in-accounts), [F8](repos-secrets.md#test-sign-in-accounts) |
 | A live tester that is missing | F5 and F8 wait for it (W1, reason "has F6 created it?"); a `report_only` run gives their "does not exist" errors | [§12.5](#125-waiting-for-a-new-account-or-grant-propagation), the two pages |
+| One service listed twice (two regions) | at most one entry carries `test_signin`: rule 19 refuses a second one, identical or not | [§12.2](#122-keys-and-validator-rules) |
 | `test_signin` on an entry without `cloud_run` | rule 3 | [§12.2](#122-keys-and-validator-rules) |
 | `<who>` of rule 17 | the account under `service_accounts`, the repo under `gcp.service_accounts` | [§12.2](#122-keys-and-validator-rules) |
 | Doctor B12 and verdict V1 | B12 covers every `<d>-tester`, live or retired. V1 covers the live ones | [env-up](env-up.md#the-verdict) |

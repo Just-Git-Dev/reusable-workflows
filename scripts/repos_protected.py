@@ -31,11 +31,12 @@ def is_marked(description):
     return isinstance(description, str) and description.startswith(PROJECT_OWNED_MARKER)
 
 
-def is_project_owned_name(name, deployables):
-    """True for `<d>-run` and `<d>-deployer` of a registered `<d>`. Only F6 and the validator, only in the mode."""
+def is_project_owned_name(name, deployables, testers=()):
+    """True for `<d>-run` and `<d>-deployer` of a registered `<d>`, and for `<d>-tester` of a `<d>` in `testers`
+    (the services whose entry has `test_signin`, section 13). Only F6 and the validator, only in the mode."""
     if not isinstance(name, str):
         return False
-    for suffix in ("-run", "-deployer"):
-        if name.endswith(suffix) and name[:-len(suffix)] in deployables:
+    for suffix, services in (("-run", deployables), ("-deployer", deployables), ("-tester", testers)):
+        if name.endswith(suffix) and name[:-len(suffix)] in services:
             return True
     return False

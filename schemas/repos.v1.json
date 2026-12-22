@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Just-Git-Dev/reusable-workflows/schemas/repos.v1.json",
   "title": "repos.yaml register, version 1",
-  "description": "Contract: docs/repos-register.md section 3. Unknown keys are ignored by every feature, so additionalProperties stays open everywhere.",
+  "description": "Contract: docs/repos-register.md section 3. Unknown keys are ignored by every feature, so additionalProperties stays open everywhere, except inside deploys[].test_signin, which holds exactly its own keys (section 13.1).",
   "type": "object",
   "required": ["version", "org", "repos"],
   "additionalProperties": true,
@@ -36,6 +36,16 @@
     },
     "saName": {"type": "string", "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"},
     "saNameList": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/saName"}},
+    "testSignin": {
+      "type": "object",
+      "required": ["repo", "environment"],
+      "additionalProperties": false,
+      "properties": {
+        "repo": {"$ref": "#/$defs/repoName"},
+        "environment": {"$ref": "#/$defs/envName"},
+        "retire": {"const": true}
+      }
+    },
     "settings": {
       "type": "object",
       "additionalProperties": true,
@@ -88,7 +98,8 @@
             "env_secret": {"const": true},
             "public": {"const": true},
             "also_deployed_by": {"$ref": "#/$defs/saNameList"},
-            "invokers": {"$ref": "#/$defs/saNameList"}
+            "invokers": {"$ref": "#/$defs/saNameList"},
+            "test_signin": {"$ref": "#/$defs/testSignin"}
           }
         },
         {

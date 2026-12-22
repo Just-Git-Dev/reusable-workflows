@@ -1,0 +1,10 @@
+version: 1
+org: Example-Org
+defaults: {mode: enforce, accounts: project-owned}
+service_accounts:
+  - {name: api-run, description: "Cloud Run runtime identity of api"}
+  - {name: api-deployer, description: "CI deployer for api only"}
+repos:
+  - name: api
+    deploys:
+      - {cloud_run: api, region: europe-west1, env_secret: true, test_signin: {repo: project, environment: e2e, retire: false}}

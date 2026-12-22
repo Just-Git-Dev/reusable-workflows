@@ -71,7 +71,7 @@ def reason(kind, email, last_text):
         return "the member is not known yet"
     if "may not exist" in (last_text or "").lower():
         return "the account is not found (has F6 created it?), or repo-admin lacks the permission for this call"
-    if email.split("@")[0].endswith(("-run", "-deployer")):
+    if email.split("@")[0].endswith(("-run", "-deployer", "-tester")):     # F6 creates these
         return "the account is not found (has F6 created it?)"
     return "the account is not found (the access-provisioning side declares it)"
 
