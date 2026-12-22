@@ -23,6 +23,27 @@ repo.
 | `dashboards_dir` | no | `infra/dashboards` | directory in the caller repo |
 | `dashboard_glob` | no | `dashboard-*.json` | relative to `dashboards_dir` |
 | `force_update` | no | `false` | update existing dashboards in place instead of skipping |
+| `environment` | no | `''` | the calling repo's GitHub environment the job runs in. Empty = no environment (existing callers unchanged); see [Running in an environment](#running-in-an-environment) |
+
+### Running in an environment
+
+A consumer that binds its GCP Workload Identity Federation to a main-only GitHub environment passes
+`environment: <name>`. A caller job that `uses:` this workflow cannot declare `environment:` itself,
+so the called job does: it is applied as the job-level `environment:` of the `apply` job, which
+authenticates to GCP, and is no environment at all when the input is empty (existing callers
+unchanged). With an environment the OIDC subject becomes `repo:<owner>/<repo>:environment:<name>`
+(not `...:ref:refs/heads/<branch>`), so the consumer's WIF binding (`principalSet` / attribute
+condition) must match that subject. The environment must exist in the calling repo, and its
+deployment-branch policy applies to the run. Create the environment and its branch rule **before** a
+job names it: GitHub creates a missing environment on first use, with no rule, so it would then accept
+every branch.
+
+**Secrets and variables of the environment.** This workflow declares no secret, so none has to reach it.
+A variable written as `${{ vars.X }}` under `with:` is read in the calling job, which is in no
+environment, so it gives the repository's or organisation's variable, or nothing (see the table in
+[deploy-cloud-run](deploy-cloud-run.md#secrets-and-variables-of-the-environment)). An environment-only
+value for `wif_provider`, `service_account` or `gcp_project` does not arrive.
+
 
 ## Outputs
 

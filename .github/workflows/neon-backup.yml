@@ -91,6 +91,11 @@ on:
         type: string
         required: false
         default: '30'
+      environment:
+        description: "The calling repo's environment the job runs in; needed when the caller's GCP service account is WIF-trusted to an environment subject. Empty = no environment."
+        type: string
+        required: false
+        default: ''
     outputs:
       artifact_name:
         description: 'Name of the uploaded artifact.'
@@ -124,6 +129,8 @@ jobs:
       id-token: write
     name: pg_dump -> artifact
     runs-on: ubuntu-latest
+    # '' must mean NO environment; the `|| null` form guarantees it (same as bootstrap-cf-service).
+    environment: ${{ inputs.environment != '' && inputs.environment || null }}
     timeout-minutes: 20
     defaults:
       run:

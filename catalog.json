@@ -1120,6 +1120,12 @@
           "required": false,
           "type": "string"
         },
+        "environment": {
+          "default": "",
+          "description": "The calling repo's environment the job runs in; needed when the caller's GCP service account is WIF-trusted to an environment subject. Empty = no environment.",
+          "required": false,
+          "type": "string"
+        },
         "force_update": {
           "default": false,
           "description": "Update existing dashboards in place instead of skipping them.",
@@ -4164,6 +4170,12 @@
           "required": false,
           "type": "string"
         },
+        "environment": {
+          "default": "",
+          "description": "The calling repo's environment the job runs in; needed when the caller's GCP service account is WIF-trusted to an environment subject. Empty = no environment.",
+          "required": false,
+          "type": "string"
+        },
         "gcp_project": {
           "default": null,
           "description": "GCP project id holding the Secret Manager bundle.",
@@ -6201,6 +6213,12 @@
           "required": false,
           "type": "boolean"
         },
+        "environment": {
+          "default": "",
+          "description": "The calling repo's environment the job runs in; needed when the caller's GCP service account is WIF-trusted to an environment subject. Empty = no environment.",
+          "required": false,
+          "type": "string"
+        },
         "force_update": {
           "default": false,
           "description": "Rewrite every managed policy even when its spec is unchanged \u2014 resets hand edits the run reported as drift. Hand-written policies are never touched.",
@@ -6420,6 +6438,12 @@
           "required": false,
           "type": "string"
         },
+        "environment": {
+          "default": "",
+          "description": "The calling repo's environment the job runs in; needed when the caller's GCP service account is WIF-trusted to an environment subject. Empty = no environment.",
+          "required": false,
+          "type": "string"
+        },
         "gcp_project": {
           "default": "",
           "description": "GCP project to run MQL validation against. Leave empty to skip layer 2 and run the offline lint only (no credentials required).",
@@ -6477,6 +6501,12 @@
         "cloud_run_service": {
           "default": "",
           "description": "Cloud Run service whose SERVING revision is grepped for exporter errors. Empty (the default) skips the log check.",
+          "required": false,
+          "type": "string"
+        },
+        "environment": {
+          "default": "",
+          "description": "The calling repo's environment the job runs in; needed when the caller's GCP service account is WIF-trusted to an environment subject. Empty = no environment.",
           "required": false,
           "type": "string"
         },
