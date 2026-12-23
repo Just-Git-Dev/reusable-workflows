@@ -30,7 +30,7 @@ is already on that image and a release tag is never moved.
     needs: [source, image, deploy]
     if: needs.source.outputs.mode == 'release'
     permissions: {contents: read, id-token: write}
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/release-live-check.yml@v8.6.0   # since v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/release-live-check.yml@v8.7.0   # since v8.7.0
     with:
       commit: ${{ needs.source.outputs.commit }}
       image_digest: ${{ needs.image.outputs.image_digest }}
