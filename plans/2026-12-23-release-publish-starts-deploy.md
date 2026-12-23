@@ -1,7 +1,7 @@
 # release-publish starts the deploy on main (N10)
 
-Date: 2026-12-23. Status: PLAN, revision 5 (three critic rounds, the consumers' facts of today and the
-doc review of revision 4 worked in, section 12). **Not built and not approved: the owner's explicit
+Date: 2026-12-23. Status: PLAN, revision 6 (three critic rounds, the consumers' facts of today and the
+doc reviews of revisions 4 and 5 worked in, section 12). **Not built and not approved: the owner's explicit
 go-ahead starts the build** (section 9). Repo: reusable-workflows (public). Written against v8.5.0
 (`.github/workflows/release-publish.yml:75`). v8.6.0 is out and not in this branch. Between the two
 tags the release-flow files, `deploy-cloud-run.yml`, `promote-image.yml` and `rollback-service.yml`
@@ -11,10 +11,11 @@ and the doc review, not repeated by me). Only `DECISIONS.md` moves, by 9 lines: 
 `:325`, `:328-331` become `:337-340`, `:846` becomes `:855`. The two entries cited are those of
 2026-12-17, "github_environment on the two Cloudflare deploy workflows", and of 2026-12-12,
 "release-publish: Deploy wait is one shared deadline bounded by the job timeout (F-058)".
+Line numbers into the service-accounts plan are those of this worktree from commit 47361f1 on.
 **Rebase before the build.**
 
 **Controlling document.** The owner's answer N10 in `plans/2026-12-22-service-accounts.md` section 15b
-(line 1773) decides WHAT: a production Environment allows `main` only, and a release by tag starts
+(line 1774) decides WHAT: a production Environment allows `main` only, and a release by tag starts
 the deploy from `main` with the tag as an input. Where the release-flow pages say something else
 ("Three writes, no more", `docs/release-flow.md:299`; "A re-run never publishes", `:309`; and the
 advice at `:889-890` not to adopt the flow where deploys are not started by `release: published`),
@@ -23,11 +24,10 @@ N10 wins and those pages are changed first (unit U1).
 **How to read the marks.** VERIFIED = read in this repo, with `path:line`. DOC = GitHub's documentation,
 fetched 2026-12-23, with the URL. REPORTED = said by a consumer's session, not checked by us.
 INFERRED = my reasoning, not observed. Nothing here was run live: no workflow was started.
-The REPORTED facts came in two rounds. The first is saved in a private file of the coordinating
-session. The second (what each release gate signs in for, that no service reports its commit, the
-2 to 3 minutes of a second build) was given in conversation and is NOT saved: it can be neither
-checked nor found later until the coordinating session saves it, and the pilot's session reads those
-facts again as preconditions (section 8).
+The REPORTED facts came in two rounds from each of the two consumers. Both rounds are saved, in a
+private file of the coordinating session ("the saved answers"). It is not part of this public repo,
+so a reader here cannot open it; each consumer's session reads the facts that carry its own
+preconditions again before it moves (section 8).
 
 **Naming.** This repo is public. No consumer, service repo or cloud project is named. "A service repo"
 is one deployable repo of a consumer; "the root repo" is the consumer's repo that calls the release flow.
@@ -69,17 +69,21 @@ finish: re-run the failed jobs (for 7 days), or start the deploy by hand.
 - Sites, downloads, and services that run on GKE: they cannot move with this release.
 
 **Order.** (1) Two trials on a side branch of this repo; they cannot disturb `main`. (2) Build and
-release here: a minor version, 14 work units, 67 tests written first. (3) One service of the project
-that asked for this order: first every job that signs in there names the Environment (N10 step 2) and
-the check of what is live runs once, read only; then a rehearsal and one real release as the proof.
-(4) Its other service and the second project. (5) Only after one good release per repo: the accounts
-are narrowed, and then tags leave the Environment's rule (the service-accounts plan).
+release here: a minor version, in 14 work units (one unit is one agent's task on files no other unit
+touches), with 69 tests written first. (3) One service of the project that asked for this order. In
+ONE move its deploy workflow takes the new form (N10 step 1) and every job that signs in names the
+Environment (step 2). The check of what is live runs once, read only. Then a rehearsal (a release
+run that checks everything and publishes nothing) and one real release as the proof. (4) Its other
+service and the second project. (5) Only after one good release per repo: the accounts are narrowed,
+and then tags leave the Environment's rule (the service-accounts plan).
 
 **From you.** The build is NOT approved; your explicit go-ahead starts it. It covers the 14 units, the
 two trials, a new kind of write (the release token starts a deploy workflow in a service repo, under
 a permission it already asks for) and one new shared workflow that signs in, read only, as the
-service's release account. Section 9: seven things you are told and two questions for later, what a
-release gate may sign in with (Q5) and a commit at the health URL (Q6).
+service's release account. Section 9 holds six things you are told and three questions. One is best
+answered with the go-ahead: when the image of a release is gone, build it again or stop (Q7; "stop"
+adds 2 units and 3 tests). Two are for later: what a release gate (a service repo's own tests,
+started by the tag) may sign in with (Q5), and a commit at the health URL (Q6).
 
 ## 2. How it works today
 
@@ -103,12 +107,12 @@ release gate may sign in with (Q5) and a commit at the health URL (Q6).
 | 16 | The shared deploy workflow refuses to put a release tag on an image when that tag already sits on another digest ("A released tag is never moved"); it can deploy a prebuilt image by digest; a separate workflow rolls a service back onto an image that already exists. | VERIFIED `.github/workflows/deploy-cloud-run.yml:590-603`, `:222-229`; `docs/rollback-service.md:3-5` |
 | 17 | The staged manifest, which every publish slot downloads, is kept for 7 days. A second release run is refused in the plan stage only. | VERIFIED `.github/workflows/release-plan.yml:344-351`, `:277` |
 | 18 | The promote workflow stamps the commit on the running service as a label and can skip a retag when the tag already sits on the same digest. The deploy workflow knows the commit it checked out. Its build writes no revision label on the image. | VERIFIED `.github/workflows/promote-image.yml:633`, `:71-74`; `.github/workflows/deploy-cloud-run.yml:434`; 0 matches for `opencontainers` in `deploy-cloud-run.yml` |
-| 19 | Of the three shared workflows that build, retag or roll an image, only the deploy workflow can run in the caller's GitHub Environment: it has the input `github_environment` and its one job names it. The promote and the rollback workflow have neither; their `environment` input is only the label of a Deployment record. Only the deploy workflow has a digest output; the other two return a full image reference. | VERIFIED at v8.6.0: `.github/workflows/deploy-cloud-run.yml:238-244`, `:308`, `:273-277`; `.github/workflows/promote-image.yml:194-201`, `:252-255`, `:274-284`; `.github/workflows/rollback-service.yml:101-105`, `:242-244`, `:261-271`; a count of job-level `environment:` lines gives 1, 0 and 0 |
+| 19 | Of the three shared workflows that build, retag or roll an image for Cloud Run, only the deploy workflow can run in the caller's GitHub Environment: it has the input `github_environment` and its one job names it. The promote and the rollback workflow have neither; their `environment` input is only the label of a Deployment record. Only the deploy workflow has a digest output; the other two return a full image reference. | VERIFIED at v8.6.0: `.github/workflows/deploy-cloud-run.yml:238-244`, `:308`, `:273-277`; `.github/workflows/promote-image.yml:194-201`, `:252-255`, `:274-284`; `.github/workflows/rollback-service.yml:101-105`, `:242-244`, `:261-271`; a count of job-level `environment:` lines gives 1, 0 and 0 |
 
 **What breaks after N10.** A run started by the release event has the tag as its ref (DOC:
 https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows , event
 `release`: "Tag ref of release"). An Environment that allows only `main` refuses its jobs (N10,
-`plans/2026-12-22-service-accounts.md:1793`; GitHub's refusal itself is INFERRED, not observed here).
+`plans/2026-12-22-service-accounts.md:1794`; GitHub's refusal itself is INFERRED, not observed here).
 Fact 6 then turns that into `published-deploy-failed` after the Release is already public.
 
 **Three findings from reconciling the documents with the code.**
@@ -254,7 +258,9 @@ Why twice: with the last call alone, a wrong image is found after production has
 a caller forgets `checkout_ref`, unreleased code goes live, and only then the run turns red; or the
 tagged commit's image was built before the label existed, the right image goes live, L2 fails, every
 retry fails, and no re-run can ever prove that version, because a redeploy uses the existing image.
-With the first call neither reaches production.
+With the first call neither reaches production. Nothing is deployed, but the version is spent: the
+image job has already put `vX.Y.Z` on that image, and a release tag is never moved (fact 16). The
+way on is a successor version.
 
 **The exact reads.** Named here because the tests use a stub, and two of these are easy to get wrong.
 
@@ -347,7 +353,7 @@ through the API; a person who starts a deploy by hand during the release (sectio
 left the Environment's rule (N10 step 4), GitHub refuses every job IN THAT ENVIRONMENT of a run on a
 tag ref. A job outside the Environment still runs on a tag, as the release gate of section 4.1 item 2
 does on purpose. What stops such a job from signing in as the release account is the account itself,
-from N10 step 3 on (`plans/2026-12-22-service-accounts.md:1787-1791`).
+from N10 step 3 on (`plans/2026-12-22-service-accounts.md:1788-1792`).
 
 **Cut: the look after the deploy** (revision 2's layer 3, refusals D4 and D5). With P1 and P7 reading
 the right copies it could only fire on a misreading by P1, half of it was already a warning, and its
@@ -481,7 +487,7 @@ The ids have holes on purpose: C2, C3, D4, D5 and N4 were cut or merged in revis
 | P3 | plan | `<repo>: <file> on <branch> does not build run-name from inputs.tag (the title must be "<deploy_run_name>")` | exit 1 | T42 |
 | P4 | plan, publish | `<repo>: run <id> of <file> already ran on the tag ref <tag> (event <event>); a repo in dispatch mode must not start its deploy from a tag` | exit 1; `not published` | T43, T22 |
 | P5 | plan | `<repo>: cannot read <path> at <ref> (HTTP <n>)` or `... is not valid YAML` | exit 1 | T44 |
-| P6 | plan | `<repo>: <file> on <branch> does not run actions/release-source with inputs.tag and inputs.commit`; `... job <job> can sign in but does not need job <source job>, directly or through other jobs` (a job can sign in with `id-token: write` at its own level, inherited from the workflow, or through `write-all`); `... release-live-check.yml must be called twice with inputs.commit: once without a service, and once with a service by a job that needs the first call, directly or through other jobs` | exit 1 | T45 |
+| P6 | plan | `<repo>: <file> on <branch> does not run actions/release-source with inputs.tag and inputs.commit`; `... job <job> can sign in but does not need job <source job>, directly or through other jobs` (a job can sign in with `id-token: write` at its own level, inherited from the workflow, or through `write-all`); `... release-live-check.yml must be called twice with inputs.commit: once without a service, and once with a service by a job that needs the first call, directly or through other jobs`; `... has a push trigger, and job <job>, which calls release-live-check.yml, has no if: on <source job>.outputs.mode == 'release'` | exit 1 | T45, T69 |
 | P7 | plan | `<repo>: <other file> at <sha8\|branch> starts on <event> and calls <file>; publishing would start a second deploy` | exit 1 | T46, T40 |
 | P8 | plan | `<repo>: base_branch <branch> is not the repo's default branch <default>; GitHub starts a workflow by hand only when its file is on the default branch` | exit 1 | T47 |
 | P9 | plan | `<repo>: <file> is <state>, not active` | exit 1 | T48 |
@@ -496,12 +502,13 @@ The ids have holes on purpose: C2, C3, D4, D5 and N4 were cut or merged in revis
 | D7 | publish, only with `commit.path` | `the service reports commit <value> at <url> after <n> tries; release <tag> is commit <sha>` | `published-deploy-failed` | T25 |
 | RR1 | re-run | `<n> runs of <file> were started on <branch> since <tag> was published (<ids>); none was started now. Check them; start the deploy by hand only if none is for <tag>.` | `published-deploy-failed` | T34 |
 | RR2 | re-run | `release <higher> of <repo> is public and newer than <tag>; starting <tag> now would put an older version live. Nothing was started.` | `published-deploy-failed` | T37 |
-| S1 | action | `tag '<x>' is not vX.Y.Z`; `commit '<x>' is not a 40-character sha` | exit 1 | T53 |
+| S1 | action, on a `workflow_dispatch` run | `tag '<x>' is not vX.Y.Z`; `commit '<x>' is not a 40-character sha` | exit 1 | T53 |
 | S2 | action | `this run is on '<ref>'; a release deploy starts from refs/heads/<branch>` | exit 1 | T54 |
 | S3 | action | `tag <tag> does not exist` | exit 1 | T55 |
 | S4 | action | `tag <tag> is not an annotated tag` | exit 1 | T56 |
 | S5 | action | `commit <sha> of tag <tag> is not on <branch>` | exit 1 | T57 |
 | S6 | action | `tag <tag> is commit <sha>, not the commit <input> this run was started for` | exit 1 | T58 |
+| S7 | action | `this run was started by '<event>'; a release deploy is started by workflow_dispatch, a build by a push to <branch>` | exit 1 | T68 |
 | L1 | live check, last call | `the revision <rev> that serves <service> runs <digest>; the image of commit <sha> is <digest2>`; `... <service> does not serve all traffic from one revision` | job fails | T61 |
 | L2 | live check, both calls | `image <ref> carries revision '<value>', not commit <sha>`; `... carries no org.opencontainers.image.revision label` | job fails | T62 |
 | L3 | live check, both calls | `could not read <what> (<error>): not proven, so not live` | job fails | T63 |
@@ -531,11 +538,16 @@ The ids have holes on purpose: C2, C3, D4, D5 and N4 were cut or merged in revis
 ### 4.1 The contract
 
 1. `on: workflow_dispatch` with the inputs `tag` and `commit` (both required, strings). No `release`
-   trigger, no `workflow_run` trigger, no trigger that fires on a tag push. A push trigger for other
-   purposes names its `branches`. No other workflow file starts on the release, the tag or another
-   workflow and calls this one. A further input is allowed only when it is optional: release-publish
-   sends `tag` and `commit` and nothing else, and a third required input would fail the start after
-   the Release is public (P2).
+   trigger, no `workflow_run` trigger, no trigger that fires on a tag push. No other workflow file
+   starts on the release, the tag or another workflow and calls this one. A further input is allowed
+   only when it is optional: release-publish sends `tag` and `commit` and nothing else, and a third
+   required input would fail the start after the Release is public (P2).
+   **The file may also build on a push to the base branch** (`on: push` whose `branches` name that
+   branch only, no `tags`). This is the pilot's normal case: a push to `main` builds the commit's
+   image there (REPORTED, saved answers), and this repo's code already knows such a file: a push run
+   of the deploy workflow on a branch "is not a deploy" (VERIFIED
+   `actions/release-flow/releaseflow/resolve.py:71-72`, `:86`). Items 4, 5, 8 and 10 say how such a
+   run meets the contract.
 2. **The release gate lives in its own workflow file**, started by the tag push as today. The plan
    stage needs a successful `release-gate` check run on the TAGGED commit (fact 13), and a run of the
    deploy workflow on the tag ref is refused (P4). What the gate may sign in with once the account
@@ -543,9 +555,16 @@ The ids have holes on purpose: C2, C3, D4, D5 and N4 were cut or merged in revis
 3. `run-name: Deploy ${{ inputs.tag }}`, the config's `deploy_run_name`
    (VERIFIED the rule: `actions/release-flow/releaseflow/config.py:126-129`).
 4. A first job, `source`, with `contents: read` only, in no Environment and with no `id-token`. It
-   runs `actions/release-source`, which refuses unless: the inputs have the right shape; the run's own
-   ref is the base branch; the tag exists and is annotated; it resolves to the `commit` input; that
-   commit is on the base branch. Outputs: `commit` and `image_tag` (`sha-` plus the first 12).
+   runs `actions/release-source`, which works in one of two modes and reports it in the output `mode`:
+   - **`release`, on a `workflow_dispatch` run.** It refuses unless: the inputs have the right shape;
+     the run's own ref is the base branch; the tag exists and is annotated; it resolves to the
+     `commit` input; that commit is on the base branch.
+   - **`build`, on a `push` run whose ref is the base branch.** There is no tag and no input: the
+     commit is the pushed commit (`GITHUB_SHA`), and no API call is made.
+   - Any other event, and a push on any other ref, is refused (S7, S2). So no job reaches a sign-in
+     except through one of the two.
+
+   Outputs: `commit`, `image_tag` (`sha-` plus the first 12) and `mode`.
 5. Every job that signs in needs `source`, directly or through other jobs, names the Environment, and
    uses the commit from the output, never `github.sha` or `github.ref_name` (section 5). That
    includes side jobs: a database backup before the migrations, checks, labels (REPORTED by both
@@ -553,19 +572,34 @@ The ids have holes on purpose: C2, C3, D4, D5 and N4 were cut or merged in revis
    it is in place before the repo's first release in dispatch mode (section 8). A job that calls a
    shared workflow can be put in an Environment only by that workflow's own input: the calling job
    is in none (VERIFIED as this repo's note, `DECISIONS.md:328`). So a shared workflow without
-   `github_environment` cannot be used for such a job (fact 19).
-6. **Everything that touches the registry happens in this run**, in a job BEFORE the deploy job. That
-   job is the shared deploy workflow with `build_only`, `reuse_existing_image`, `release_tag` and
-   `github_environment`: the `image` job of the example below, proven from the code in section 4.5.
-   It reads whether the commit's image is in the registry. If it is, nothing is built and the
-   version label goes on that digest. If it is not, the image is BUILT from the commit in this run
-   and then labelled; the run does not stop. So a caller whose images are built on `main` passes
-   the tag its `main` build uses as `image_tag`, and the same build inputs. Jobs between the two,
-   such as an end-to-end run, can then pull the image. The image must be the image of the commit and
-   carry the revision label. A redeploy by hand finds the image and builds nothing, which keeps the
-   consumers' rule for a redeploy. Nothing may put the `vX.Y.Z` tag on another digest (fact 16). The
-   promote workflow is NOT the label step: it cannot run in an Environment and returns no digest
-   (fact 19). How the image gets from the gate to this run (rebuilt, or handed over) is part of Q5.
+   `github_environment` cannot be used for such a job (fact 19). The build on `main`, where the file has one, is such a job too.
+6. **Everything that touches the registry happens in a run on `main`**, in a job BEFORE the deploy job.
+   That job is the shared deploy workflow with `build_only`, `reuse_existing_image`, `release_tag`
+   and `github_environment`: the `image` job of the example below, proven from the code in
+   section 4.5. It reads whether the commit's image is in the registry. If it is, nothing is built
+   and the version label goes on that digest. If it is not, the image is BUILT from the commit in
+   this run and then labelled; the run does not stop (whether it should is question Q7).
+   - Where the file also builds on push (item 1), the same job IS that build: in build mode it gets
+     no `release_tag` and builds the pushed commit once, and the release run later finds that image.
+   - The caller passes as `image_tag` the tag its `main` build uses, and the same build inputs. The
+     action's `image_tag` output is one scheme (`sha-<12>`); the pilot's build uses the plain commit
+     (REPORTED), so it passes the `commit` output. With another tag than the build's, the job
+     builds a second image instead of reusing the first.
+   - A job of the SAME run that comes after it, such as an end-to-end job, can pull the image by its
+     version tag. A test outside this run cannot count on that tag before the Release is public:
+     the label is written by this run, which starts after the publish (section 8 step 3).
+   - The version label is written BEFORE the first live check. If that check fails (a wrong image),
+     nothing is deployed, but `vX.Y.Z` already sits on that image for good: the version is spent.
+   - "A redeploy by hand builds nothing" holds only while the registry still has the image. The
+     clean-up keeps the newest 5 releases by default (VERIFIED `docs/cleanup-gar-images.md:30`,
+     `:265`). For an older version both tags are gone: the job builds the old commit again and puts
+     the old version tag on the NEW digest. Nothing refuses that, and the live check passes
+     (VERIFIED `.github/workflows/deploy-cloud-run.yml:617-622`). Question Q7.
+
+   The image must be the image of the commit and carry the revision label. Nothing may put the
+   `vX.Y.Z` tag on another digest while that tag exists (fact 16). The promote workflow is NOT the
+   label step: it cannot run in an Environment and returns no digest (fact 19). How the image gets
+   from the gate to this run (rebuilt, or handed over) is part of Q5.
 7. **`release-live-check.yml` is called twice** with the commit and the image's digest (section 3.4):
    once without a service, and the deploy job needs that call; once with the service, as the last
    job. The plan stage checks that the second call needs the first (P6); it cannot tell which job
@@ -575,18 +609,35 @@ The ids have holes on purpose: C2, C3, D4, D5 and N4 were cut or merged in revis
 8. A `concurrency` group for the deploy, without cancel. Know its limit: a group keeps ONE pending
    run, and a third start cancels the second (VERIFIED `DECISIONS.md:329`, from GitHub's documentation).
    release-publish re-runs a cancelled run (fact 7), which then cancels the other.
-   **Do not start a deploy by hand while a release runs.**
-9. **A caller that turns on `enforce_forward_only` offers a way to turn it off for one run.** The
-   guard refuses a commit that is behind the live one (VERIFIED
+   **Do not start a deploy by hand while a release runs.** A file that also builds on push gives its
+   push runs ANOTHER group, as the example does: in one shared group, a push that arrives while one
+   release deploys and the next waits would cancel the waiting release.
+9. **A caller that turns on `enforce_forward_only` offers a way to turn it off for one run, and
+   passes `environment`.** The guard refuses a commit that is behind the live one (VERIFIED
    `.github/workflows/deploy-cloud-run.yml:525-530`), and a rollback is exactly that (section 4.4).
    Such a caller adds a third, OPTIONAL input, for example `rollback` (boolean, default false), and
    passes `enforce_forward_only: ${{ !inputs.rollback }}` to its deploy job. release-publish never
-   sends it, so a release always runs with the guard on. Not run here.
+   sends it, so a release always runs with the guard on. The guard also needs the input
+   `environment`, the label of this workflow's own deployment records. Without it the deploy job is
+   refused (VERIFIED `:474-477`); with the SAME name as `github_environment`, in any letter case, it
+   is refused too (VERIFIED `:369-375`). Both refusals come in the deploy job, after the Release is
+   public, and neither a rehearsal nor a rollback test with the guard off shows them. So
+   `environment` is a label that differs from the Environment's name, as on the pattern page
+   (`docs/deploy-cloud-run.md:468`). Not run here.
+10. **In a file that also builds on push, the release-only jobs stay out of a push run.** The deploy
+    job and both calls of the live check carry `if: needs.source.outputs.mode == 'release'`. The
+    plan stage checks this for the two calls of the live check (P6); the deploy job is the caller's
+    part, as in item 7. The build on `main` signs in as the release account like any other job: it
+    needs `source` and names the Environment (item 5). Where the Environment has required reviewers,
+    every push then waits for an approval; whether such a project builds in another file instead is
+    between it and the service-accounts plan, and is not decided here.
 
 ```yaml
 name: Deploy
-run-name: Deploy ${{ inputs.tag }}
+run-name: ${{ inputs.tag && format('Deploy {0}', inputs.tag) || 'Build main' }}
 on:
+  push:                         # optional: this file also builds each commit of main (build mode)
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
@@ -597,10 +648,11 @@ on:
         description: 'The 40-character commit the tag must resolve to; it must be on main'
         required: true
         type: string
+      # a caller with the forward-only guard adds: rollback (boolean, default false), item 9
 permissions:
   contents: read
-concurrency:
-  group: deploy-production
+concurrency:                    # a push run never shares the release's group (item 8)
+  group: ${{ inputs.tag && 'deploy-production' || format('build-{0}', github.sha) }}
   cancel-in-progress: false
 jobs:
   source:                       # no Environment, no id-token: this job cannot sign in
@@ -608,13 +660,14 @@ jobs:
     outputs:
       commit: ${{ steps.s.outputs.commit }}
       image_tag: ${{ steps.s.outputs.image_tag }}
+      mode: ${{ steps.s.outputs.mode }}
     steps:
       - id: s
         uses: Just-Git-Dev/reusable-workflows/actions/release-source@vX.Y.Z
         with:
           tag: ${{ inputs.tag }}
           commit: ${{ inputs.commit }}
-  image:                        # exists-check, push, version label: before anything deploys
+  image:                        # push: the build of main. release: reuse it, add the version label
     needs: source
     permissions: {contents: read, id-token: write, deployments: write}
     uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@vX.Y.Z
@@ -623,13 +676,14 @@ jobs:
       reuse_existing_image: true
       github_environment: production
       checkout_ref: ${{ needs.source.outputs.commit }}
-      image_tag: ${{ needs.source.outputs.image_tag }}
-      release_tag: ${{ inputs.tag }}
+      image_tag: ${{ needs.source.outputs.image_tag }}   # the tag your main build uses (the pilot: outputs.commit)
+      release_tag: ${{ inputs.tag }}                     # empty on a push: no version label
       require_semver: false
       also_tag_latest: false    # the default is true, and reuse_existing_image then stops the run
       # project, registry, account: as in docs/deploy-cloud-run.md
   image-check:                  # the image only: its label is the commit. Nothing deploys before it
     needs: [source, image]
+    if: needs.source.outputs.mode == 'release'
     permissions: {contents: read, id-token: write}
     uses: Just-Git-Dev/reusable-workflows/.github/workflows/release-live-check.yml@vX.Y.Z
     with:
@@ -639,19 +693,24 @@ jobs:
       # registry path, account: plain inputs, never an output of another job
   deploy:                       # the same shared workflow, given the digest: it builds nothing
     needs: [source, image, image-check]
+    if: needs.source.outputs.mode == 'release'
     permissions: {contents: read, id-token: write, deployments: write}
     uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@vX.Y.Z
     with:
-      image: asia-southeast1-docker.pkg.dev/my-project-registry/backend/api@${{ needs.image.outputs.image_digest }}
+      image: <region>-docker.pkg.dev/<registry-project>/<repo>/<name>@${{ needs.image.outputs.image_digest }}
       github_environment: production
       service: service-a
       checkout_ref: ${{ needs.source.outputs.commit }}   # stamped on the service as its commit
       image_tag: ${{ needs.source.outputs.image_tag }}   # writes no tag here; the run needs a name
       require_semver: false
       also_tag_latest: false
-      # project, region, account; a caller with enforce_forward_only: item 9
+      # gar_repo and image_name (required, though not used with image), project, region, account
+      # with the forward-only guard (item 9), also:
+      #   environment: service-a-production          # a label, NOT the Environment's name
+      #   enforce_forward_only: ${{ !inputs.rollback }}
   live:                         # the last job
     needs: [source, image, deploy]
+    if: needs.source.outputs.mode == 'release'
     permissions: {contents: read, id-token: write}
     uses: Just-Git-Dev/reusable-workflows/.github/workflows/release-live-check.yml@vX.Y.Z
     with:
@@ -667,14 +726,16 @@ The example is built from inputs that exist (VERIFIED `.github/workflows/deploy-
 workflow and the new action. `also_tag_latest: false` is not optional: the default is true and, with
 `reuse_existing_image`, the run stops with "reuse_existing_image needs also_tag_latest: false"
 (VERIFIED `.github/workflows/deploy-cloud-run.yml:78-82`, `:350-353`; the pattern page has the line,
-`docs/deploy-cloud-run.md:446`). The example was not run.
+`docs/deploy-cloud-run.md:446`). The push trigger is optional: a repo that builds
+in another file leaves it out, and `source` then only ever runs in release mode. The example was not
+run.
 
 ### 4.2 What the check does not do
 
 - **It does not replace the narrowing of the account.** The check sits in the workflow file on `main`.
   It does nothing against a workflow on another branch that signs in as the release account directly,
   which works for as long as the account carries a whole-repo sign-in line (REPORTED by both consumers;
-  VERIFIED in the access configs by the service-accounts plan, `plans/2026-12-22-service-accounts.md:1773-1780`).
+  VERIFIED in the access configs by the service-accounts plan, `plans/2026-12-22-service-accounts.md:1774-1781`).
   N10 step 3 closes that for a branch and step 4 for a tag; step 2 is what must be true before both.
 - **After every step of N10, a writer of the service repo can still start the deploy on `main` with
   any OLD annotated tag and its commit**, and so put an old version live, outside the root repo's
@@ -690,7 +751,7 @@ workflow and the new action. `also_tag_latest: false` is not optional: the defau
 - It is a security control that at least four service repos of two consumers need in the same form
   (REPORTED: each consumer named two service repos whose tag jobs sign in to the cloud). A copied
   snippet drifts, and a wrong copy fails open.
-- It has six refusals. Each needs a negative control. A snippet in a page cannot be tested here.
+- It has seven refusals. Each needs a negative control. A snippet in a page cannot be tested here.
 - The plan-stage check P6 can recognise a call of the action. It cannot recognise a snippet.
 - This repo already has the pieces: `check-release-gate` resolves a tag to its commit through the API
   and fails closed (VERIFIED `docs/check-release-gate.md:7`, `:63`). The new action reads the tag
@@ -711,17 +772,23 @@ A rollback job signs in as the release account, so it starts on `main` and names
 which cannot run in an Environment (fact 19), and a re-run of an old run.
 
 - **To a version released after the move:** start the deploy workflow on `main` with that tag and its
-  commit. The image under `sha-<12>` exists and is reused; the release tag is already on it; the
-  live check passes because that image carries its label. **A caller that uses
-  `enforce_forward_only` turns it off for this run** (4.1 item 9). Otherwise the deploy job refuses
-  with "candidate ... is BEHIND live" (VERIFIED `.github/workflows/deploy-cloud-run.yml:528-530`; the
-  pattern page turns the guard on, `docs/deploy-cloud-run.md:469`), and the operator learns it
-  during an incident.
-- **To a version released BEFORE the move:** the form above does not work. Its image carries the
-  `vX.Y.Z` tag and no `sha-...` tag, so the build would make a new digest and the release tag would
-  be refused (fact 16); it carries no revision label, so the first live check would fail (L2); an old
-  lightweight tag fails S4; and the old run cannot be re-run, because it is on the tag ref (refused
-  by the account after N10 step 3 and by the Environment after step 4) and too old after 30 days.
+  commit. While the registry still has the image under the tag the `main` build uses, it is reused;
+  the release tag is already on it; the live check passes because that image carries its label.
+  **Once the clean-up has removed the image** (by default it keeps the newest 5 releases, 4.1
+  item 6), the same start builds the old commit again and gives the old version a new, untested
+  image: question Q7. **A caller that uses `enforce_forward_only` turns it off for this run**
+  (4.1 item 9). Otherwise the deploy job refuses with "candidate ... is BEHIND live" (VERIFIED
+  `.github/workflows/deploy-cloud-run.yml:528-530`; the pattern page turns the guard on,
+  `docs/deploy-cloud-run.md:469`), and the operator learns it during an incident.
+- **To a version released BEFORE the move:** the form above does not work, for one reason that holds
+  in every repo: the old image carries no revision label, so the first live check fails (L2). Other
+  reasons depend on the repo. Where the release image never got the `main` build's tag (a gate that
+  built the version image itself), the image job would build a new digest and the release tag
+  would be refused (fact 16). Where the release image IS the `main` build's image with the version
+  tag added, as the pilot's is (REPORTED), nothing is rebuilt or refused, and L2 alone stops it. An
+  old lightweight tag fails S4. And the old run cannot be re-run, because it is on the tag ref
+  (refused by the account after N10 step 3 and by the Environment after step 4) and too old after
+  30 days.
   The route: **a small workflow of the service repo, started by hand on `main`, whose one job calls
   the shared deploy workflow with `image` = the old image by digest, `github_environment`,
   `checkout_ref` = the old version's commit, and the forward-only guard off** (section 4.5). It
@@ -750,20 +817,21 @@ v8.6.0 (the same lines at v8.5.0); nothing was run. Lines are of
 | run in the caller's Environment | the input `github_environment`; its one job names it | `:238-244`, `:308` |
 | give the live check a digest | the output `image_digest`: the digest of the reused image, of the prebuilt image, or of the build | `:273-277`, `:313`, `:635`, `:551` |
 | not build when the commit's image exists | with `build_only` and `reuse_existing_image`: when `image_tag` is in the registry, the registry login, Buildx and the build are skipped | `:608-609`, `:639`, `:644`, `:669` |
-| the commit's image is missing | it is built from `checkout_ref` and pushed under `image_tag`; the run does NOT stop. A read that fails for another reason than "not found" stops it, with nothing written | `:617-628`, `:587-593`, `:669-680` |
+| the commit's image is missing | it is built from `checkout_ref` and pushed under `image_tag`; the run does NOT stop. A read that fails for another reason than "not found" stops it, with nothing written. An old release whose image the clean-up has removed is the same case: both tags are absent, the commit is built again and the old version tag goes on the new digest (question Q7) | `:617-628`, `:587-593`, `:669-680` |
 | put the version label on it | `release_tag` is added to the DIGEST and read back. A release tag that sits on another digest is refused before any build | `:610-620`, `:690-727` |
 | what it insists on | `build_only: true`, an `image_tag`, `also_tag_latest: false` (the default is true), and a `release_tag` of the form `vX.Y.Z` that differs from `image_tag` | `:343-365`, `:78-82` |
 | roll back onto an existing image | the input `image`, a digest reference only. The digest is read from the registry first; a missing one fails the run before the service is touched | `:222-229`, `:381-385`, `:539-551` |
-| keep the service's other settings | the default mode `update-image` runs `gcloud run services update --image` with labels and nothing else, as long as the caller passes no env-file or secret input. It is the command of `rollback-service`'s image mode, with the same meaning: old code with the newest settings | `:4-6`, `:127-131`, `:964-971`; `.github/workflows/rollback-service.yml:561-567`; `docs/rollback-service.md:17` |
+| keep the service's other settings | the default mode `update-image` runs `gcloud run services update --image` with labels and nothing else, as long as the caller passes no env-file or secret input. It is the command of `rollback-service`'s image mode, with the same meaning: old code with the newest settings. One refusal on the way: with no `env_secret` passed, the run stops when the live service mounts its `-env` secret at `latest`; the caller then passes `env_secret` and `env_mount_path`, or `pin_env: false`. That step runs on a dry run too, so the rollback test of section 4.4 shows it | `:4-6`, `:127-131`, `:964-971`, `:797-799`, `:831-846`; `.github/workflows/rollback-service.yml:561-567`; `docs/rollback-service.md:17` |
 | stamp the commit on the service | the label `jgd_commit` is the commit that was checked out, so a rollback passes `checkout_ref` = the old version's commit | `:427-434`, `:953`, `:960` |
-| the forward-only guard | off by default, and the step is skipped when off. When on, an older commit is refused | `:175-186`, `:464`, `:528-530` |
+| the forward-only guard | off by default, and the step is skipped when off. When on, an older commit is refused, and the run needs `environment`, a label that differs from `github_environment` in any letter case (4.1 item 9) | `:175-186`, `:464`, `:528-530`, `:369-375`, `:474-477` |
 | the tag name when `image` is given | no tag is written, but the run still wants an `image_tag` or `require_semver: false`: on `main` the fallback would be the ref name | `:398-407` |
 
 **Not offered in an Environment today, and so not used here:** `rollback-service`'s second mode, which
-moves traffic back to an existing revision together with its settings (`docs/rollback-service.md:18`);
-the promote workflow's roll onto GKE; and a switch that stops the image job when the commit's image
-is missing. Each is a TODO line (U3). No unit is added: the two jobs the pilot needs work with what
-is released, so the counts of section 7 do not change.
+moves traffic back to an existing revision together with its settings (`docs/rollback-service.md:18`),
+and the promote workflow's roll onto GKE. Both are TODO lines (U3). **Not offered at all today:** a
+switch that stops the image job when the commit's image is missing. Whether it is built is the
+owner's question Q7; if yes, units U15 and U16 build it (section 7). Apart from that no unit is added
+for this section: the two jobs the pilot needs work with what is released.
 
 ## 5. Other workflows here that test for a tag ref, or assume one
 
@@ -799,6 +867,8 @@ a behaviour change on a destructive path", or a newly needed permission (VERIFIE
 `docs/workflow-contract.md:601-603`). The critic checked the same lines twice and agrees.
 
 - No workflow input is added, removed or changed. The object form of `deploy_workflow` is optional.
+  If the owner chooses "stop" in Q7, the deploy workflow gets one optional input, default off: still
+  a minor.
 - No permission is newly needed (section 3.8).
 - The destructive path, the publish, changes only for a service that opted in. So do the fifth status
   and the re-run that finishes a release.
@@ -825,8 +895,8 @@ its CI job on the branch before the build wave starts. The branch is rebased ont
 | unit | files owned | content |
 |---|---|---|
 | U1 | `docs/release-flow.md`, `docs/release-publish.md`, `docs/release-plan.md` | the object form; stage 4 in both modes; "Four writes, no more"; the narrowed re-run rule, the 7 days, the start by hand; the five statuses; sections 3.7 and 3.9 as tables; what the live check proves and what it does not; "not seen" of section 3.5; the warning Q2W; "bump all four pins, then change the key"; the config table at `docs/release-flow.md:427` and the "do not adopt" line at `:889-890` for the two forms; that a finishing re-run leaves the root run red while later services are drafts |
-| U2 | `docs/release-source.md` and `docs/release-live-check.md` (new), `docs/deploy-cloud-run.md`, `docs/deploy-cloudflare-pages.md`, `docs/deploy-cloudflare-worker.md`, `docs/promote-image.md`, `docs/publish-r2-artifact.md`, `docs/rollback-service.md`, `docs/PLATFORM.md`, `docs/TESTING-STANDARD.md` | the two pages with section 4 (the nine items of the contract, limits, concurrency, rollback); the image job and the rollback through the deploy workflow with the table of section 4.5, `also_tag_latest: false`, "a missing image is built, not refused", and the optional third input that turns the forward-only guard off for a rollback; in `docs/promote-image.md` and `docs/rollback-service.md` one note each: the workflow cannot run in a GitHub Environment, so it is not for a job whose account accepts an Environment only; for the live check: its two calls, the exact reads of section 3.4, the permissions it needs, "all traffic on one revision" as a condition of use (an entry with 0 percent does not count), not for GKE, one more approval per call where the Environment has reviewers, and that an image built before the label existed cannot be released in dispatch mode; the revision label and its two visible effects; beside each tag-ref example of section 5 the tag-input form; the one sentence for `docs/TESTING-STANDARD.md:519` (section 5) |
-| U3 | `DECISIONS.md`, `README.md`, `TODO.md` | the decision entry (supersedes the 3-call allowlist, narrows the re-run rule, names N10, the second input, the warning, the cuts, the rejected shortcuts); the action and the workflow in the README list; the label's two visible effects, for the release notes; TODO lines: release mode still says "not published" when a PATCH answer is lost; `pages` and `download` services in dispatch mode; the live check for GKE; a re-run that could publish the later drafts; `github_environment` for `promote-image` and `rollback-service`, with a digest output for promote; a rollback to an existing revision inside an Environment; a switch that stops the image job when the commit's image is missing |
+| U2 | `docs/release-source.md` and `docs/release-live-check.md` (new), `docs/deploy-cloud-run.md`, `docs/deploy-cloudflare-pages.md`, `docs/deploy-cloudflare-worker.md`, `docs/promote-image.md`, `docs/publish-r2-artifact.md`, `docs/rollback-service.md`, `docs/PLATFORM.md`, `docs/TESTING-STANDARD.md` | the two pages with section 4 (the ten items of the contract, limits, concurrency, rollback); the image job and the rollback through the deploy workflow with the table of section 4.5, `also_tag_latest: false`, "a missing image is built, not refused", and the optional third input that turns the forward-only guard off for a rollback; in `docs/promote-image.md` and `docs/rollback-service.md` one note each: the workflow cannot run in a GitHub Environment, so it is not for a job whose account accepts an Environment only; for the live check: its two calls, the exact reads of section 3.4, the permissions it needs, "all traffic on one revision" as a condition of use (an entry with 0 percent does not count), not for GKE, one more approval per call where the Environment has reviewers, and that an image built before the label existed cannot be released in dispatch mode; the revision label and its two visible effects; beside each tag-ref example of section 5 the tag-input form; the one sentence for `docs/TESTING-STANDARD.md:519` (section 5); for a deploy file that also builds on push: the two modes of `release-source`, the `if` on the release-only jobs, the concurrency group of its own (4.1 items 1, 4, 8, 10); for the forward-only guard: `environment` as a label that differs from the Environment's name; the `latest` refusal on a rollback; "the version is spent" when the first live check fails; what happens to a release whose image the clean-up has removed; and, only if the owner chooses "stop" in Q7, the input `require_existing_image` with its row and example line |
+| U3 | `DECISIONS.md`, `README.md`, `TODO.md` | the decision entry (supersedes the 3-call allowlist, narrows the re-run rule, names N10, the second input, the warning, the cuts, the rejected shortcuts); the action and the workflow in the README list; the label's two visible effects, for the release notes; TODO lines: release mode still says "not published" when a PATCH answer is lost; `pages` and `download` services in dispatch mode; the live check for GKE; a re-run that could publish the later drafts; `github_environment` for `promote-image` and `rollback-service`, with a digest output for promote; a rollback to an existing revision inside an Environment; a switch that stops the image job when the commit's image is missing (dropped from the list if the owner chooses "stop" in Q7: U15 and U16 then build it) |
 
 ### Wave 2a: the test double, alone
 
@@ -895,7 +965,7 @@ its CI job on the branch before the build wave starts. The branch is rebased ont
 | T39 `test_release_trigger_at_the_tagged_commit_is_refused` | P1 for `on: release`, the list form and the mapping form; a `release` trigger that exists only on the base branch passes |
 | T40 `test_workflow_run_is_read_on_the_base_branch` | P1 when the deploy file on the base branch has `workflow_run`; P7 when another file on the base branch has it and calls the deploy file; `workflow_run` that exists only at the tagged commit passes |
 | T41 `test_missing_dispatch_inputs_on_base_are_refused` | P2 for: no `workflow_dispatch`; no inputs; `tag` without `commit`; `commit` without `tag`; a third input that is required. A third input that is optional passes |
-| T42 `test_run_name_not_from_the_input_is_refused` | P3 for no `run-name` and for `run-name: Deploy` |
+| T42 `test_run_name_not_from_the_input_is_refused` | P3 for no `run-name` and for `run-name: Deploy`. A `run-name` that uses `inputs.tag` inside a condition, as a file that also builds on push needs, passes |
 | T43 `test_existing_run_on_the_tag_ref_is_refused` | P4 with the run id and its event |
 | T44 `test_unreadable_or_invalid_file_fails_closed` | P5 for HTTP 404 and for invalid YAML |
 | T45 `test_workflow_not_wired_is_refused` | P6 for: no use of the action; the action without `inputs.commit`; a job that can sign in (job level; inherited from the workflow level; `write-all`) with no path to the source job; no call of the live check; one call only; two calls where the one with a service does not need the one without. A job that needs the source job only THROUGH another job passes |
@@ -905,19 +975,20 @@ its CI job on the branch before the build wave starts. The branch is rebased ont
 | T49 `test_command_builds_no_writer_and_needs_only_the_read_token` | runs with the read token alone; with a write token set the fake still sees no write |
 | T50 `test_release_mode_gets_a_warning_and_never_a_failure` | no service in dispatch mode: exit 0 and `examined 0 service(s) in dispatch mode`; the fake saw exactly one read per listed service, its deploy file at the tagged commit; a file without a release trigger prints Q2W; a read that fails prints "could not check"; the exit code stays 0 in all three |
 | T51 `test_publish_on_a_second_attempt_routes_by_mode` | attempt 2: a dispatch-mode service reaches the finishing path; a release-mode service gets today's refusal |
+| T69 `test_deploy_file_that_also_builds_on_push` | the deploy file on the base branch has `push` with `branches: [main]`, every job that can sign in needs the source job, and both calls of the live check carry the `if` on the source job's `mode`: exit 0. P6 for: a call of the live check without that `if`; a build job that can sign in and has no path to the source job. A file with no push trigger needs no `if` |
 
 **U8 (one agent): `tests/run_release_source_tests.py` and `tests/run_release_live_check_tests.py` (new), the one count in `tests/run_stamp_tests.py`, with the new `Makefile` targets and their steps in `.github/workflows/ci.yml`** (in this unit, so the tests are seen red in CI before the code exists), against a fake API and a stubbed `gcloud`, in the style of `tests/run_check_release_gate_tests.py`
 
 | test | expected result |
 |---|---|
-| T52 `source_happy_path` | exit 0; outputs `commit=<40 hex>` and `image_tag=sha-<first 12>`; also when the commit IS the head of the branch |
-| T53 `source_input_shape` | S1 for tag `main`, `v1.2`, `1.2.3`, `v1.2.3 x`, a value with `$(...)`, an empty value; and for a commit of 39 characters or with an upper-case letter; the fake API saw no request |
+| T52 `source_happy_path` | exit 0; outputs `commit=<40 hex>` and `image_tag=sha-<first 12>`; and `mode=release`; also when the commit IS the head of the branch |
+| T53 `source_input_shape` | on a `workflow_dispatch` run: S1 for tag `main`, `v1.2`, `1.2.3`, `v1.2.3 x`, a value with `$(...)`, an empty value; and for a commit of 39 characters or with an upper-case letter; the fake API saw no request |
 | T54 `source_run_ref` | S2 for `refs/tags/v1.0.0`, `refs/heads/feature`, and `refs/tags/main` |
 | T55 `source_tag_missing` | S3 on a 404 for the tag ref; any other API error fails with the status, never passes |
 | T56 `source_tag_lightweight` | S4 when the ref's object is a commit |
 | T57 `source_commit_not_on_branch` | S5 for compare status `ahead` and `diverged`; the compare is asked with the branch head's sha, read from `refs/heads/<branch>` |
 | T58 `source_tag_is_another_commit` | S6 when the tag resolves to a commit other than the input, though that commit is on the branch |
-| T59 `source_action_shape` | every `run:` has `shell: bash`; no `${{ inputs.` inside a `run:`; no third-party `uses:`; exactly the outputs `commit` and `image_tag` |
+| T59 `source_action_shape` | every `run:` has `shell: bash`; no `${{ inputs.` inside a `run:`; no third-party `uses:`; exactly the outputs `commit`, `image_tag` and `mode` |
 | T60 `live_happy_path_and_shape` | the label is the commit and the one revision at 100 percent in `status.traffic` runs that digest: exit 0, for a plain image AND for an index whose `linux/amd64` child carries the label (the index itself has none). The workflow's one job is named `live-commit <commit>` with a service and `image-commit <commit>` without; the image input is a digest; every third-party action is pinned by sha; inputs reach the script through `env:`. A tagged target at 0 percent on an older revision, beside the one revision at 100 percent, still passes |
 | T61 `live_another_digest_or_split_traffic` | L1 for a serving revision on another digest; for traffic split over two revisions; and for "the newest revision is ready and runs the right digest, all traffic is on an older one" |
 | T62 `live_label_missing_or_another_commit` | L2 for both |
@@ -925,24 +996,56 @@ its CI job on the branch before the build wave starts. The branch is rebased ont
 | T64 `build_writes_the_revision_label` | the build step of `deploy-cloud-run.yml` passes `org.opencontainers.image.revision` from the output of the step that reads the checked-out commit, not from `github.sha` |
 | T66 `live_image_only_call` | with no service: the label is the commit: exit 0, and the stub saw no read of any service. No label, or another commit: L2. An index without a `linux/amd64` child, or an empty digest: L3 |
 | T67 the pinned count in `tests/run_stamp_tests.py:225` goes from 50 to 51 (one more than the count found after the rebase), with its comment | red until `release-live-check.yml` exists and is stamped |
+| T68 `source_push_run_is_build_mode` | event `push`, ref `refs/heads/main`, no inputs: exit 0; outputs `commit` = the pushed commit, `image_tag=sha-<first 12>` and `mode=build`; the fake API saw no request. A `push` on `refs/tags/v1.0.0` or on another branch: S2. Event `release`, `schedule`, `workflow_run` or `pull_request`: S7 |
 
-67 red tests (T1 to T67; T65 to T67 came with the last look and sit with their units), 3 guards (G1 to G3).
-Recounted for revision 5: no test and no unit was added or removed; T41 and T60 each hold one more case.
+69 red tests (T1 to T69; T65 to T67 came with the last look, T68 and T69 with the doc review of
+revision 5, and each sits with its unit), 3 guards (G1 to G3). Recounted for revision 6: two tests
+were added for a deploy file that also builds on push (T68 in U8, T69 in U7); T42, T52, T53 and T59
+changed; the units are still 14. Only if the owner chooses "stop" in Q7: 2 more units (U15, U16) and
+3 more tests (T70 to T72), listed after the build table. That makes 16 units and 72 tests.
 
 ### Wave 3 and 4: the build
 
 | unit | wave | files owned | depends on | makes green |
 |---|---|---|---|---|
 | U9 | 3a | `actions/release-flow/releaseflow/gh.py` | U5 | T1 to T6 |
-| U10 | 3a | `actions/release-flow/releaseflow/config.py`, `actions/release-flow/releaseflow/ci.py` (public name for the loader only), `actions/release-flow/releaseflow/deploystart.py` (new), `actions/release-flow/releaseflow/release_flow.py` (the `deploy-start` command and its help text) | U5, U7 | T7 to T10, T38 to T50 |
-| U11 | 3a | `actions/release-source/action.yml`, `actions/release-source/resolve.sh` (new) | U8 | T52 to T59 |
+| U10 | 3a | `actions/release-flow/releaseflow/config.py`, `actions/release-flow/releaseflow/ci.py` (public name for the loader only), `actions/release-flow/releaseflow/deploystart.py` (new), `actions/release-flow/releaseflow/release_flow.py` (the `deploy-start` command and its help text) | U5, U7 | T7 to T10, T38 to T50, T69 |
+| U11 | 3a | `actions/release-source/action.yml`, `actions/release-source/resolve.sh` (new) | U8 | T52 to T59, T68 |
 | U12 | 3a | `.github/workflows/release-live-check.yml` (new, stamped like every shared workflow), `.github/workflows/deploy-cloud-run.yml` (the label on the build, nothing else) | U8 | T60 to T64, T66, T67 |
 | U13 | 3b, after U9 and U10 | `actions/release-flow/releaseflow/publish.py`, and `actions/release-flow/releaseflow/release_flow.py` after U10 has finished with it (the routing of a second attempt, the client built with its target) | U6, U7 | T12 to T37, T51, T65, G1 to G3 |
 | U14 | 4 | `.github/workflows/release-plan.yml` (the step), `.github/workflows/release-publish.yml` (comments only: the header at lines 18-20 and the six "retry: ONLY rerun-failed-jobs" comments now name the dispatch), `catalog.json` (regenerated) | U10, U12, U13 | T11, and the whole suite |
 
-Agents: `builder` for every unit; the `critic` reviews the diff of U9, U12, U13 and U14 (the write
+Agents: `builder` for every unit; the `critic` reviews the diff of U9, U12, U13 and U14, and of U16 if it is built (the write
 surface and the new sign-in) before the release. The version stamp and the tree hash of
 `actions/release-flow` are written by the release process, not by a unit.
+
+### Only if the owner chooses "stop" in Q7: two more units and three tests
+
+What a stop needs in `.github/workflows/deploy-cloud-run.yml`, read at v8.6.0 and not built: one
+input next to `reuse_existing_image` (`:245-251`); one line among the input checks, "needs
+reuse_existing_image" (beside `:343-365`, in the first step, before any sign-in); and in the step
+"Read existing tags" one branch after the two reads (`:595-601`): the image tag is absent and the
+switch is on, so stop before anything is built or written. Nothing else changes: the build steps
+already run only when that step reports "not reused" (`:639`, `:644`, `:669`), and a stopped step
+ends the job. The list of this workflow's newer inputs and their defaults is pinned by a test
+(`tests/run_deploy_split_tests.py:55`, `:322`).
+
+| unit | wave | files owned | content |
+|---|---|---|---|
+| U15 | 2b | `tests/run_deploy_split_tests.py` | T70 to T72, red |
+| U16 | 3b, after U12, which owns the same workflow file in 3a | `.github/workflows/deploy-cloud-run.yml`: the input `require_existing_image` (boolean, default false), its check, the stop | makes T70 to T72 green. The input's row and example line in `docs/deploy-cloud-run.md` are U2's; `catalog.json` is U14's |
+
+| test | expected result |
+|---|---|
+| T70 `require_existing_image_stops_when_the_image_is_missing` | with `build_only`, `reuse_existing_image` and the switch: `image_tag` absent, with `release_tag` absent or not given: exit 1 with the text below; the stub registry saw reads only; the step sets no `reuse` output |
+| T71 `require_existing_image_changes_nothing_else` | the switch on and `image_tag` present: reuse and release tag exactly as today. The switch off, the default: a missing image is built, as today. The pinned input list holds the new input with default false. A read that fails for another reason than "not found" stops with today's text |
+| T72 `require_existing_image_needs_reuse_existing_image` | the switch without `reuse_existing_image`: refused among the input checks with "require_existing_image needs reuse_existing_image: true", before any sign-in |
+
+The text of the stop: `image_tag <tag> is not in the registry and require_existing_image is set. Nothing
+was built and nothing was written. Build it with the run that builds on <branch>, or release this
+commit as a new version.` A caller whose file builds on push passes
+`require_existing_image: ${{ needs.source.outputs.mode == 'release' }}`: a push run builds, a release
+run never does.
 
 ## 8. Rollout, and the way back
 
@@ -983,11 +1086,20 @@ surface and the new sign-in) before the release. The version stamp and the tree 
      on the image (REPORTED). That moves into the deploy run: the `image` job of section 4.1, which is
      the shared deploy workflow with `build_only`, `reuse_existing_image`, `release_tag` and
      `github_environment`, before the deploy. It is NOT the promote workflow, which cannot run in the
-     Environment (section 4.5). The job passes as `image_tag` the tag under which this repo's `main`
-     build pushes the commit's image, and the same build inputs; that session reads both first,
-     because with another tag the job builds a second image instead of reusing the first. The gate's
-     early "does the image exist" failure has no equivalent: a missing image is built in the deploy
-     run. The gate then needs no sign-in, so Q5 does not hold this service back;
+     Environment (section 4.5). This repo's `main` build tags the image with the plain commit
+     (REPORTED, saved answers), so the job passes the action's `commit` output as `image_tag`, not
+     its `image_tag` output, and the same build inputs. That session confirms both first, because
+     with another tag the job builds a second image instead of reusing the first. The gate's early
+     "does the image exist" failure has no equivalent as the workflow is today: a missing image is
+     built in the deploy run (question Q7). The gate then needs no sign-in, so Q5 does not hold this
+     service back;
+   - **its build on `main` is part of the move.** A push to `main` builds the commit's image as the
+     release account, through a shared build job that names no Environment (REPORTED, saved
+     answers). That the build sits in the deploy file itself is INFERRED from those answers and from
+     `actions/release-flow/releaseflow/resolve.py:86`; that session says which. If it does: the file
+     keeps its push trigger, the `image` job is that build in build mode, the release-only jobs carry
+     the `if`, and push runs get a concurrency group of their own (section 4.1 items 1, 4, 8, 10).
+     If it is another file: that file's build job names the Environment;
    - its deploy job is the shared deploy workflow with `image` = the digest that the `image` job
      reports and with `github_environment`, or a job of its own that names the Environment. Not the
      promote workflow (REPORTED: today it promotes);
@@ -997,7 +1109,7 @@ surface and the new sign-in) before the release. The version stamp and the tree 
      sign in (REPORTED: they name no Environment today) get a path to `source` AND name the
      Environment, as every other job that signs in does. The green release of step d is the evidence
      on which the account is narrowed (step 3), so it must have run with every sign-in inside the
-     Environment (`plans/2026-12-22-service-accounts.md:1787-1791`, and row 4b at `:1227`: "every job
+     Environment (`plans/2026-12-22-service-accounts.md:1788-1792`, and row 4b at `:1228`: "every job
      that uses the account runs in the Environment ... and one green release per repo is reported.
      Only then the line is swapped");
    - the deploy workflow calls the live check twice, and its deploy job needs the first call
@@ -1027,9 +1139,13 @@ surface and the new sign-in) before the release. The version stamp and the tree 
       reports `published+live`; the deploy run has event `workflow_dispatch`, branch `main`, title
       `Deploy <tag>`; its job `image-commit <sha>` ended before the deploy job started; its job `live-commit <sha>` is
       green and its log names the digest; that digest is
-      the one the registry holds under the release tag; no run of the deploy workflow is on the tag ref; and in the deploy
-      workflow file at the run's commit no job that signs in is outside the Environment (this is the
-      report the service-accounts plan asks for before step 3).
+      the one the registry holds under the release tag; no run of the deploy workflow is on the tag ref;
+      and in EVERY workflow file of the repo at that commit, no job that signs in as the release
+      account is outside the Environment: the deploy file, the build on `main` if it sits in another
+      file, the gate, and any other. The report lists the files that were read and the jobs that
+      sign in. This is what the service-accounts plan asks for before step 3 ("every job that uses
+      the account", row 4b at `plans/2026-12-22-service-accounts.md:1228`): a job in a file that was
+      not read passes this release and is refused once the account is narrowed.
    e. Refusals shown live, none of which publishes anything or creates a tag: a hand start of the
       deploy workflow on `main` with an existing release tag and the commit of ANOTHER release gives
       S6 before any sign-in; a hand start with tag `main` gives S1. **P1 is not shown live.** After
@@ -1043,13 +1159,26 @@ surface and the new sign-in) before the release. The version stamp and the tree 
       tag-triggered gate with the release account and then block the next release as "not the newest
       version tag" (VERIFIED `actions/release-flow/releaseflow/validate.py:118-120`).
 3. **The rest.** That consumer's other service, whose gate signs in to pull and test the exact image
-   that `main` built (REPORTED), waits for Q5. Then the second consumer: in both of its service repos
-   the release gate is a job inside the deploy workflow, started by the tag push (REPORTED). It moves
-   the gate into its own workflow file first; otherwise P4 refuses every release, or the plan stage
-   finds no gate check on the tagged commit. Each repo does N10 step 2 before its first release in
-   dispatch mode, as the pilot does. Steps 3 and 4 of N10 belong to the service-accounts plan and
-   follow one green release per repo made that way. Where a gate signs in, step 3 or step 4 also
-   waits for the answer to Q5; section 9 says which of the two.
+   that `main` built (REPORTED), waits for Q5 (b). Then the second consumer. Its preconditions, each
+   read by its session first:
+   - in both of its service repos the release gate is a job inside the deploy workflow, started by
+     the tag push (REPORTED). It moves the gate into its own workflow file first; otherwise P4
+     refuses every release, or the plan stage finds no gate check on the tagged commit;
+   - its ROOT repo has an end-to-end workflow that pulls both services' images by version tag
+     (REPORTED, saved answers). After the move the version tag is on the image only once the deploy
+     run has started, which is after the Release is public; and with a gate that no longer signs
+     in, no image of the commit exists before that run at all. So that session says when the root
+     test runs. If it runs before the publish, the image is made earlier, by a build on push to
+     `main` as the pilot's consumer has, and the test pulls it by the commit's tag;
+   - one of its two services has no public health page that answers (REPORTED: a 404, and its
+     session says to build no check on it). The release flow requires a `health_url` for an image
+     service in either mode (VERIFIED `docs/release-flow.md:430`). That service gets a working,
+     unauthenticated health URL before it is listed.
+
+   Each repo does N10 step 2 before its first release in dispatch mode, as the pilot does. Steps 3
+   and 4 of N10 belong to the service-accounts plan and follow one green release per repo made that
+   way. Where a gate signs in, step 3 or step 4 also waits for the answer to Q5; section 9 says
+   which of the two.
 4. **The way back, per service.** (1) If `v*` has left the Environment's rule, put it back. (2) The
    service repo restores the release trigger on `main`, commit Y. (3) The root repo writes the string
    form again before the next release that lists a tag at or after Y. Tags between X and Y can only be
@@ -1062,18 +1191,20 @@ surface and the new sign-in) before the release. The version stamp and the tree 
 ## 9. What the owner is told, and what he is asked
 
 **The build has NOT been approved. The owner's explicit go-ahead starts it.** The go-ahead covers:
-the 14 units and 67 tests of section 7; the two trials of section 8 step 0, which start one CI run and
+the 14 units and 69 tests of section 7; the two trials of section 8 step 0, which start one CI run and
 one throwaway workflow on a side branch of this repo; a new kind of write for the release token,
 which starts a deploy workflow in a service repo under the "Actions: write" permission it already
 asks for (section 3.8); and one new shared workflow that signs in to the cloud, read only, as the
 service's own release account inside its Environment (the live check). No new account and no new
-permission. No answer below is needed before the build. Releasing this repo afterwards is a second,
-separate "release" from the owner (section 8 step 1).
+permission. One question is best answered together with the go-ahead, Q7: the answer "stop" adds
+2 units and 3 tests. Without an answer the build goes ahead without them, and they can follow as a
+release of their own. Q5 and Q6 are for later. Releasing this repo afterwards is a second, separate
+"release" from the owner (section 8 step 1).
 
 **Words used in this section.**
 
 - **N10** is the owner's decision of 2026-12-23 in the service-accounts plan
-  (`plans/2026-12-22-service-accounts.md:1773-1791`): a production Environment allows `main` only. For
+  (`plans/2026-12-22-service-accounts.md:1774-1792`): a production Environment allows `main` only. For
   each service repo it is four steps, in this order:
   1. The deploy workflow runs from `main` and takes the tag as an input.
   2. Every job that signs in as the release account names the Environment, side jobs included.
@@ -1088,6 +1219,8 @@ separate "release" from the owner (section 8 step 1).
 - **The coordinating session** is the devops session that runs this work and reports to the owner.
 - **The pilot's consumer** and **the second consumer** are the two projects that release by tag. No
   letter of the service-accounts plan is used for them: see "Naming" at the top.
+- **The saved answers** are what the two projects' sessions reported on 2026-12-23, in two rounds,
+  kept in a private file of the coordinating session. Nothing in them was checked by us.
 
 **Told, not asked** (design choices of this plan and of the coordinating session):
 
@@ -1106,9 +1239,6 @@ separate "release" from the owner (section 8 step 1).
    shared deploy workflow for the version label and for the rollback instead; it can do both today
    (section 4.5). Adding the Environment to the other two is a small change of its own, on the TODO
    list.
-7. When the image of the released commit is not in the registry, the deploy run builds it from that
-   commit and goes on. It does not stop. The early "the image is missing" failure that a tag-push
-   gate gives today has no equivalent after the move (section 4.1 item 6).
 
 Settled before: the pilot (section 8, step 2). The two trials of step 0 were chosen by the
 coordinating session; they start with the go-ahead.
@@ -1119,70 +1249,114 @@ It blocks neither this build nor the pilot.
 **When the answer is needed, per repo.** A gate job OUTSIDE the Environment can no longer sign in from
 N10 step 3: the account then accepts the Environment only. A gate job INSIDE the Environment keeps
 working on a tag until step 4, because `v*` stays in the rule until then
-(`plans/2026-12-22-service-accounts.md:1787-1791`). So the answer is needed before step 3 of a repo
-whose gate names no Environment, and before step 4 of a repo whose gate names one. Which case a repo
-is in: for one of the pilot consumer's two gates the saved answers say "no Environment" (REPORTED);
-the others are read by their sessions before their step 3.
+(`plans/2026-12-22-service-accounts.md:1788-1792`). In the pilot's consumer no gate job names an
+Environment (REPORTED, saved answers). So for its other service, the one of part (b), the answer is
+needed before that repo's N10 step 3. For the second consumer the saved answers do not say whether
+its gate jobs name an Environment; its session reads that, and part (a) is needed before its step 3
+at the earliest and its step 4 at the latest.
 
-The facts, REPORTED on 2026-12-23 by both consumers from their files on `main`, in the second round
-that is not saved (see the top of this document); checked by nobody here:
+The facts, REPORTED on 2026-12-23 by both consumers from their files on `main` (saved answers, second
+round); checked by nobody here:
 
 | | what the gate, started by the tag push, signs in for |
 |---|---|
-| the pilot's consumer, pilot service | only to put the version label on the image |
-| the pilot's consumer, other service | also to PULL the exact image that `main` built, and it tests that one on purpose: without a sign-in it would test another build than the one that ships |
-| the second consumer, both services | only to read and push the image: does the version image exist, build, push. The tests run without a sign-in. An end-to-end run before the deploy pulls the version images. Two more jobs of the deploy file sign in: a database backup before the migrations, and the deploy |
+| the pilot's consumer, pilot service | one job, only to put the version label on the image. The gate takes about 3 minutes |
+| the pilot's consumer, other service | one job PULLS the exact image that `main` built and saves it as a file; the test job runs on that file and has no sign-in. Another job puts the version label on the tested image. The gate takes about 17 minutes: the pull 25 seconds, the suite on that image 15 min 49 s, unit tests 9 min 49 s, the label 28 seconds. A private repo, so billed minutes |
+| the second consumer, first service | reads whether the version image exists and, if not, builds and pushes it. No tests in that job; the tests are other jobs with no sign-in. Outside the gate two more jobs of the deploy file sign in: a database backup before the migrations, and the deploy |
+| the second consumer, second service | tests first, with no sign-in; then build, a check of the image, push. Besides the gate only the deploy signs in. A run by hand only reads whether the image exists |
 
-**The base, for every repo: the gate on the tag push builds and tests with NO cloud sign-in; the run on
+Two more facts from the same answers: the second consumer's ROOT repo has an end-to-end workflow that
+pulls both services' images by version tag, and its organisation's Actions budget is at its limit, so
+added minutes matter there.
+
+**The base, for every repo: the gate on the tag push builds and tests with NO cloud sign-in; a run on
 `main` does everything that touches the registry** (the read whether the image exists, the push, the
-version label), in a job before the deploy, so an end-to-end job can still pull (section 4.1 item 6).
-N10 step 1 already asks for the image to be made on that run. This needs no answer. Two things are
-left to choose:
+version label), in a job before the deploy (section 4.1 item 6). N10 step 1 already asks for the
+image to be made on that run. This needs no answer. One consequence is new: the version tag is on
+the image only after the Release is public, so a test OUTSIDE the deploy run that pulls by version
+tag, such as that root workflow, has to pull by the commit's tag or run after the deploy
+(section 8 step 3). Two things are left to choose:
 
 *(a) How does the image get from the gate to the run on `main`?* (two of the four repos: only the
 second consumer's gates build an image. The pilot consumer's images are built on `main`; its pilot
 service needs the version label only, and its other service is part (b).)
-- A1. The run on `main` builds it again. About 2 to 3 minutes more per release (REPORTED). What ships
-  is a second build of the same commit, not the bytes that were tested.
+- A1. The run on `main` builds it again: 2 minutes and 2 min 32 s per release for the two services
+  (REPORTED; the first figure is from an older layout of that repo), in an organisation whose
+  Actions budget is at its limit. What ships is a second build of the same commit, not the bytes
+  that were tested.
 - A2. The gate hands its image over as a workflow artifact and the run on `main` pushes exactly that.
   Ships what was tested. The run on `main` must find the gate's run for the tagged commit and
   download from it; this repo has a piece that proves two jobs handled the same image
   (VERIFIED `actions/image-identity/action.yml:1-8`), but nothing that fetches across runs yet.
 - Recommendation: **A2** where it is built, **A1 until then**. "Tested is what ships" is the stronger
-  rule, and the second consumer asked for it; A1 is safe to start with because the live check and the
-  label still prove which commit runs.
+  rule, and the second consumer pointed out that a rebuild is another image than the one checked.
+  A1 is safe to start with because the live check and the label still prove which commit runs; its
+  price is those 2 to 3 minutes per release.
 
-*(b) The one service whose gate must pull the image that `main` built.*
+*(b) The one service whose gate must pull the image that `main` built* (the pilot consumer's other
+service).
 
 **This choice touches an earlier answer of the owner.** Answer 5 of the service-accounts plan says: no
 account signs in from every branch, read-only ones included; a dry run that needs a cloud identity
-runs on `main` (`plans/2026-12-22-service-accounts.md:1754`). A sign-in from tag pushes is as open as
-one from every branch: every writer who can push a tag gets in, from any commit (`:673-677`,
-`:1735-1737`).
-- B1. A read-only registry account for that one job, allowed from tag pushes. **This is an exception
-  to answer 5, and is granted by name or not at all.** N10's own rule does not cover it (the account
-  can neither deploy, nor push, nor read a production secret), but answer 5 does. What a writer
-  gains through it: pulling the project's images. It would be recorded as a named exception in the
-  service-accounts plan.
-- B2. Run that suite on `main` before the tag, in an Environment that allows `main` only. This is what
-  answer 5 says in so many words. The release flow can already require it: a service's `ci` entry
-  makes the green push run of a named workflow at the released commit a condition of the plan stage
-  (VERIFIED as this repo's page, `docs/release-flow.md:428`). The cost is one cloud sign-in on every
-  push to `main`, and the tagged commit must have had such a run. With the release account that is
-  a deploy-capable account on every push, and one approval each time where the Environment has
-  reviewers. A read-only registry account in a main-only Environment of its own avoids both and
-  costs one more account; which of the two is for the service-accounts plan to say.
+runs on `main` (`plans/2026-12-22-service-accounts.md:1755`). A sign-in from tag pushes is as open as
+one from every branch: every writer who can push a tag gets in, from any commit (`:674-678`,
+`:1736-1738`).
+
+What the choice is about is small: ONE job of 25 seconds. Only the pull needs the sign-in; the suite
+runs on the saved file.
+
+- B1. A read-only registry account for the pull job, allowed from tag pushes. No minutes, one
+  account, no change to the gate. **An exception to answer 5, granted by name or not at all.** N10's
+  own rule does not cover it (the account can neither deploy, nor push, nor read a production
+  secret), but answer 5 does. What a writer of that repo gains: pulling the project's images from
+  any commit by pushing a tag.
+- B2. Run that suite on `main` before the tag, in an Environment that allows `main` only. This follows
+  from answer 5. The release flow can already require it: a service's `ci` entry makes the green
+  push run of a named workflow at the released commit a condition of the plan stage (VERIFIED as
+  this repo's page, `docs/release-flow.md:428`). **Its real cost:** the pull and the suite, about 16
+  to 17 billed minutes, move from once per release to EVERY push to `main` that starts them, in a
+  private repo. And a release has to wait for that run: the plan stage takes the newest push run at
+  the released commit and fails while it is "not finished yet" (VERIFIED
+  `actions/release-flow/releaseflow/ci.py:119`, `:127-128`). It adds no sign-in that is not there
+  already: the build on `main` signs in on every push today.
 - B3. This repo's gate check learns to accept a gate run started on `main` for a tag. New work here,
   its own plan. (By its page the check reads the newest `release-gate` check run on the COMMIT,
   `docs/check-release-gate.md:7-8`; whether a run on `main` already counts was not read in its code.)
-- Recommendation: **B2.** Revision 4 recommended B1 as the smallest change and did not name
-  answer 5. Set beside that answer, B2 needs no exception and no new work in this repo. B1 is the
-  smaller change for the service repo, but it opens a kind of sign-in the owner has ruled out in
-  general. If that consumer's session finds that the suite cannot run before the tag, B1 is the
-  fallback, and it needs the owner's explicit yes to the exception.
+- B4. The build on `main` hands its image over, and the gate needs no cloud sign-in at all. The run
+  that builds on `main` is signed in anyway; it also saves the image it pushed as a workflow
+  artifact, which is what the gate's pull job does today. The gate on the tag push finds that run by
+  the tagged commit and downloads the artifact with GitHub's own token. This keeps answer 5, tests
+  the exact image that ships, and costs about 25 seconds and the artifact's storage per push,
+  not 16 minutes. What exists: this repo's `image-identity` action records and verifies an image
+  file between two jobs of ONE run (VERIFIED `actions/image-identity/action.yml:1-37`), and GitHub
+  can download an artifact of another run (DOC: the README of `actions/download-artifact`, inputs
+  `run-id` and `github-token`, fetched 2026-12-23). What does not exist: carrying the recorded hash
+  and identity from one run to another, which are job outputs today. Nothing of this was tried.
+  Limits: the artifact is there only as long as the repo keeps artifacts, so a tag pushed later
+  than that finds none; the size of the image is not known here. Fetching across runs is the same
+  piece that A2 needs in the other direction.
+- B5. The gate builds the image itself, with no sign-in, and tests that build. An estimated 3 to 4
+  minutes more per release (REPORTED as an estimate). No exception and no new work here. But it
+  tests another build than the one that ships, which this gate was written to avoid; whether two
+  builds of one commit give the same digest was not checked (REPORTED).
+
+**Weighed again.** Revision 5 recommended B2 and gave its cost as "one sign-in per push". That was
+wrong: the sign-in is there already, and the true cost is about 16 minutes of a private repo's budget
+on every push, plus a wait before each release. B1 costs nothing and needs the owner to make an
+exception to his own answer, for a read-only account. B4 keeps the answer, keeps the test honest and
+costs seconds, but one part of it is not built. B5 keeps the answer at once and weakens the test.
+
+- Recommendation: **B4 as the target, built together with A2** (one small plan: both need the fetch
+  across runs). **Until it exists, B5**: no exception, 3 to 4 minutes per release, and that repo's
+  N10 step 3 waits for nothing; the live check and the label still prove which commit runs. If the
+  owner would sooner keep testing the exact image in the meantime, the choice is B1, with his
+  explicit yes to a named exception that ends when B4 is in place. B2 is not recommended at its
+  real cost.
+- **What the owner decides:** B4 as the target, yes or no; and for the meantime B5 (the gate tests
+  its own build, no exception) or B1 (a named exception to answer 5).
 
 **Q6. Should a production service report the commit it runs at its health URL?**
-Today none does (REPORTED, second round). The release then rests on the live check, which is code of
+Today none does (REPORTED, saved answers). The release then rests on the live check, which is code of
 this repo but called by the service repo's workflow. A commit in the health response is the only proof
 that does not pass through that workflow, and release-publish can read it once this is built (the
 optional `commit.path` of section 3.1).
@@ -1191,6 +1365,35 @@ Example: the health answer becomes `{"status": "UP", "commit": "3f2a..."}`.
 - B. Yes, as a small feature per service, added when each service is next touched. It makes the commit
   hash of what runs in production public.
 Recommendation: **B, later; not for the pilot.** Nothing waits for it.
+
+**Q7. When the image of a release is not in the registry, does the deploy run build it again, or stop?**
+Best answered with the go-ahead: "stop" adds units U15 and U16 and tests T70 to T72 (section 7).
+
+Example. v1.2.0 was released in March. The registry clean-up keeps the images of the newest 5
+releases by default (VERIFIED `docs/cleanup-gar-images.md:30`, `:265`) and has since removed the image
+of v1.2.0, with both of its tags. During an incident someone starts the deploy on `main` with the tag
+v1.2.0. As the shared workflow is today, it finds neither tag, builds the March commit again on
+today's base images, puts the tag v1.2.0 on the new image, and the live check passes, because that
+image IS of the right commit (VERIFIED `.github/workflows/deploy-cloud-run.yml:617-622`). Production
+then runs "v1.2.0" from a build nobody tested. The second consumer has the rule "a run by hand
+redeploys an existing image and never builds one" (REPORTED, saved answers); this breaks it. The
+same code path serves a FIRST release whose build on `main` never ran: there the image is built late.
+
+- A. Build it again. This is what the workflow does today; no work. The pages state the limit: a
+  version older than the clean-up's window is rebuilt, not restored.
+- B. Stop. The deploy workflow gets one optional switch, off by default, so this release stays a
+  minor and nobody else is affected. With it the image job stops when the commit's image is
+  missing: nothing is built, nothing is written, and the text says what to do. A project whose
+  images are built on push to `main` sets it for every release run, so only a push run ever builds.
+  A first release whose build on `main` never ran then ends "published, deploy failed" with that
+  text; the way on is to re-run that build (possible for 30 days) or to release a successor. A
+  version whose image is gone comes back only as a new version of that commit, which is this
+  repo's stated rule for a lasting rollback (VERIFIED `docs/rollback-service.md:10-11`). Limit: a
+  project whose RELEASE run itself builds the image (the second consumer under A1) cannot set the
+  switch for that run; it sets it for a start by hand only, through an optional input.
+- Recommendation: **B, stop.** An old version name on a new, untested build is the worse surprise,
+  and it comes in the middle of an incident; one consumer has the rule already; the cost is 2 units
+  and 3 tests, and the default changes nothing.
 
 ## 10. Not verified
 
@@ -1211,7 +1414,8 @@ Recommendation: **B, later; not for the pilot.** Nothing waits for it.
   The pilot's read-only trial is the first real run.
 - That every call into an Environment with reviewers asks for its own approval. GitHub's model.
 - Everything marked REPORTED: what the consumers' workflows and gates do, that no service reports its
-  commit, the 2 to 3 minutes of a second build.
+  commit, the 2 to 3 minutes of a second build, the minutes of the gates and builds, the tag the pilot's build uses, and where its
+  build on `main` sits. Both rounds are saved; none was checked by us.
 - H9's own text; that `workflow_run` runs are on the default branch beyond the events page's table.
 - The critic's runs (the loaders of 51 releases; v8.5.0 against v8.6.0) were not repeated by me.
 - Ten of the eleven "main only" guards of section 5 were not read.
@@ -1223,7 +1427,13 @@ Recommendation: **B, later; not for the pilot.** Nothing waits for it.
 - That "Re-run failed jobs" also runs the later slots (section 3.6): from the doc review; the page
   was not fetched again. That a job past its `timeout-minutes` is reported as `cancelled` (probe 0b
   reads it).
-- The second round of REPORTED facts is not saved anywhere (top of this document).
+- For a deploy file that also builds on push: the build mode of `release-source`, the `if` on the
+  release-only jobs and the push runs' own concurrency group are design, not run.
+- Q5 option B4: that GitHub can download an artifact of another run is DOC (the README of
+  `actions/download-artifact`, fetched 2026-12-23). How long that repo keeps artifacts and how big
+  the image is were not read, and carrying `image-identity`'s two values across runs is not built.
+- That two builds of one commit give the same digest (Q5, A1 and B5): REPORTED as not checked.
+- What each consumer's registry clean-up is set to; 5 releases is the shared workflow's default.
 - Which letter of the service-accounts plan each of the two consumers is.
 - The code of `check-release-gate` for Q5, option B3: only its page was read.
 - No test suite was run and nothing was built.
@@ -1330,20 +1540,20 @@ nit was declined. "Accounts plan" = `plans/2026-12-22-service-accounts.md`; `dcr
 | finding | checked where | outcome |
 |---|---|---|
 | blocker: the promote workflow and `rollback-service` cannot run in an Environment; promote has no digest | `.github/workflows/promote-image.yml:194-201`, `:252-255`, `:274-284`; `.github/workflows/rollback-service.yml:101-105`, `:261-271`; the eleven rows of section 4.5 | FIX. Both jobs go through the deploy workflow, which does them as released: fact 19, 3.10, 4.1 items 5 and 6, 4.4, 4.5, sections 5 and 8, U2, U3. No new unit. One difference found and stated: a missing image is built, not refused |
-| major: the order of N10 was changed without saying so | accounts plan `:1787-1791`, `:1227` | FIX. Step 2 is a precondition of the pilot's step d; steps 3 and 4 follow: section 1, 4.1 item 5, 4.2, section 8 steps 2 and 3 |
+| major: the order of N10 was changed without saying so | accounts plan `:1788-1792`, `:1228` | FIX. Step 2 is a precondition of the pilot's step d; steps 3 and 4 follow: section 1, 4.1 item 5, 4.2, section 8 steps 2 and 3 |
 | major: the `image` job of the example fails as written | `dcr:78-82`, `:350-353`; `docs/deploy-cloud-run.md:446` | FIX. `also_tag_latest: false` in the example, in the note under it and in the first row of section 5 |
 | major: the live proof of P1 cannot happen at step 2e | `.github/workflows/release-plan.yml:460-466` before `:470`; `actions/release-flow/releaseflow/validate.py:100-102`, `:120-121` | FIX. Dropped from step 2e with the reason; P1 rests on T39 and T40 |
-| major: Q5 gave the wrong deadline | accounts plan `:1787-1791` | FIX. Outside the Environment: step 3; inside it: step 4 (Q5, 4.1 item 2, section 8 step 3) |
-| major (owner): B1 left out answer 5 | accounts plan `:1754`, `:673-677`, `:1735-1737`; `docs/release-flow.md:428` | FIX and ESCALATE. B1 is named as an exception to answer 5. The recommendation changes to B2, which is what answer 5 says; the owner chooses |
+| major: Q5 gave the wrong deadline | accounts plan `:1788-1792` | FIX. Outside the Environment: step 3; inside it: step 4 (Q5, 4.1 item 2, section 8 step 3) |
+| major (owner): B1 left out answer 5 | accounts plan `:1755`, `:674-678`, `:1736-1738`; `docs/release-flow.md:428` | FIX and ESCALATE. B1 is named as an exception to answer 5. The recommendation changes to B2, which is what answer 5 says; the owner chooses |
 | major (owner): nobody says who starts the build | header, sections 1 and 9 of revision 4 | FIX. One line in the header, in section 1 and at the top of section 9, with what the go-ahead covers |
-| major: section 9 cannot be read alone | accounts plan `:1782-1791` | FIX. The four steps, the gate, the live check and the coordinating session are defined at its top; "fact 13" is said in words |
-| major: "consumer 1" and "consumer 2" are never mapped | accounts plan `:23`, `:424-425`, `:1942` | FIX in part, and ESCALATE. They are now "the pilot's consumer" and "the second consumer", defined once. The letters are NOT used: the accounts plan's text defines only one letter and does not tie it to either |
+| major: section 9 cannot be read alone | accounts plan `:1783-1792` | FIX. The four steps, the gate, the live check and the coordinating session are defined at its top; "fact 13" is said in words |
+| major: "consumer 1" and "consumer 2" are never mapped | accounts plan `:24`, `:425-426`, `:1943` | FIX in part, and ESCALATE. They are now "the pilot's consumer" and "the second consumer", defined once. The letters are NOT used: the accounts plan's text defines only one letter and does not tie it to either. Settled by the coordinating session after revision 5: the role names stay |
 | major: section 5 still said D6 catches a forgotten `checkout_ref` at the end | own section 3.4 | FIX. "The first call of the live check (L2) stops the run before anything is deployed" |
 | major: a rollback after the move and `enforce_forward_only` | `dcr:525-530`, `:464`; `docs/deploy-cloud-run.md:469` | FIX. 4.1 item 9 (an optional third input), 4.4, U2. Added beyond the proposal: P2 and T41 refuse a third input that is required, because it would fail the start after the publish |
-| major: "GitHub refuses every run on a tag ref" is too wide | accounts plan `:1776-1791`; 4.1 item 2 | FIX. "Every job in that Environment"; a job outside it is stopped by the account, from step 3 |
+| major: "GitHub refuses every run on a tag ref" is too wide | accounts plan `:1777-1792`; 4.1 item 2 | FIX. "Every job in that Environment"; a job outside it is stopped by the account, from step 3 |
 | major: `docs/TESTING-STANDARD.md:519` had no owner | `docs/TESTING-STANDARD.md:517-519` | FIX. U2 owns the file and adds one sentence; a row of its own in section 5 |
-| nit: the summary narrowed after removing the tag rule | accounts plan `:1789-1791` | FIX (section 1) |
-| nit: REPORTED facts that are not in the saved answers | the saved answers, 21 lines, read whole: none of the three facts is there | FIX in the text: they are marked "second round, not saved". Saving them is for the coordinating session; this document cannot do it |
+| nit: the summary narrowed after removing the tag rule | accounts plan `:1790-1792` | FIX (section 1) |
+| nit: REPORTED facts that are not in the saved answers | the saved answers, 21 lines, read whole: none of the three facts is there | FIX in the text of revision 5. Both rounds have been saved since, and revision 6 removed the marks |
 | nit: after a finishing re-run the root run stays red | `.github/workflows/release-publish.yml:303-304`, `:888-889` | FIX. One sentence in 3.6, one in the text N1, told item 5 |
 | nit: step 0b did not say how one job is cancelled | the step's text | FIX. A job time limit, and its reported conclusion is read first |
 | nit: `DECISIONS.md` line numbers move with v8.6.0 | the entry headings at both tags | FIX. The header gives both numberings and the two entry titles |
@@ -1354,3 +1564,33 @@ nit was declined. "Accounts plan" = `plans/2026-12-22-service-accounts.md`; `dcr
 Counts after revision 5, recounted in section 7: 14 units (U1 to U14), 67 red tests (T1 to T67),
 3 guards (G1 to G3). Nothing was added or removed; T41 and T60 each hold one more case, U2 owns one
 more file, and the contract of section 4.1 has nine items.
+
+### Doc review of revision 5 (no blocker, 8 major, 10 nit, 2 owner questions), each checked at its source
+
+"Saved answers" = the private file of the coordinating session; `dcr` = `.github/workflows/deploy-cloud-run.yml`.
+No finding was contested and no nit was declined.
+
+| finding | checked where | outcome |
+|---|---|---|
+| major: a deploy file that also builds on push cannot meet the contract | `actions/release-flow/releaseflow/resolve.py:71-72`, `:86`; saved answers (the pilot's builds on `main`, a shared build job with no Environment); own P6, S1, T53 | FIX, by the coordinating session's ruling: such a file is allowed. `release-source` gets a build mode and the output `mode` (4.1 items 1, 4, 10; S1, new S7; T52, T53, T59, new T68); P6 checks the `if` on the live-check calls (new T69); push runs get their own concurrency group (item 8, the example); the build is on the pilot's list |
+| major: the real cost of B2 is missing | saved answers (17 min gate, 15 min 49 s suite, 25 s pull, private repo); `actions/release-flow/releaseflow/ci.py:119`, `:127-128` | FIX and ESCALATE. Cost stated, the sign-in sentence corrected, the gate's own build listed as B5, a handover from the build on `main` added as B4 (`actions/image-identity/action.yml:1-37`; the download-artifact README). Recommendation now B4, with B5 or B1 for the meantime; the owner decides |
+| major: a redeploy of an old version rebuilds once the clean-up has removed its image | `dcr:617-622`; `docs/cleanup-gar-images.md:30`, `:265`; saved answers | FIX and ESCALATE: 4.1 item 6, 4.4, 4.5, and question Q7 with an example. A stop is read in the code and planned as U15, U16, T70 to T72, only if the owner chooses it |
+| major: item 9 leads to a refusal at the first release | `dcr:369-375`, `:474-477`; `docs/deploy-cloud-run.md:468` | FIX: item 9, the 4.5 row, two comment lines in the example |
+| major: the end-to-end test that pulls is the ROOT repo's | saved answers | FIX: 4.1 item 6, the base of Q5, and a precondition in section 8 step 3 |
+| major: "not saved" and the Q5 deadline are stale | saved answers, second rounds | FIX: every "not saved" mark is gone (top, section 9, section 10); the deadline for the pilot consumer's other service is its step 3 |
+| major: the rollback text assumes `sha-<12>` tags | saved answers (the plain commit as the tag; the label job retags the tested digest); `dcr:608-616` | FIX: 4.4 names L2 as the reason that holds everywhere; 4.1 item 6 and section 8 say the pilot passes the `commit` output as `image_tag` |
+| major: the proof for N10 step 3 reads only the deploy file | accounts plan, row 4b `:1228` | FIX: section 8 step 2d reads every workflow file that uses the account and lists them |
+| nit: Q5 table row for the second consumer; "asked for it" | saved answers | FIX: two rows; "pointed out" |
+| nit: A1 and the Actions budget | saved answers | FIX |
+| nit: a service without a working health page | saved answers; `docs/release-flow.md:430` | FIX: a precondition in section 8 step 3 |
+| nit: fact 19, "the three shared workflows" | the doc review's search (two GKE workflows), not repeated | FIX: "for Cloud Run" |
+| nit: the `latest` refusal is missing in 4.5 | `dcr:797-799`, `:831-846` | FIX |
+| nit: the version label is written before the first live check | `dcr:690-727` | FIX: "the version is spent" in 3.4 and 4.1 item 6 |
+| nit: the example's deploy comment | `dcr:41-48` | FIX |
+| nit: line numbers into the accounts plan are off by one | `git diff 8c11445 HEAD` of that file: one line added at `:9` | FIX: all re-pointed, and the header says from which commit they hold |
+| nit: section 1, words without a meaning | own text | FIX: work unit, rehearsal, release gate; step 1 and step 2 as one move |
+| nit: "what answer 5 says in so many words" | accounts plan `:1755` | FIX: "this follows from answer 5" |
+
+Counts after revision 6, recounted in section 7: 14 units (U1 to U14), 69 red tests (T1 to T69),
+3 guards (G1 to G3); the contract of section 4.1 has ten items; six things are told and three
+questions asked. Only if the owner chooses "stop" in Q7: 16 units and 72 tests.
