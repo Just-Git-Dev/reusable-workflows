@@ -148,6 +148,10 @@ jobs:
                            and (m.get("platform") or {}).get("architecture") == "amd64"]
                   if not child:
                       unread("the image", "its index has no linux/amd64 image")
+                  # With two, the one that was read need not be the one that runs.
+                  if len(child) > 1:
+                      unread("the image", "its index has %d linux/amd64 images, expected one" % len(child))
+                  print("index %s: linux/amd64 image is %s" % (DIGEST, child[0]))
                   manifest = registry("the image manifest", "manifests", child[0])
               config = registry("the image config", "blobs", manifest["config"]["digest"])
               label = ((config.get("config") or {}).get("Labels") or {}).get(LABEL)

@@ -16,6 +16,7 @@ the tests inject fake_github.FakeGitHub. Stdlib only.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.error
@@ -55,6 +56,19 @@ class Refused(Exception):
     """The Writer allowlist refused a call. Nothing was sent."""
 
 
+# HTTPException: a connection cut in the middle of an answer (IncompleteRead) is not an OSError
+_NO_ANSWER = (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException)
+
+
+def _answer(req, timeout):
+    """-> (status, raw body) of any answer read to its end, an error status included."""
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
 def urllib_transport(token, timeout=30):
     def call(method, path, body=None):
         data = None if body is None else json.dumps(body).encode()
@@ -66,11 +80,8 @@ def urllib_transport(token, timeout=30):
             **({"Content-Type": "application/json"} if data else {}),
         })
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                status, raw = r.status, r.read()
-        except urllib.error.HTTPError as e:
-            status, raw = e.code, e.read()
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            status, raw = _answer(req, timeout)
+        except _NO_ANSWER as e:
             raise GitHubError(f"{method} {path}: network error: {e}") from e
         try:
             return status, json.loads(raw) if raw else None
@@ -83,11 +94,8 @@ def http_get_json(url, timeout=15):
     """Unauthenticated GET of an arbitrary URL (service health). -> (status, data|text)."""
     req = urllib.request.Request(url, headers={"User-Agent": "release-flow"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            status, raw = r.status, r.read()
-    except urllib.error.HTTPError as e:
-        status, raw = e.code, e.read()
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        status, raw = _answer(req, timeout)
+    except _NO_ANSWER as e:
         return 0, f"network error: {e}"
     try:
         return status, json.loads(raw)

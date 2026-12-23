@@ -187,6 +187,25 @@ class DeployWorkflowFormTests(unittest.TestCase):
                     "service core: deploy_workflow must be a file name or "
                     f"{{file, start: dispatch[, commit: {{path}}]}}, got {value!r}")
 
+    def test_object_form_file_name_must_be_one_the_publish_can_start(self):
+        for name in ("deploy+prod.yml", "deploy@prod.yml", "deploy(1).yml", "a b.yml",
+                     "dir/deploy.yml", "deploy.yml\n", "deploy", "deploy.json", "1234"):
+            with self.subTest(name=name):
+                value = dict(DISPATCH, file=name)
+                with self.assertRaises(config.ConfigError) as cm:
+                    config.from_dict(with_workflow("core", value))
+                self.assertEqual(
+                    str(cm.exception),
+                    "service core: deploy_workflow must be a file name or "
+                    f"{{file, start: dispatch[, commit: {{path}}]}}, got {value!r}")
+        for name in ("deploy.yaml", "Deploy_prod.v2-a.yml"):
+            with self.subTest(name=name):
+                s = self.loaded(with_workflow("core", dict(DISPATCH, file=name)), "core")
+                self.assertEqual(s.deploy_workflow, name)
+        # the string form is left as it was
+        s = self.loaded(with_workflow("core", "deploy+prod.yml"), "core")
+        self.assertEqual(s.deploy_workflow, "deploy+prod.yml")
+
     def test_only_image_services_can_dispatch(self):  # T10
         for repo, kind, extra in (("web", "pages", ()), ("desktop", "download", (DOWNLOAD,))):
             with self.subTest(kind):

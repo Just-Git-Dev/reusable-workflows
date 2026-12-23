@@ -27,6 +27,13 @@ SOURCE_USES = re.compile(r"[^./][^/]*/[^/]+/actions/release-source@.+")
 SHARED_USES = r"[^./][^/]*/[^/]+/\.github/workflows/{}@.+"   # another repo's copy, never a local one
 BUILD_USES = re.compile(SHARED_USES.format(r"deploy-cloud-run\.yml"))
 LIVE_USES = re.compile(SHARED_USES.format(r"release-live-check\.yml"))
+SOURCE_OUTPUTS = ("commit", "image_tag", "mode")
+# With any of these in an `if`, success() included, GitHub no longer adds its own success().
+STATUS_CALL = re.compile(r"\b(?:always|failure|cancelled|success)\s*\(", re.I)
+SUCCESS = r"(?i:success)\s*\(\s*\)"
+TAG_EXPR = r"\$\{\{\s*inputs\.tag\s*\}\}"
+FORMAT_TITLE = (r"\$\{\{\s*inputs\.tag\s*&&\s*format\(\s*'((?:[^']|'')*)'\s*,\s*inputs\.tag\s*\)"
+                r"\s*\|\|.*\}\}")
 
 
 class _Unreadable(Exception):
@@ -94,12 +101,17 @@ def _with(job):
     return value if isinstance(value, dict) else {}
 
 
+def _needs(job):
+    """The jobs `job` lists in its own `needs`."""
+    needs = job.get("needs") or []
+    return [needs] if isinstance(needs, str) else needs
+
+
 def _ancestors(jobs, name):
     """Every job `name` needs, directly or through other jobs."""
     seen, todo = set(), [name]
     while todo:
-        needs = jobs.get(todo.pop(), {}).get("needs") or []
-        for n in [needs] if isinstance(needs, str) else needs:
+        for n in _needs(jobs.get(todo.pop(), {})):
             if n not in seen:
                 seen.add(n)
                 todo.append(n)
@@ -135,6 +147,21 @@ def _split(expr, op):
     return parts + [expr[start:]]
 
 
+def _enclosed(expr):
+    """Is `expr` one parenthesis pair around everything else?"""
+    if not (expr.startswith("(") and expr.endswith(")")):
+        return False
+    depth, quoted = 0, False
+    for i, c in enumerate(expr):
+        if c == "'":
+            quoted = not quoted
+        elif not quoted and c in "()":
+            depth += 1 if c == "(" else -1
+            if not depth:
+                return i == len(expr) - 1
+    return False
+
+
 def _requires(expr, term):
     """Is `expr` false whenever the comparison `term` (a regex) is? Any `||` says no."""
     expr = expr.strip()
@@ -143,19 +170,25 @@ def _requires(expr, term):
     parts = _split(expr, "&&")
     if len(parts) > 1:
         return any(_requires(p, term) for p in parts)
-    if expr.startswith("(") and expr.endswith(")"):
+    if _enclosed(expr):
         return _requires(expr[1:-1], term)
     return re.fullmatch(term, expr) is not None
 
 
-def _release_only(job, source):
+def _demands(job, term):
+    """Does the job's `if` demand `term`? With text outside one ${{ }} GitHub reads the whole
+    value as a string, which is always true, so it demands nothing."""
     cond = job.get("if")
     if not isinstance(cond, str):
         return False
     cond = cond.strip()
-    if cond.startswith("${{") and cond.endswith("}}") and cond.count("${{") == 1:
+    if cond.startswith("${{") and cond.endswith("}}"):
         cond = cond[3:-2]
-    return _requires(cond, rf"needs\.{re.escape(source)}\.outputs\.mode\s*==\s*'release'")
+    return "${{" not in cond and _requires(cond, term)
+
+
+def _release_only(job, source):
+    return _demands(job, rf"needs\.{re.escape(source)}\.outputs\.mode\s*==\s*'release'")
 
 
 def _input_failures(on):
@@ -171,41 +204,129 @@ def _input_failures(on):
     return out
 
 
-def _wiring_failures(doc):
-    """The jobs of the deploy file -> the tail of each failure line."""
-    jobs, on, out = _jobs(doc), _triggers(doc), []
-    source = next((name for name, job in jobs.items()
-                   for step in job.get("steps") or []
-                   if isinstance(step, dict)
-                   and SOURCE_USES.fullmatch(str(step.get("uses") or ""))
-                   and _is_expr(_with(step).get("tag"), "inputs.tag")
-                   and _is_expr(_with(step).get("commit"), "inputs.commit")), None)
-    if source is None:
-        # every other rule is about the source job, so there is nothing more to check
-        return [f" does not run {ACTION} with inputs.tag and inputs.commit"]
-    out += [f": job {name} can sign in but does not need job {source}, directly or through "
-            "other jobs" for name, job in jobs.items()
-            if name != source and _can_sign_in(doc, job) and source not in _ancestors(jobs, name)]
+def _source_step(jobs):
+    """-> (the source job's name, its release-source step), or (None, None)."""
+    return next(((name, step) for name, job in jobs.items()
+                 for step in job.get("steps") or []
+                 if isinstance(step, dict)
+                 and SOURCE_USES.fullmatch(str(step.get("uses") or ""))
+                 and _is_expr(_with(step).get("tag"), "inputs.tag")
+                 and _is_expr(_with(step).get("commit"), "inputs.commit")), (None, None))
+
+
+def _expressions(value, key=None):
+    """The expression texts anywhere in a job: each ${{ }}, and an `if` as a whole."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _expressions(v, k)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _expressions(v)
+    elif isinstance(value, str):
+        yield from [value] if key == "if" else re.findall(r"\$\{\{(.*?)\}\}", value, re.S)
+
+
+def _outputs_read(job, source):
+    """The source job's outputs `job` reads; "" stands for the `outputs` object as a whole."""
+    ref = re.compile(rf"\bneeds\.{re.escape(source)}\.outputs\b(?:\.([\w-]+))?")
+    return {name for expr in _expressions(job) for name in ref.findall(expr)}
+
+
+def _passed_on(job, step, name):
+    """Does the source job declare the action's output `name`?"""
+    outputs = job.get("outputs")
+    value = outputs.get(name) if isinstance(outputs, dict) else None
+    if name == "image_tag":  # no check rests on it, and a build may use a tag of its own
+        return value is not None
+    return _is_expr(value, f"steps.{step.get('id')}.outputs.{name}")
+
+
+def _output_failures(jobs, source, step):
+    """GitHub fills needs.<job> only for a job's direct needs; anything else reads as empty."""
+    out = []
+    for name, job in jobs.items():
+        read = _outputs_read(job, source) if name != source else set()
+        if read and source not in _needs(job):
+            out.append(f": job {name} reads needs.{source}.outputs but does not list {source} "
+                       "in its own needs")
+        out += [f": job {source} does not pass on the output {o} of {ACTION}, which job {name} "
+                "reads" for o in SOURCE_OUTPUTS
+                if o in read and not _passed_on(jobs[source], step, o)]
+        out += [f": job {source} declares no output {o}, which job {name} reads"
+                for o in sorted(read - {"", *SOURCE_OUTPUTS})
+                if o not in (jobs[source].get("outputs") or {})]
+    return out
+
+
+def _refusal_failures(doc, jobs, source, step):
+    """The ways a release goes on although release-source refused it."""
+    out = [f": job {name} can sign in and would run even when {source} refused"
+           for name, job in jobs.items()
+           if name != source and _can_sign_in(doc, job)
+           and STATUS_CALL.search(str(job.get("if")))
+           and not _release_only(job, source) and not _demands(job, SUCCESS)]
+    if "if" in step or any(x.get("continue-on-error", False) is not False
+                           for x in (step, jobs[source])):
+        out.append(f": job {source} can end green although {ACTION} refused")
+    return out
+
+
+def _live_check_failures(jobs, source):
     checks = {name: job for name, job in jobs.items()
               if LIVE_USES.fullmatch(_uses(job))
               and any(_is_expr(_with(job).get("commit"), ref)
                       for ref in ("inputs.commit", f"needs.{source}.outputs.commit"))}
     first = {name for name, job in checks.items() if not _with(job).get("service")}
-    if not any(_with(job).get("service") and first & _ancestors(jobs, name)
-               for name, job in checks.items()):
-        out.append(": release-live-check.yml must be called twice with inputs.commit: once "
-                   "without a service, and once with a service by a job that needs the first "
-                   "call, directly or through other jobs")
-    if "push" in on:
-        out += [f" has a push trigger, and job {name} would run on a push: every job except "
-                f"{source} and a call of deploy-cloud-run.yml with build_only: true needs if: "
-                f"needs.{source}.outputs.mode == 'release'" for name, job in jobs.items()
-                if name != source and not _release_only(job, source)
-                and not (BUILD_USES.fullmatch(_uses(job))
-                         and _with(job).get("build_only") is True)]
-        if _fires_for_tag(on["push"]):
-            out.append(" has a push trigger that can fire for a tag")
+    if any(_with(job).get("service") and first & _ancestors(jobs, name)
+           for name, job in checks.items()):
+        return []
+    return [": release-live-check.yml must be called twice with inputs.commit: once without a "
+            "service, and once with a service by a job that needs the first call, directly or "
+            "through other jobs"]
+
+
+def _push_failures(jobs, push, source):
+    out = [f" has a push trigger, and job {name} would run on a push: every job except "
+           f"{source} and a call of deploy-cloud-run.yml with build_only: true needs if: "
+           f"needs.{source}.outputs.mode == 'release'" for name, job in jobs.items()
+           if name != source and not _release_only(job, source)
+           and not (BUILD_USES.fullmatch(_uses(job)) and _with(job).get("build_only") is True)]
+    if _fires_for_tag(push):
+        out.append(" has a push trigger that can fire for a tag")
     return out
+
+
+def _wiring_failures(doc):
+    """The jobs of the deploy file -> the tail of each failure line."""
+    jobs, on = _jobs(doc), _triggers(doc)
+    source, step = _source_step(jobs)
+    if source is None:
+        # every other rule is about the source job, so there is nothing more to check
+        return [f" does not run {ACTION} with inputs.tag and inputs.commit"]
+    out = [f": job {name} can sign in but does not need job {source}, directly or through "
+           "other jobs" for name, job in jobs.items()
+           if name != source and _can_sign_in(doc, job) and source not in _ancestors(jobs, name)]
+    out += _output_failures(jobs, source, step)
+    out += _refusal_failures(doc, jobs, source, step)
+    out += _live_check_failures(jobs, source)
+    if "push" in on:
+        out += _push_failures(jobs, on["push"], source)
+    return out
+
+
+def _title(run_name, tag):
+    """The run's title for `tag`, or None when `run-name` has neither documented form."""
+    if not isinstance(run_name, str):
+        return None
+    text = run_name.strip()
+    around = re.split(TAG_EXPR, text)
+    if len(around) == 2 and not any("${{" in part for part in around):
+        return tag.join(around)
+    match = re.fullmatch(FORMAT_TITLE, text, re.S)
+    if match is None or text.count("${{") != 1:
+        return None
+    return re.sub(r"\{\{|\}\}|\{0\}", lambda m: tag if m[0] == "{0}" else m[0][0],
+                  match[1].replace("''", "'"))
 
 
 def tag_run_failure(reader, base, repo, wf, tag, sha):
@@ -219,32 +340,54 @@ def tag_run_failure(reader, base, repo, wf, tag, sha):
     return None
 
 
+def _local_calls(doc, owner, repo):
+    """The names of the repo's own workflow files that `doc` calls."""
+    call = re.compile(rf"(?:\./|(?i:{re.escape(f'{owner}/{repo}/')}))"
+                      rf"{re.escape(WORKFLOW_DIR)}/([^/@]+)(?:@.+)?")
+    matches = (call.fullmatch(_uses(job)) for job in _jobs(doc).values())
+    return {match[1] for match in matches if match}
+
+
+def _reaching(calls, target):
+    """The files of `calls` (name -> called names) that reach `target`, directly or through
+    other files."""
+    found = {target}
+    while True:
+        more = {name for name, called in calls.items() if called & found} - found
+        if not more:
+            return found - {target}
+        found |= more
+
+
+def _starting_events(doc, tagged):
+    """The triggers of `doc` that publishing a release fires, in the copy of this ref."""
+    on = _triggers(doc)
+    if not tagged:
+        return [e for e in ("workflow_run",) if e in on]
+    events = [e for e in ("release",) if e in on]
+    return events + (["push"] if "push" in on and _fires_for_tag(on["push"]) else [])
+
+
 def _second_deploy_failures(reader, base, cfg, svc, entry):
     """Other workflow files that would start the deploy workflow once the release is public."""
     wf, out = svc.deploy_workflow, []
-    calls = re.compile(rf"(?:\./|(?i:{re.escape(f'{cfg.owner}/{svc.repo}/')}))"
-                       rf"{re.escape(f'{WORKFLOW_DIR}/{wf}')}(?:@.+)?")
     for ref, at in ((entry.sha, entry.sha[:8]), (cfg.base_branch, cfg.base_branch)):
         try:
             names = _other_files(reader, base, wf, ref, at)
         except _Unreadable as e:
             out.append(f"{svc.repo}: {e}")
             continue
+        docs = {}
         for name in names:
             try:
-                doc = _read(reader, base, f"{WORKFLOW_DIR}/{name}", ref, at)
+                docs[name] = _read(reader, base, f"{WORKFLOW_DIR}/{name}", ref, at)
             except _Unreadable as e:
                 out.append(f"{svc.repo}: {e}")
-                continue
-            on = _triggers(doc)
-            if ref == entry.sha:
-                events = [e for e in ("release",) if e in on]
-                events += ["push"] if "push" in on and _fires_for_tag(on["push"]) else []
-            else:
-                events = [e for e in ("workflow_run",) if e in on]
-            if events and any(calls.fullmatch(_uses(job)) for job in _jobs(doc).values()):
-                out += [f"{svc.repo}: {name} at {at} starts on {event} and calls {wf}; "
-                        "publishing would start a second deploy" for event in events]
+        reaching = _reaching({name: _local_calls(doc, cfg.owner, svc.repo)
+                              for name, doc in docs.items()}, wf)
+        out += [f"{svc.repo}: {name} at {at} starts on {event} and calls {wf}; publishing "
+                "would start a second deploy" for name, doc in docs.items() if name in reaching
+                for event in _starting_events(doc, ref == entry.sha)]
     return out
 
 
@@ -269,7 +412,8 @@ def _dispatch_failures(reader, cfg, svc, entry):
             continue
         on_main = f"{repo}: {wf} on {branch}"
         out += [on_main + tail for tail in _input_failures(_triggers(doc))]
-        if not re.search(r"\$\{\{(?:(?!\}\}).)*?\binputs\.tag\b", str(doc.get("run-name")), re.S):
+        title = cfg.deploy_run_name.replace("{tag}", entry.version)
+        if _title(doc.get("run-name"), entry.version) != title:
             out.append(f"{on_main} does not build run-name from inputs.tag (the title must be "
                        f'"{cfg.deploy_run_name}")')
         out += [on_main + tail for tail in _wiring_failures(doc)]

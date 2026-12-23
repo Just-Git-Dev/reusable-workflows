@@ -414,8 +414,21 @@ older pin, write the string form first.
 
 What the service's deploy workflow must offer is in [release-source](release-source.md) and
 [release-live-check](release-live-check.md). In short: `workflow_dispatch` with the inputs `tag`
-and `commit`, no release trigger, `run-name` built from `inputs.tag`,
+and `commit`, no release trigger, a `run-name` in one of the two
+[title forms](#the-two-title-forms),
 `actions/release-source` in a first job, and `release-live-check.yml` called twice.
+
+#### The two title forms
+
+The run's title must come out as `deploy_run_name` with the release tag filled in. The plan renders
+`run-name` for that tag and compares, so it accepts only forms it can render:
+
+| form | example for `deploy_run_name: Deploy {tag}` |
+|---|---|
+| text around `${{ inputs.tag }}` | `Deploy ${{ inputs.tag }}` |
+| `${{ inputs.tag && format('<text {0}>', inputs.tag) \|\| <anything> }}` | `${{ inputs.tag && format('Deploy {0}', inputs.tag) \|\| 'Build main' }}` |
+
+The second form is for a file that also builds on push. Any other form, or another title, is P3.
 
 ### What happens at publish
 
@@ -461,14 +474,19 @@ also one moment in time: a later deploy by hand changes what is live. A commit a
 ### Where a second deploy is looked for, and what is not seen
 
 The plan stage and the publish look for anything else that would deploy on the publish (P1, P4,
-P7). A trigger is read in the copy of the file that GitHub would use for it: the release event and a
-tag push run the file of the tagged commit; `workflow_run` runs the file of the default branch. A
+P7). A call of another workflow file of the same repo is followed through any number of files. A
+trigger is read in the copy of the file that GitHub would use for it: the release event and a tag
+push run the file of the tagged commit; `workflow_run` runs the file of the default branch. A
 file that cannot be read or parsed fails the plan (P5).
 
 **Not seen by any check:**
 
 - a workflow that deploys by its own script, or starts the deploy workflow through the API;
 - a person who starts a deploy by hand during the release (do not);
+- a chain of calls that leaves the repo for a workflow of another repo and comes back;
+- a call of the same repo's workflow with an explicit ref (`<owner>/<repo>/...@main`) from a tagged
+  file, when the called file differs between the two;
+- a read of the source job's outputs in another spelling, such as `needs['source']`;
 - a `workflow_run` deploy that ran before the publish under a file that has since changed.
 
 **A warning for the opposite mistake (Q2W).** For every listed service in release mode the plan
@@ -516,9 +534,13 @@ The first slot that does not succeed stops every later slot, as in release mode.
 | published; the tag or the release disagrees on the re-read | `published-postcheck-failed` | N2 | none; investigate |
 | published; the dispatch answered 4xx, or the client refused it | `published-not-started` | N1 with D1 | fix the cause, then either way out |
 | published; the dispatch outcome is unknown | `published-deploy-failed` | D2 | re-run the failed jobs: it takes the run if there is one and starts one if there is none |
+| a re-run; a read fails five times in a row | `published-deploy-failed` | D2 | re-run the failed jobs again: nothing was sent, and an earlier attempt may have started a deploy |
 | published; the job was cancelled or the runner died before the dispatch | no result for the slot; the Release is public | (the report says the slot has no result) | either way out |
 | published; the run is not what was asked | `published-deploy-failed` | D3 | investigate the service's workflow |
 | the run is green but holds no successful `live-commit` job for this commit | `published-deploy-failed` | D6 | the workflow is not wired to the live check, or deployed something else: fix it; the next plan reads this version as live, so say so in the incident note |
+
+When a detail names a way to finish (N1, D2 or N3), the release report tells you to follow it instead
+of asking for a new release PR; only services that are still drafts need one.
 
 There are five publish statuses: `published+live`, `published-deploy-failed`,
 `published-postcheck-failed`, `not published`, and `published-not-started`, which appears only in
@@ -532,18 +554,18 @@ the commit. The values in D3 are not quoted. Lists of names or ids are joined wi
 
 | id | where | exact text | status or exit |
 |---|---|---|---|
-| C1 | config | `service <repo>: deploy_workflow must be a file name or {file, start: dispatch[, commit: {path}]}, got <value>` | exit 2 |
+| C1 | config | `service <repo>: deploy_workflow must be a file name or {file, start: dispatch[, commit: {path}]}, got <value>` (also when the object form's file name holds anything but letters, digits, `.`, `_` and `-`, or does not end in `.yml` or `.yaml`) | exit 2 |
 | C4 | config | `service <repo>: only an image service can use start dispatch in this release, not <kind>` | exit 2 |
 | W1 | write client | `POST <path>: dispatch body must be exactly {ref: <branch>, inputs: {tag: vX.Y.Z, commit: <40 hex>}, return_run_details: true}` | `Refused`, nothing sent |
 | W2 | write client | `POST <path>: HTTP <2xx> without a workflow_run_id` | error |
 | W3 | write client | `POST <path>: this client may dispatch only <file> on <branch> in <owner>/<repo>` | `Refused`, nothing sent |
 | P1 | plan | `<repo>: <file> at <sha8\|branch> still starts on <release\|workflow_run>; publishing would start a second deploy` | exit 1 |
 | P2 | plan | `<repo>: <file> on <branch> has no workflow_dispatch input '<tag\|commit>'`; `<repo>: <file> on <branch> requires the workflow_dispatch input '<name>'; release-publish sends only tag and commit` | exit 1 |
-| P3 | plan | `<repo>: <file> on <branch> does not build run-name from inputs.tag (the title must be "<deploy_run_name>")` | exit 1 |
+| P3 | plan | `<repo>: <file> on <branch> does not build run-name from inputs.tag (the title must be "<deploy_run_name>")`: `run-name` is in neither of the [two title forms](#the-two-title-forms), or renders another title for the release tag | exit 1 |
 | P4 | plan, publish | `<repo>: run <id> of <file> already ran on the tag ref <tag> (event <event>); a repo in dispatch mode must not start its deploy from a tag` | exit 1; `not published` |
 | P5 | plan | `<repo>: cannot read <path> at <ref> (HTTP <n>)` or `<repo>: <path> at <ref> is not valid YAML` | exit 1 |
-| P6 | plan | `<repo>: <file> on <branch> does not run actions/release-source with inputs.tag and inputs.commit`; `<repo>: <file> on <branch>: job <job> can sign in but does not need job <source job>, directly or through other jobs` (a job can sign in with `id-token: write` at its own level, inherited from the workflow, or through `write-all`); `<repo>: <file> on <branch>: release-live-check.yml must be called twice with inputs.commit: once without a service, and once with a service by a job that needs the first call, directly or through other jobs`; `<repo>: <file> on <branch> has a push trigger, and job <job> would run on a push: every job except <source job> and a call of deploy-cloud-run.yml with build_only: true needs if: needs.<source job>.outputs.mode == 'release'`; `<repo>: <file> on <branch> has a push trigger that can fire for a tag` (every push trigger without `branches`, or with `tags`) | exit 1 |
-| P7 | plan | `<repo>: <other file> at <sha8\|branch> starts on <event> and calls <file>; publishing would start a second deploy` | exit 1 |
+| P6 | plan | `<repo>: <file> on <branch> does not run actions/release-source with inputs.tag and inputs.commit`; `<repo>: <file> on <branch>: job <job> can sign in but does not need job <source job>, directly or through other jobs` (a job can sign in with `id-token: write` at its own level, inherited from the workflow, or through `write-all`; "through other jobs" is enough only for a job that reads none of the source job's outputs); `<repo>: <file> on <branch>: job <job> reads needs.<source job>.outputs but does not list <source job> in its own needs` (GitHub fills `needs` only for direct needs); `<repo>: <file> on <branch>: job <source job> does not pass on the output <name> of actions/release-source, which job <job> reads` (`commit` and `mode` must be the outputs of the action's step; `image_tag` only has to be declared); `<repo>: <file> on <branch>: job <job> can sign in and would run even when <source job> refused` (its `if` holds `always()`, `failure()`, `cancelled()` or `success()` and does not also require `needs.<source job>.outputs.mode == 'release'` or `success()`; a condition with text outside one `${{ }}` requires nothing, because GitHub reads it as a string, which is always true); `<repo>: <file> on <branch>: job <source job> declares no output <name>, which job <job> reads`; `<repo>: <file> on <branch>: job <source job> can end green although actions/release-source refused` (`continue-on-error` on that job or on the action's step, or an `if` on the step); `<repo>: <file> on <branch>: release-live-check.yml must be called twice with inputs.commit: once without a service, and once with a service by a job that needs the first call, directly or through other jobs`; `<repo>: <file> on <branch> has a push trigger, and job <job> would run on a push: every job except <source job> and a call of deploy-cloud-run.yml with build_only: true needs if: needs.<source job>.outputs.mode == 'release'`; `<repo>: <file> on <branch> has a push trigger that can fire for a tag` (every push trigger without `branches`, or with `tags`) | exit 1 |
+| P7 | plan | `<repo>: <other file> at <sha8\|branch> starts on <event> and calls <file>; publishing would start a second deploy` (`<other file>` may call `<file>` directly or through other files of the repo) | exit 1 |
 | P8 | plan | `<repo>: base_branch <branch> is not the repo's default branch <default>; GitHub starts a workflow by hand only when its file is on the default branch` | exit 1 |
 | P9 | plan | `<repo>: <file> is <state>, not active` | exit 1 |
 | Q2W | plan, a warning | `<repo>: <file> at <sha8> does not start on the release event, but the config still has the string form: the publish would wait about 45 minutes for a run that never comes. Write the object form first.` | exit 0 |

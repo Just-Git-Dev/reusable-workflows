@@ -316,18 +316,32 @@ def _why(ex):
     return f"{type(ex).__name__}: {ex}"
 
 
-def _get(reader, path, clock, sleep, deadline):
-    """A JSON object, read with the polling tolerance, inside the shared deadline."""
+def _get(reader, path, clock, sleep, deadline, kind=dict):
+    """A JSON object (or a list, `kind`), read with the polling tolerance, inside the shared
+    deadline."""
     errors, last = 0, {}
     while True:
         body, errors = _poll_get(reader, path, errors, last)
         if not errors:
-            if not isinstance(body, dict):
-                raise gh.GitHubError(f"GET {path}: the answer is not a JSON object")
+            if not isinstance(body, kind):
+                raise gh.GitHubError(f"GET {path}: the answer is not a JSON "
+                                     f"{'object' if kind is dict else 'list'}")
             return body
         if clock() >= deadline:
             raise gh.GitHubError(f"GET {path}: HTTP {last['status']}", last["status"])
         sleep(POLL_S)
+
+
+def _releases(reader, base, clock, sleep, deadline):
+    """Every release of the repo, each page read with the polling tolerance."""
+    releases = []
+    for page in range(1, 201):
+        found = _get(reader, f"{base}/releases?per_page=100&page={page}", clock, sleep, deadline,
+                     list)
+        if not found:
+            return releases
+        releases.extend(found)
+    raise gh.GitHubError(f"GET {base}/releases: more than 200 pages")
 
 
 def _not_started(cfg, svc, entry, reason):
@@ -521,7 +535,7 @@ def finish_repo(reader, writer, cfg, entry, health_get, clock, sleep):
         return _get(reader, p, clock, sleep, deadline)
 
     try:
-        releases = reader.paginate(f"{base}/releases")
+        releases = _releases(reader, base, clock, sleep, deadline)
         matches = [r for r in releases if r.get("tag_name") == tag]
         if len(matches) != 1:
             raise _Stop(f"expected exactly one release tagged {tag}, found {len(matches)}")
@@ -538,8 +552,13 @@ def finish_repo(reader, writer, cfg, entry, health_get, clock, sleep):
         mine = tuple(map(int, _VERSION.fullmatch(tag).groups()))
     except StillDraft:
         raise
+    except _Stop as ex:
+        return _disagrees(ex)
     except Exception as ex:
-        return _disagrees(_why(ex))
+        # a 4xx is an answer; anything else leaves open what an earlier attempt started
+        if isinstance(ex, gh.GitHubError) and not _transient(ex):
+            return _disagrees(ex)
+        return _not_confirmed(cfg, entry, _why(ex))
     if public and max(public)[0] > mine:
         return PublishResult(DEPLOY_FAILED, (
             f"release {max(public)[1]} of {entry.repo} is public and newer than {tag}; starting "

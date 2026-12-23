@@ -14,6 +14,22 @@ and no deploy was started; re-running the failed jobs within 7 days sends no pub
 it. A service in the string form (release mode) is unchanged, and a re-run of it is refused. See
 [release-flow.md, Dispatch mode](release-flow.md#dispatch-mode-publish-then-start-the-deploy-on-main-since-v870).
 
+In the object form the file name may hold only letters, digits, `.`, `_` and `-`, and ends in
+`.yml` or `.yaml`; any other name is refused when the config is read.
+
+A second attempt reads the Release with the same tolerance as the first: a network error or HTTP 5xx
+is tried again, and five in a row stop the read. Then the status is `published-deploy-failed` with "deploy
+start not confirmed": an earlier attempt may have started a deploy, nothing was sent, and you re-run
+the failed jobs again. A 4xx, or a Release or tag that disagrees with the manifest, is
+`published-postcheck-failed`.
+
+The report of a failed run says the versions are burned and asks for a new release PR. When a
+service's detail names a way to finish (not started, start not confirmed, or a publish that got no
+answer), it says instead to follow that way; only services that are still drafts need a new release
+PR.
+
+In both modes a connection cut in the middle of an answer counts as a network error.
+
 Inputs and the caller example: see
 [release-flow.md, `release-publish.yml`](release-flow.md#release-publishyml). Why one job per
 service is in the same page, under "Why publish is one job per service, not one job for all".

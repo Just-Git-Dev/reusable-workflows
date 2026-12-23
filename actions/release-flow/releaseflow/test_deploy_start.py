@@ -130,7 +130,8 @@ def deploy_doc():
     signs_in = {"contents": "read", "id-token": "write"}
     source = {"runs-on": "ubuntu-latest", "permissions": {"contents": "read"}, "steps": [
         {"id": "s", "uses": f"{SHARED}/actions/release-source@v9.0.0",
-         "with": {"tag": "${{ inputs.tag }}", "commit": "${{ inputs.commit }}"}}]}
+         "with": {"tag": "${{ inputs.tag }}", "commit": "${{ inputs.commit }}"}}],
+        "outputs": {n: f"${{{{ steps.s.outputs.{n} }}}}" for n in ("commit", "mode")}}
 
     def call(workflow, needs, **with_):
         return {"needs": needs, "permissions": dict(signs_in),
@@ -328,6 +329,25 @@ class InputTests(DeployStartCase):
                 self.refused(world("core", doc=doc), want)
         with self.subTest("inputs.tag inside a condition"):
             self.passes(world("core", doc=push_doc()))
+        for name in ("Release ${{ inputs.tag }}",
+                     "Deploy ${{ inputs.tag }} by ${{ github.actor }}",
+                     "${{ format('Deploy {0}', inputs.tag) }}",
+                     "${{ inputs.tag && format('Release {0}', inputs.tag) || 'Build main' }}",
+                     "${{ inputs.tag || 'Build main' }}"):
+            with self.subTest(run_name=name):
+                doc = deploy_doc()
+                doc["run-name"] = name
+                self.refused(world("core", doc=doc), want)
+        for title, name in (
+                ("Ship {tag} now", "Ship ${{inputs.tag}} now"),
+                ("Ship {tag}'s {x}", "${{ inputs.tag && format('Ship {0}''s {{x}}', inputs.tag) "
+                                     "|| format('Build {0}', github.sha) }}")):
+            with self.subTest("another deploy_run_name", run_name=name):
+                doc = deploy_doc()
+                doc["run-name"] = name
+                cfg_d = dispatch_cfg("core")
+                cfg_d["deploy_run_name"] = title
+                self.passes(world("core", doc=doc), cfg_d=cfg_d)
 
 
 class RunAndFileTests(DeployStartCase):
@@ -439,11 +459,133 @@ class WiringTests(DeployStartCase):
                 breaker(doc["jobs"])
                 self.refused_p6(doc, self.TWICE)
 
-        with self.subTest("needs the source job through another job"):
+        with self.subTest("needs the source job through another job, reading no output of it"):
             doc = deploy_doc()
-            doc["jobs"]["image-check"]["needs"] = ["image"]
-            doc["jobs"]["deploy"]["needs"] = ["image", "image-check"]
-            doc["jobs"]["live"]["needs"] = ["deploy"]
+            jobs = doc["jobs"]
+            jobs["image-check"]["needs"] = ["image"]
+            jobs["deploy"]["needs"] = ["image", "image-check"]
+            jobs["live"]["needs"] = ["deploy"]
+            for name, key in (("image-check", "commit"), ("deploy", "checkout_ref"),
+                              ("live", "commit")):
+                jobs[name]["with"][key] = "${{ inputs.commit }}"
+            self.passes(world("core", doc=doc))
+
+
+class SourceOutputTests(DeployStartCase):
+    NOT_DIRECT = (": job {} reads needs.source.outputs but does not list source in its own "
+                  "needs")
+    NOT_PASSED = (": job source does not pass on the output {} of actions/release-source, "
+                  "which job {} reads")
+
+    def test_reading_an_output_needs_the_source_job_directly(self):
+        def with_value(j):
+            j["live"]["needs"] = ["deploy"]
+            del j["live"]["if"]
+            return "live"
+
+        def condition_only(j):
+            j["side"] = {"runs-on": "ubuntu-latest", "needs": "image", "if": RELEASE_IF,
+                         "steps": [{"run": "true"}]}
+            return "side"
+
+        def step_env(j):
+            j["side"] = {"runs-on": "ubuntu-latest", "needs": ["image"], "if": RELEASE_IF,
+                         "steps": [{"run": "true", "env": {
+                             "SHA": "${{ needs.source.outputs.commit }}"}}]}
+            return "side"
+
+        for breaker in (with_value, condition_only, step_env):
+            with self.subTest(breaker.__name__):
+                doc = push_doc()
+                name = breaker(doc["jobs"])
+                self.refused_p6(doc, self.NOT_DIRECT.format(name))
+        with self.subTest("the name in a script, outside an expression"):
+            doc = deploy_doc()
+            doc["jobs"]["side"] = {"runs-on": "ubuntu-latest", "needs": ["image"], "steps": [
+                {"run": "true  # not needs.source.outputs.commit"}]}
+            self.passes(world("core", doc=doc))
+
+    def test_the_source_job_passes_on_what_is_read(self):
+        for label, name, value in (("no mode", "mode", None), ("no commit", "commit", None),
+                                   ("another step", "mode", "${{ steps.x.outputs.mode }}"),
+                                   ("the run's commit", "commit", "${{ github.sha }}")):
+            with self.subTest(label):
+                doc = push_doc()
+                outputs = doc["jobs"]["source"]["outputs"]
+                if value is None:
+                    del outputs[name]
+                else:
+                    outputs[name] = value
+                self.refused_p6(doc, self.NOT_PASSED.format(name, "image-check"))
+        with self.subTest("a mistyped output"):
+            doc = push_doc()
+            doc["jobs"]["deploy"]["with"]["checkout_ref"] = "${{ needs.source.outputs.sha }}"
+            self.refused_p6(doc, ": job source declares no output sha, which job deploy reads")
+        tag = "${{ needs.source.outputs.image_tag }}"
+        with self.subTest("image_tag is read and not declared"):
+            doc = deploy_doc()
+            doc["jobs"]["image"]["with"]["image_tag"] = tag
+            self.refused_p6(doc, self.NOT_PASSED.format("image_tag", "image"))
+        for step in ("s", "own"):
+            with self.subTest("image_tag declared", step=step):
+                doc = deploy_doc()
+                doc["jobs"]["image"]["with"]["image_tag"] = tag
+                doc["jobs"]["source"]["outputs"]["image_tag"] = \
+                    f"${{{{ steps.{step}.outputs.image_tag }}}}"
+                self.passes(world("core", doc=doc))
+
+
+class RefusedSourceTests(DeployStartCase):
+    RUNS = ": job {} can sign in and would run even when source refused"
+    GREEN = ": job source can end green although actions/release-source refused"
+
+    def test_a_job_that_signs_in_cannot_outlive_a_refusal(self):
+        for cond in ("always()", "${{ !cancelled() }}", "failure()", "Always ()",
+                     "success() || failure()", f"always() || {RELEASE_IF}",
+                     # success() is a status function too: with it GitHub adds none of its own
+                     "success() || needs.image.result == 'skipped'",
+                     "${{ Success() || needs.image.result == 'skipped' }}",
+                     # text outside the braces makes the whole value a string, which is true
+                     f"${{{{ always() }}}} && {RELEASE_IF}",
+                     f"${{{{ !cancelled() }}}} && ${{{{ {RELEASE_IF} }}}}",
+                     f"({RELEASE_IF} && always()) == (false && true)"):
+            with self.subTest(cond=cond):
+                doc = deploy_doc()
+                doc["jobs"]["deploy"]["if"] = cond
+                self.refused_p6(doc, self.RUNS.format("deploy"))
+        for cond in (f"always() && {RELEASE_IF}", f"${{{{ !cancelled() && {RELEASE_IF} }}}}",
+                     "github.actor != 'nobody'", "success()",
+                     "${{ success() && github.actor != 'nobody' }}",
+                     f"(always() && ({RELEASE_IF}))"):
+            with self.subTest(cond=cond):
+                doc = deploy_doc()
+                doc["jobs"]["deploy"]["if"] = cond
+                self.passes(world("core", doc=doc))
+        with self.subTest("a job that cannot sign in"):
+            doc = deploy_doc()
+            doc["jobs"]["notify"] = {"runs-on": "ubuntu-latest", "needs": ["deploy"],
+                                     "if": "always()", "steps": [{"run": "true"}]}
+            self.passes(world("core", doc=doc))
+
+    def test_the_source_job_cannot_end_green_after_a_refusal(self):
+        def step_goes_on(source):
+            source["steps"][0]["continue-on-error"] = True
+
+        def job_goes_on(source):
+            source["continue-on-error"] = "${{ inputs.tag != '' }}"
+
+        def step_is_conditional(source):
+            source["steps"][0]["if"] = "inputs.tag != ''"
+
+        for breaker in (step_goes_on, job_goes_on, step_is_conditional):
+            with self.subTest(breaker.__name__):
+                doc = deploy_doc()
+                breaker(doc["jobs"]["source"])
+                self.refused_p6(doc, self.GREEN)
+        with self.subTest("continue-on-error: false"):
+            doc = deploy_doc()
+            doc["jobs"]["source"]["continue-on-error"] = False
+            doc["jobs"]["source"]["steps"][0]["continue-on-error"] = False
             self.passes(world("core", doc=doc))
 
 
@@ -474,6 +616,35 @@ class OtherFileTests(DeployStartCase):
             put(f, "core", real_yaml(OTHER_YAML), SHA_A, "other.yml")
             self.refused(f, "core: other.yml at aaaaaaaa starts on release and calls "
                             f"deploy.yml; {P7_END}")
+
+
+class ChainTests(DeployStartCase):
+    def chain(self, ref, on, *wrappers):
+        """top.yml starts on `on` and reaches deploy.yml through `wrappers`."""
+        f = world("core")
+        names = ["top.yml", *wrappers, "deploy.yml"]
+        for name, called in zip(names, names[1:]):
+            put(f, "core", {"name": name, "on": on if name == "top.yml" else "workflow_call",
+                            "jobs": {"call": {"uses": f"./{WF_DIR}/{called}"}}}, ref, name)
+        return f
+
+    def test_a_call_through_other_files_is_followed(self):
+        for ref, at, on, event in ((SHA_A, "aaaaaaaa", "release", "release"),
+                                   ("main", "main", "workflow_run", "workflow_run")):
+            for wrappers in (("mid.yml",), ("mid.yml", "low.yml")):
+                with self.subTest(event, wrappers=wrappers):
+                    self.refused(self.chain(ref, on, *wrappers),
+                                 f"core: top.yml at {at} starts on {event} and calls "
+                                 f"deploy.yml; {P7_END}")
+        with self.subTest("nothing in the chain starts on a release"):
+            self.passes(self.chain(SHA_A, "workflow_dispatch", "mid.yml"))
+        with self.subTest("files that call each other and never the deploy file"):
+            f = world("core")
+            for name, called, on in (("a.yml", "b.yml", "release"),
+                                     ("b.yml", "a.yml", "workflow_call")):
+                put(f, "core", {"on": on, "jobs": {"c": {"uses": f"./{WF_DIR}/{called}"}}},
+                    SHA_A, name)
+            self.passes(f)
 
 
 class RepoTests(DeployStartCase):
@@ -548,6 +719,13 @@ class PushModeTests(DeployStartCase):
                 doc = push_doc()
                 doc["jobs"]["migrate"] = dict(signs_in, **{"if": cond})
                 self.passes(world("core", doc=doc))
+        for cond in (f"${{{{ github.ref == 'refs/heads/main' }}}} && {RELEASE_IF}",
+                     f"{RELEASE_IF} && ${{{{ github.actor != 'nobody' }}}}",
+                     f"({RELEASE_IF} && true) == (false && true)"):
+            with self.subTest("always true for GitHub", cond=cond):
+                doc = push_doc()
+                doc["jobs"]["migrate"] = dict(signs_in, **{"if": cond})
+                self.refused_p6(doc, self.ON_PUSH.format("migrate"))
         with self.subTest("one side of an ||"):
             doc = push_doc()
             doc["jobs"]["migrate"] = dict(signs_in, **{

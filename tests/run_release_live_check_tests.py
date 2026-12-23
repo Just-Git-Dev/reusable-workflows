@@ -11,12 +11,14 @@ The inputs are those of build decision B4, in ARGS and SERVICE_ARGS below.
 
 Usage:  python3 tests/run_release_live_check_tests.py     (PyYAML and jq needed)
 """
+import http.server
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import traceback
 from pathlib import Path
 
@@ -34,6 +36,7 @@ SHA, OTHER_SHA = "a" * 40, "b" * 40
 IMG, OTHER_IMG = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 CHILD, ATTEST = "sha256:" + "3" * 64, "sha256:" + "4" * 64
 CONFIG, ATTEST_CONFIG = "sha256:" + "5" * 64, "sha256:" + "6" * 64
+OTHER_CHILD, OTHER_CONFIG = "sha256:" + "7" * 64, "sha256:" + "8" * 64
 HOST, PATH_ = "asia-southeast1-docker.pkg.dev", "p-reg/backend/api"
 
 # The names of build decision B4. image_path is <region>-docker.pkg.dev/<project>/<repo>/<name>.
@@ -42,6 +45,12 @@ ARGS = dict(commit=SHA, image_digest=IMG, image_path=f"{HOST}/{PATH_}",
             wif_provider="projects/1/locations/global/workloadIdentityPools/p/providers/x",
             github_environment="production")
 SERVICE_ARGS = dict(service="svc", gcp_project="p-run", gcp_region="asia-southeast1")
+
+# What a manifest request has to accept, or the registry answers with another form of the image.
+MANIFEST_TYPES = ["application/vnd.oci.image.index.v1+json",
+                  "application/vnd.docker.distribution.manifest.list.v2+json",
+                  "application/vnd.oci.image.manifest.v1+json",
+                  "application/vnd.docker.distribution.manifest.v2+json"]
 
 FAILURES = []
 
@@ -197,8 +206,12 @@ def world(*, commit=SHA, labels=True, kind="plain", traffic=None, revisions=None
         w["manifests"] = {IMG: manifest(CONFIG)}
     else:
         kids = [(ATTEST, "unknown", "unknown")]
-        kids.append((CHILD, "linux", "amd64") if kind == "index" else (CHILD, "linux", "arm64"))
+        kids.append((CHILD, "linux", "arm64" if kind == "arm-only" else "amd64"))
         w["manifests"] = {IMG: index(*kids), CHILD: manifest(CONFIG), ATTEST: manifest(ATTEST_CONFIG)}
+        if kind.startswith("two-amd64"):  # a second linux/amd64 child, labelled with OTHER_CHILD_COMMIT
+            w["manifests"][IMG] = index(*kids, (OTHER_CHILD, "linux", "amd64"))
+            w["manifests"][OTHER_CHILD] = manifest(OTHER_CONFIG)
+            w["blobs"][OTHER_CONFIG] = image(SHA if kind == "two-amd64-same" else OTHER_SHA)
     w["revisions"] = {n: revision(n, d) for n, d in (revisions or {"rev-1": IMG}).items()}
     w["service"] = {"metadata": {"name": "svc"},
                     "status": {"latestReadyRevisionName": latest, "latestCreatedRevisionName": latest,
@@ -223,7 +236,7 @@ def the_job(doc):
 
 
 def inputs_for(doc, service, **over):
-    given = dict(ARGS, **(SERVICE_ARGS if service else {}), **over)
+    given = {**ARGS, **(SERVICE_ARGS if service else {}), **over}
     missing = sorted(set(given) - set(declared(doc)))
     assert not missing, f"release-live-check.yml does not declare the input(s) {missing}"
     out = {k: v.get("default", "") for k, v in declared(doc).items()}
@@ -233,7 +246,7 @@ def inputs_for(doc, service, **over):
     return out
 
 
-def run(w, service=True, **over):
+def run(w, service=True, site=None, **over):
     doc = workflow()
     job = the_job(doc)
     inputs = inputs_for(doc, service, **over)
@@ -244,7 +257,7 @@ def run(w, service=True, **over):
         bin_.mkdir()
         py.mkdir()
         (py / "stubfakes.py").write_text(FAKES)
-        (py / "sitecustomize.py").write_text(SITECUSTOMIZE)
+        (py / "sitecustomize.py").write_text(site or SITECUSTOMIZE)
         for name in ("gcloud", "curl"):
             p = bin_ / name
             p.write_text(f"#!{sys.executable}\nimport sys, stubfakes\nsys.exit(stubfakes.{name}(sys.argv[1:]))\n")
@@ -254,7 +267,7 @@ def run(w, service=True, **over):
         base = dict(os.environ)
         base.update(PATH=f"{bin_}:{base['PATH']}", PYTHONPATH=str(py), WORLD=str(tmp / "world.json"),
                     CALLS=str(tmp / "calls"), RUNNER_TEMP=str(tmp), GITHUB_WORKSPACE=str(tmp),
-                    GITHUB_STEP_SUMMARY=str(tmp / "summary"), GITHUB_REPOSITORY="acme/api")
+                    GITHUB_STEP_SUMMARY=str(tmp / "summary"), GITHUB_REPOSITORY="acme/api", no_proxy="*")
         for k, v in {**(doc.get("env") or {}), **(job.get("env") or {})}.items():
             base[k] = _str(ev(v, inputs, {}, gh))
         steps, rc, out, n_run, first_call = {}, 0, "", 0, None
@@ -330,6 +343,8 @@ def t60_live_happy_path_and_shape():
               any(c.startswith("registry GET") and c.endswith("/manifests/" + IMG) for c in r["calls"]), True, r)
         check(f"{kind}: the service was read", bool(service_reads(r)), True, r)
         check(f"{kind}: only reads", writes(r["calls"]), [], r)
+        check(f"{kind}: the log names the linux/amd64 child of an index",
+              f"index {IMG}: linux/amd64 image is {CHILD}" in r["out"], kind == "index", r)
     r = run(world(traffic=[{"revisionName": "rev-1", "percent": 100},
                            {"revisionName": "rev-0", "percent": 0, "tag": "old"}],
                   revisions={"rev-1": IMG, "rev-0": OTHER_IMG}))
@@ -381,6 +396,8 @@ def t61_live_another_digest_or_split_traffic():
     split = world(traffic=[{"revisionName": "rev-1", "percent": 50}, {"revisionName": "rev-2", "percent": 50}],
                   revisions={"rev-1": IMG, "rev-2": IMG})
     fails_with("split traffic", run(split), "svc does not serve all traffic from one revision")
+    half = world(traffic=[{"revisionName": "rev-1", "percent": 50}])  # the right image, but not all traffic
+    fails_with("one entry below 100 percent", run(half), "svc does not serve all traffic from one revision")
     pinned = world(traffic=[{"revisionName": "rev-1", "percent": 100}],
                    revisions={"rev-1": OTHER_IMG, "rev-2": IMG}, latest="rev-2")
     fails_with("newest revision ready and right, traffic on an older one", run(pinned), l1("rev-1"))
@@ -426,6 +443,11 @@ def t66_live_image_only_call():
                f"carries revision '{OTHER_SHA}', not commit {SHA}")
     fails_with("an index without a linux/amd64 child", run(world(kind="arm-only"), service=False),
                "could not read ", NOT_PROVEN)
+    # exactly one linux/amd64 child: with two, the label of the first says nothing about the other
+    for kind in ("two-amd64", "two-amd64-same"):
+        for service in (True, False):
+            fails_with(f"{kind}, service={service}", run(world(kind=kind), service),
+                       "could not read the image (its index has 2 linux/amd64 images", NOT_PROVEN)
     # anything but sha256:<64 hex> stops before the registry is asked: a tag can move between the calls (B11)
     for bad in ("", "v1.4.0", f"{HOST}/{PATH_}@{IMG}", "sha256:" + "1" * 63, "sha256:" + "1" * 65,
                 "sha256:" + "g" * 64, "1" * 64):
@@ -435,6 +457,99 @@ def t66_live_image_only_call():
             fails_with(label, r, f"could not read the image (image_digest '{bad}' is not sha256:<64 hex>"
                                  + NOT_PROVEN)
             check(f"{label}: no registry read", [c for c in r["calls"] if c.startswith("registry")], [], r)
+
+
+# The real urllib, redirects included. Only the scheme and host of the registry are swapped for a local
+# server, and any other address is refused, so nothing here can reach a network.
+LOCAL_SITE = r'''
+import urllib.request
+
+_Request = urllib.request.Request
+
+class Request(_Request):
+    def __init__(self, url, *a, **k):
+        url = url.replace("https://@HOST@/", "@REGISTRY@/")
+        if not url.startswith("http://127.0.0.1:"):
+            raise RuntimeError("the test does not reach " + url)
+        super().__init__(url, *a, **k)
+
+urllib.request.Request = Request
+'''
+
+
+def serve(handle):
+    """A server on a free local port; handle(path, headers) returns (status, headers, body)."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            status, headers, body = handle(self.path, self.headers)
+            self.send_response(status)
+            for k, v in dict(headers, **{"Content-Length": str(len(body))}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def t80_live_token_goes_to_the_registry_only():
+    for code in (301, 302, 303, 307):
+        w = world(kind="index")
+        registry, storage = [], []  # (path, headers) of every request each server got
+
+        def stored(path, headers):
+            storage.append((path, headers))
+            return 200, {}, json.dumps(w["blobs"][path.rsplit("/", 1)[-1]]).encode()
+
+        def answer(path, headers):
+            registry.append((path, headers))
+            if headers.get("Authorization") != "Bearer stub-token":
+                return 401, {}, b"{}"
+            prefix, kind, digest = path.rsplit("/", 2)
+            if prefix != f"/v2/{PATH_}":
+                return 404, {}, b"{}"
+            if kind == "blobs":
+                return code, {"Location": f"{storage_url}/blob/{digest}"}, b""
+            return 200, {}, json.dumps(w["manifests"][digest]).encode()
+
+        storage_server, storage_url = serve(stored)
+        registry_server, registry_url = serve(answer)
+        try:
+            r = run(w, False, site=LOCAL_SITE.replace("@HOST@", HOST).replace("@REGISTRY@", registry_url))
+        finally:
+            for server in (registry_server, storage_server):
+                server.shutdown()
+                server.server_close()
+        check(f"{code}: exit 0 with a registry that wants the token", r["rc"], 0, r)
+        check(f"{code}: the blob read was followed to the second server", len(storage), 1, r)
+        check(f"{code}: the second server got no Authorization header",
+              [h.get("Authorization") for _, h in storage if h.get("Authorization")], [], r)
+        manifests = [h.get("Accept", "") for p, h in registry if "/manifests/" in p]
+        check(f"{code}: the index and its child were asked for", len(manifests), 2, r)
+        for accept in manifests:
+            check(f"{code}: the manifest request accepts both index and both image types",
+                  sorted(accept.split(",")), sorted(MANIFEST_TYPES), r)
+
+
+def t81_live_refuses_another_registry_host_or_no_place():
+    good = f"{HOST}/{PATH_}"
+    for bad in (f"evil.example/x-docker.pkg.dev/{PATH_}", f"{HOST}@evil.example/{PATH_}", good + "\n",
+                f"{good}:v1.4.0", f"{good}@{IMG}"):
+        for service in (True, False):
+            r = run(world(), service, image_path=bad)
+            label = f"image_path {bad!r}, service={service}"
+            fails_with(label, r, "could not read the image (image_path '",
+                       "is not <region>-docker.pkg.dev/<project>/<repo>/<name>", NOT_PROVEN)
+            check(f"{label}: no token asked for, nothing read", r["calls"], [], r)
+    for missing in ("gcp_project", "gcp_region"):
+        r = run(world(), **{missing: ""})
+        fails_with(f"service without {missing}", r,
+                   "could not read the service (gcp_project or gcp_region is empty" + NOT_PROVEN)
+        check(f"service without {missing}: no read of any service", service_reads(r), [], r)
 
 
 def main():

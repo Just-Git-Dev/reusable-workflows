@@ -73,20 +73,30 @@ refusal, and a read that fails stops the run with its HTTP status.
 
 1. `on: workflow_dispatch` with the inputs `tag` and `commit`, both required strings. No `release`
    trigger, no `workflow_run` trigger, no trigger that fires on a tag push, and no other workflow file
-   that starts on the release, the tag or another workflow and calls this one. A further input is
+   that starts on the release, the tag or another workflow and calls this one, directly or through other
+   workflow files. A further input is
    allowed only when it is optional: the release sends `tag` and `commit` and nothing else.
    The file may also build on a push to the base branch: `on: push` whose `branches` name that branch
    only, with no `tags`.
 2. The release gate lives in **its own workflow file**, started by the tag push. The plan needs a
    successful `release-gate` check run on the tagged commit, and a run of the deploy workflow on the tag
    ref is refused.
-3. `run-name: Deploy ${{ inputs.tag }}`, matching the config's `deploy_run_name`.
+3. `run-name: Deploy ${{ inputs.tag }}`, matching the config's `deploy_run_name`. The plan renders the
+   title for the release tag, so only the [two title forms](release-flow.md#the-two-title-forms) pass.
 4. A first job, `source`, with `contents: read` only, in no Environment and with no `id-token`. It runs
-   this action.
+   this action. Its `outputs` pass on the action's `commit` and `mode` (and `image_tag`) where another
+   job reads them. Neither the job nor the action's step has `continue-on-error`, and the step has no
+   `if`: a refusal must fail the job.
 5. Every job that signs in needs `source`, directly or through other jobs, names the GitHub Environment
    and uses the commit from the output. This includes side jobs such as a database backup, checks or
    labels. A job that calls a shared workflow can be put in an Environment only through that workflow's
    own input, so a shared workflow without `github_environment` cannot be used for such a job.
+   A job that reads an output of `source` lists `source` in its own `needs`: GitHub fills
+   `needs.source` only for direct needs, and reads anything else as empty. A job that can sign in has
+   no `always()`, `failure()`, `cancelled()` or `success()` in its `if`, unless the same condition
+   also requires `needs.source.outputs.mode == 'release'` or `success()`: otherwise it runs although
+   `source` refused. Put the whole condition inside one `${{ }}` or use none: with text outside the
+   braces GitHub reads a string, which is always true.
 6. **Everything that touches the registry happens in a run on the base branch**, in a job before the
    deploy job: [deploy-cloud-run](deploy-cloud-run.md#a-release-deploy-started-on-the-base-branch) with
    `build_only`, `reuse_existing_image`, `require_existing_image`, `release_tag` and

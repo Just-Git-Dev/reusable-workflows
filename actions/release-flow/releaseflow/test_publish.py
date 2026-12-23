@@ -14,6 +14,7 @@ import gh  # noqa: E402
 import guard  # noqa: E402
 import manifest  # noqa: E402
 import publish  # noqa: E402
+import report  # noqa: E402
 from fake_github import (ALLOWED, CFG_DICT, OWNER, PUBLISHED_AT, FakeClock,  # noqa: E402
                          FakeGitHub, SHA_A, SHA_B, SHA_C, job)
 from test_cli import call, tmpdir  # noqa: E402
@@ -1103,6 +1104,81 @@ class DispatchRerunTests(DispatchCase):
             res = command(f, attempt="2")
             self.assertStatus(res, publish.LIVE)
             self.assertEqual(f.writes(), [("POST", DISPATCHES, BODY)])
+
+
+class DispatchRerunReadTests(DispatchCase):
+    """A second attempt, or the re-read after the publish, when GitHub does not answer well."""
+
+    RELEASES = rf"^{CORE}/releases\?"
+    RUNS = r"/actions/workflows/deploy\.yml/runs\?"
+
+    def assert_not_confirmed(self, f, res):
+        self.assertStatus(res, publish.DEPLOY_FAILED)
+        reason = self.assertWrapped(res.detail, D2_HEAD, D2_TAIL)
+        self.assertIn("HTTP 502", reason)
+        self.assertEqual(f.writes(), [])
+        md = report.render("publish core", "failure", f"core: failure:{res.detail}")
+        self.assertNotIn("burned", md)
+
+    def test_rerun_tolerates_one_502_on_the_release_list(self):
+        for page, skip in ((1, 0), (2, 1)):
+            with self.subTest(page=page):
+                f, _ = rerun_world()
+                f.fail_next("GET", self.RELEASES, 502, skip=skip)
+                res = command(f, attempt="2")
+                self.assertStatus(res, publish.LIVE)
+                self.assertEqual(f.writes(), [("POST", DISPATCHES, BODY)])
+
+    def test_rerun_reads_that_keep_failing_do_not_deny_an_earlier_start(self):
+        for name, rx in (("release list", self.RELEASES), ("tag ref", r"/git/ref/tags/"),
+                         ("tag object", r"/git/tags/")):
+            with self.subTest(name):
+                f, _ = rerun_world()
+                f.fail_next("GET", rx, 502, times=5)
+                res = command(f, attempt="2")
+                self.assert_not_confirmed(f, res)
+                self.assertEqual(len(self.gets(f, rx)), 5)
+
+    def test_rerun_4xx_on_the_release_list_is_a_disagreement(self):
+        f, _ = rerun_world()
+        f.fail_next("GET", self.RELEASES, 403)
+        res = command(f, attempt="2")
+        self.assertStatus(res, publish.POSTCHECK_FAILED)
+        self.assertTrue(res.detail.endswith(N2_TAIL), str(res))
+        self.assertEqual(f.writes(), [])
+
+    def test_rerun_without_exactly_one_release_for_the_tag_starts_nothing(self):
+        for found in (0, 2):
+            with self.subTest(found=found):
+                f, r = rerun_world()
+                if found:
+                    r.add_release(TAG)
+                else:
+                    r.releases.pop(0)
+                res = command(f, attempt="2")
+                self.assertStatus(res, publish.POSTCHECK_FAILED)
+                self.assertEqual(res.detail, f"expected exactly one release tagged {TAG}, found "
+                                             f"{found}{N2_TAIL}")
+                self.assertEqual(f.writes(), [])
+
+    def test_rerun_with_an_unreadable_run_list_starts_nothing(self):
+        f, _ = rerun_world()
+        f.fail_next("GET", self.RUNS, 502, times=5)
+        res = command(f, attempt="2")
+        self.assert_not_confirmed(f, res)
+        self.assertEqual(len(self.gets(f, self.RUNS)), 5)
+
+    def test_4xx_on_the_reread_after_the_patch_is_a_disagreement(self):
+        for code in (403, 404):
+            with self.subTest(code=code):
+                f, r = dispatch_world()
+                f.fail_next("GET", r"/releases/\d+$", code, skip=1)
+                res = command(f)
+                self.assertStatus(res, publish.POSTCHECK_FAILED)
+                release = f"{CORE}/releases/{r.releases[0]['id']}"
+                self.assertEqual(res.detail, f"GET {release}: HTTP {code}{N2_TAIL}")
+                self.assertEqual(len(self.patches(f)), 1)
+                self.assertEqual(self.dispatches(f), [])
 
 
 class UnchangedGuardTests(unittest.TestCase):

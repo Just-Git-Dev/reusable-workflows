@@ -1,8 +1,12 @@
 """Tests for gh.py: the Writer allowlist is the safety property of the whole flow."""
 
+import http.client
+import io
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gh  # noqa: E402
@@ -248,6 +252,49 @@ class AllowlistTests(unittest.TestCase):
             repo.add_tag(f"v0.{i}.0", f"{i}" * 40)
         tags = validate.semver_tags(gh.Reader(fake), P)
         self.assertEqual([t for _, t in tags], [f"v0.{i}.0" for i in range(5)])
+
+
+class _CutShort:
+    """An answer whose connection is cut in the middle of the body."""
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        raise http.client.IncompleteRead(b"{")
+
+
+def _cut_error(req, timeout):
+    """The same cut in the body of an error answer."""
+    raise urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, _CutBody())
+
+
+class _CutBody(io.BytesIO):
+    def read(self, *args):
+        raise http.client.IncompleteRead(b"")
+
+
+class CutConnectionTests(unittest.TestCase):
+    CUTS = (("answer", lambda req, timeout: _CutShort()), ("error answer", _cut_error))
+
+    def test_api_call_reports_a_network_error(self):
+        for name, urlopen in self.CUTS:
+            with self.subTest(name), mock.patch("urllib.request.urlopen", urlopen):
+                with self.assertRaises(gh.GitHubError) as cm:
+                    gh.urllib_transport("t")("GET", "repos/o/r")
+                self.assertEqual(cm.exception.status, 0)
+                self.assertIn("GET repos/o/r: network error: IncompleteRead", str(cm.exception))
+
+    def test_health_read_reports_a_network_error(self):
+        for name, urlopen in self.CUTS:
+            with self.subTest(name), mock.patch("urllib.request.urlopen", urlopen):
+                status, body = gh.http_get_json("https://health.example/")
+                self.assertEqual(status, 0)
+                self.assertIn("network error: IncompleteRead", body)
 
 
 if __name__ == "__main__":

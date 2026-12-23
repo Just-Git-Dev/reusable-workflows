@@ -68,9 +68,10 @@ registry's HTTP API.
 
 1. **The label.** A build from the shared workflow pushes an image **index**, not a plain image: the
    digest names a list with a `linux/amd64` child and an attestation child, and an index has no labels.
-   The check reads the manifest at the digest; for an index it takes the `linux/amd64` child and reads
-   `org.opencontainers.image.revision` from that child's config. A plain image is read directly. An index
-   without a `linux/amd64` child fails.
+   The check reads the manifest at the digest; for an index it takes the `linux/amd64` child, prints that
+   child's digest and reads `org.opencontainers.image.revision` from that child's config. A plain image is
+   read directly. The index must hold **exactly one** `linux/amd64` child: none fails, and so do two or
+   more, because the one that was read need not be the one that runs.
 2. **What the service serves**, from `status.traffic`: exactly one entry may carry traffic, at 100
    percent. An entry at 0 percent, such as a tagged target kept on an older revision, is not counted. That
    revision's image digest must equal `image_digest`. The latest ready revision is **not** used: after a
@@ -85,6 +86,7 @@ registry's HTTP API.
 | traffic is split | `<service> does not serve all traffic from one revision` |
 | `image_path` is not an Artifact Registry path, or `service` is given without `gcp_project` and `gcp_region` | `could not read <what> (<why>): not proven, so not live` |
 | `image_digest` has the wrong shape (before any registry read) | `could not read the image (image_digest '<x>' is not sha256:<64 hex>): not proven, so not live` |
+| the image index has no `linux/amd64` image, or more than one | `could not read the image (<why>): not proven, so not live` |
 | the label names another commit | `image <ref> carries revision '<value>', not commit <sha>` |
 | no label | `image <ref> carries no org.opencontainers.image.revision label` |
 | a read failed | `could not read <what> (<error>): not proven, so not live` |
@@ -137,4 +139,6 @@ At the moment it ran, the service sent all traffic to the digest of an image lab
 ## Verification
 
 `tests/run_release_live_check_tests.py` runs the workflow's script against a stubbed `gcloud` and a fake
-registry, with a case for each refusal above.
+registry, with a case for each refusal above. Two local servers on `127.0.0.1`, read with the real
+`urllib`, check that the access token reaches the registry and is not sent on to the address a blob read
+is redirected to. No test needs a network.

@@ -160,6 +160,10 @@ def _health(raw, where):
     return Health(path, expect)
 
 
+# the names a dispatch can be sent for; an all-digit name cannot end like this
+_DISPATCH_FILE = re.compile(r"[A-Za-z0-9_.-]+\.ya?ml")
+
+
 def _deploy_workflow(raw, where):
     """-> (file, start, commit path or None) of either form of `deploy_workflow`."""
     value = raw.get("deploy_workflow")
@@ -169,7 +173,7 @@ def _deploy_workflow(raw, where):
                       f"{{file, start: dispatch[, commit: {{path}}]}}, got {value!r}")
     if not isinstance(value, dict) or set(value) - {"commit"} != {"file", "start"} \
             or value["start"] != "dispatch" \
-            or not isinstance(value["file"], str) or not value["file"]:
+            or not isinstance(value["file"], str) or not _DISPATCH_FILE.fullmatch(value["file"]):
         raise bad
     path = None
     if "commit" in value:

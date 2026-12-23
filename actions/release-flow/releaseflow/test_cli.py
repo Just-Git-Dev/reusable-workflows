@@ -90,7 +90,44 @@ class CliOpsTests(unittest.TestCase):
                 self.assertEqual(ops_subset.main([str(a), str(b)]), 0)
 
 
+BURNED = ("The versions in this run are burned: nothing was deleted. Fix the cause and open a NEW "
+          "release PR with bumped versions (docs/release-flow.md \"After a failure\").")
+WAY_OUT = ("Follow the way out in the detail above; only services that are still drafts need a "
+           "new release PR (docs/release-flow.md \"Dispatch mode\").")
+
+
+def slot_line(status, text):
+    """One service's line of the detail, as the report job builds it."""
+    return f"core: failure:{json.dumps({'status': status, 'detail': text})}\n"
+
+
 class ReportTests(unittest.TestCase):
+    def test_a_way_to_finish_replaces_the_burned_paragraph(self):
+        for name, status, text in (
+                ("published, not started", "published-not-started",
+                 "the Release v0.132.0 is public and no deploy was started: x"),
+                ("start not confirmed", "published-deploy-failed",
+                 "deploy start not confirmed: x. A deploy run may have started."),
+                ("publish without an answer", "published-postcheck-failed",
+                 "the publish got no answer (x) and the Release does not read as public (draft)")):
+            with self.subTest(name):
+                md = report.render(stage="publish core", result="failure",
+                                   detail=slot_line(status, text), drafts={"core": 1})
+                self.assertNotIn("burned", md)
+                self.assertTrue(md.endswith(f"\n\n{WAY_OUT}\n"), md)
+
+    def test_release_mode_failure_keeps_its_text(self):
+        for status, text in (
+                ("not published", "PATCH failed: HTTP 422 (re-check the release state)"),
+                ("published-deploy-failed", "Deploy run 7 concluded 'failure' after 1 attempt"),
+                ("published-postcheck-failed", "x. The deploy may already be live; investigate.")):
+            with self.subTest(status):
+                line = slot_line(status, text)
+                self.assertEqual(
+                    report.render(stage="publish core", result="failure", detail=line),
+                    "## Release run: FAILED\n\n- Stage: **publish core**\n"
+                    f"- Detail: {line}\n\n{BURNED}\n")
+
     def test_failure_report(self):
         md = report.render(stage="publish", result="failure", detail="deploy failed for gateway",
                            drafts={"core": 1, "gateway": 2},

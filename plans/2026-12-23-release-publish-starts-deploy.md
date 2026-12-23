@@ -1738,6 +1738,7 @@ These fill in what the sections above left open. Where a text above is shorter, 
 | B25 | P7 follows local `uses:` calls through any number of files |
 | B26 | in the object form the file name must match `[A-Za-z0-9_.-]+`, end in .yml or .yaml and not be all digits (C1) |
 | B27 | a connection cut in the middle of an answer is a network error (status 0) like any other. This also turns a traceback of release mode into a tolerated read |
+| B29 | (after the check of the fixes) `success()` counts as a status function in B24, and a condition that requires `success()` is fine; a condition with text outside one `${{ }}` demands nothing, because GitHub reads it as a string, which is true; P6 also refuses `<repo>: <file> on <branch>: job <source job> declares no output <name>, which job <job> reads`. Not followed: a same-repo call with an explicit ref (B25), listed on the page |
 | B28 | the live check demands exactly one linux/amd64 child in an index (else L3) and prints its digest |
 
 ### The two trials of section 8 step 0, run on 2026-12-23 on the build branch: both passed
