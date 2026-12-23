@@ -203,6 +203,7 @@ LOOSE_PIN_RE = re.compile(
 COVERAGE_EXEMPT = {
     "plans/2026-10-08-check-release-gate.md": "historical plan; its pin is a placeholder for what was planned",
     "plans/2026-10-12-refresh-api-spec.md": "historical plan; its pin records what was planned",
+    "plans/2026-12-23-release-publish-starts-deploy.md": "plan; the pins in its example are placeholders (vX.Y.Z)",
     "scripts/pin_gate_behaviour.sh": "behaviour fixture for the pinned-actions gate; pins are test data",
     "tests/run_gen_catalog_tests.py": "fixtures: synthetic callee pins the key_recipients trace must follow",
     "tests/run_stamp_tests.py": "fixtures: deliberately stale pins the sweep must handle",
