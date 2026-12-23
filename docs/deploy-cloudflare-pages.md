@@ -174,6 +174,36 @@ jobs:
       cloudflare_api_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 ```
 
+**A production deploy started on the base branch with a tag input.** There `github.ref` is the branch, so
+the `prod` job above would be skipped, and `github.ref_name` would deploy the branch. Remove `tags` from
+the push trigger, add `workflow_dispatch` with the inputs `tag` and `commit`, and use a first job that
+checks them with [release-source](release-source.md):
+
+```yaml
+  source:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions: {contents: read}
+    outputs:
+      commit: ${{ steps.s.outputs.commit }}
+    steps:
+      - id: s
+        uses: Just-Git-Dev/reusable-workflows/actions/release-source@v8.6.0   # since v8.7.0
+        with:
+          tag: ${{ inputs.tag }}
+          commit: ${{ inputs.commit }}
+
+  prod:
+    needs: [source, ci]
+    if: github.event_name == 'workflow_dispatch'
+    # ... same uses and inputs, but:
+    with:
+      ref: ${{ needs.source.outputs.commit }}   # the commit of the tag, not the branch
+```
+
+`ci` in such a run tests the head of the base branch, not the released commit. The release flow itself
+cannot start a Pages deploy this way yet: only image services can use `"start": "dispatch"`.
+
 **Why one workflow and not one per environment.** The environments differ by
 *trigger*, not by parameters, so splitting the file means duplicating the `ci`
 block and letting the two drift. One file also means the whole pipeline reads

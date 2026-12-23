@@ -9,6 +9,10 @@ import gh  # noqa: E402
 from fake_github import FakeGitHub, OWNER, SHA_A  # noqa: E402
 
 P = f"repos/{OWNER}/core"
+DISPATCH = f"{P}/actions/workflows/deploy.yml/dispatches"
+DISPATCH_CALL = ('POST repos/{o}/{r}/actions/workflows/{file}/dispatches  body == {"ref": <branch>, '
+                 '"inputs": {"tag": <vX.Y.Z>, "commit": <40 hex>}, "return_run_details": true}  '
+                 "for the slot's own repo, file and branch only")
 
 
 def writer():
@@ -17,14 +21,117 @@ def writer():
     return fake, gh.Writer(fake)
 
 
+def dispatcher():
+    """A Writer built with its one dispatch target: (owner, repo, workflow file, branch)."""
+    fake = FakeGitHub()
+    fake.repo("core")
+    return fake, gh.Writer(fake, target=(OWNER, "core", "deploy.yml", "main"))
+
+
+def dispatch_body(**changes):
+    body = {"ref": "main", "inputs": {"tag": "v1.4.0", "commit": SHA_A},
+            "return_run_details": True}
+    body.update(changes)
+    return body
+
+
+class DispatchTests(unittest.TestCase):
+    def nothing_sent(self, fake, call, *args):
+        with self.assertRaises(gh.Refused) as cm:
+            call(*args)
+        self.assertEqual(fake.requests, [], "a refused call must never reach the transport")
+        return str(cm.exception)
+
+    def test_dispatch_allowed_only_exactly(self):  # T2
+        fake, w = dispatcher()
+        rid = w.dispatch(OWNER, "core", "deploy.yml", "main", "v1.4.0", SHA_A)
+        self.assertEqual(fake.requests, [("POST", DISPATCH, dispatch_body())])
+        self.assertIs(fake.requests[0][2]["return_run_details"], True)
+        self.assertEqual(list(fake.repo("core").runs), [rid])
+
+    def test_dispatch_body_variants_are_refused(self):  # T3
+        fake, w = dispatcher()
+        want = (f"POST {DISPATCH}: dispatch body must be exactly {{ref: main, inputs: "
+                "{tag: vX.Y.Z, commit: <40 hex>}, return_run_details: true}")
+        ok = {"tag": "v1.4.0", "commit": SHA_A}
+        no_details = dispatch_body()
+        del no_details["return_run_details"]
+        variants = {
+            "ref is a tag": dispatch_body(ref="v1.0.0"),
+            "ref is under refs/": dispatch_body(ref="refs/heads/main"),
+            "empty ref": dispatch_body(ref=""),
+            "no inputs": dispatch_body(inputs={}),
+            "only tag": dispatch_body(inputs={"tag": "v1.4.0"}),
+            "third input": dispatch_body(inputs={**ok, "dry_run": "true"}),
+            "tag main": dispatch_body(inputs={**ok, "tag": "main"}),
+            "short commit": dispatch_body(inputs={**ok, "commit": SHA_A[:39]}),
+            "no return_run_details": no_details,
+            "return_run_details false": dispatch_body(return_run_details=False),
+            "return_run_details 1": dispatch_body(return_run_details=1),   # 1 == True
+            "upper-case commit": dispatch_body(inputs={**ok, "commit": "A" * 40}),
+            "tag with a newline": dispatch_body(inputs={**ok, "tag": "v1.4.0\n"}),
+            "commit with a newline": dispatch_body(inputs={**ok, "commit": SHA_A + "\n"}),
+            "extra key": dispatch_body(extra=1),
+        }
+        for name, body in variants.items():
+            with self.subTest(name):
+                fake.requests.clear()   # one variant that gets through must not fail the next
+                self.assertEqual(self.nothing_sent(fake, w.request, "POST", DISPATCH, body), want)
+
+    def test_dispatch_path_and_method_variants_are_not_in_the_allowlist(self):  # T4
+        fake, w = dispatcher()
+        status, _ = w.request("POST", DISPATCH, dispatch_body())  # positive control
+        self.assertEqual(status, 200)
+        fake.requests.clear()
+        for method, path in (
+                ("POST", f"{P}/actions/workflows/123/dispatches"),
+                ("POST", f"{DISPATCH}?x=1"),
+                ("POST", f"{P}/actions/workflows/sub/deploy.yml/dispatches"),
+                ("PUT", DISPATCH)):
+            with self.subTest(f"{method} {path}"):
+                why = self.nothing_sent(fake, w.request, method, path, dispatch_body())
+                self.assertIn("not in the allowlist", why)
+
+    def test_dispatch_is_bound_to_the_clients_target(self):  # T5
+        fake, w = dispatcher()
+        only = f"this client may dispatch only deploy.yml on main in {OWNER}/core"
+        for name, repo, file, branch in (
+                ("another repo", "gateway", "deploy.yml", "main"),
+                ("another file", "core", "release.yml", "main"),
+                ("another branch", "core", "deploy.yml", "develop")):
+            path = f"repos/{OWNER}/{repo}/actions/workflows/{file}/dispatches"
+            with self.subTest(name):
+                why = self.nothing_sent(fake, w.request, "POST", path, dispatch_body(ref=branch))
+                self.assertEqual(why, f"POST {path}: {only}")
+                self.nothing_sent(fake, w.dispatch, OWNER, repo, file, branch, "v1.4.0", SHA_A)
+        with self.subTest("built without a target"):
+            fake, w = writer()
+            self.nothing_sent(fake, w.request, "POST", DISPATCH, dispatch_body())
+            self.nothing_sent(fake, w.dispatch, OWNER, "core", "deploy.yml", "main", "v1.4.0",
+                              SHA_A)
+
+    def test_dispatch_without_run_id_raises(self):  # T6
+        for code, data in ((204, None), (200, {}), (200, {"workflow_run_id": "123"}),
+                           (200, {"workflow_run_id": None})):
+            with self.subTest(f"{code} {data}"):
+                fake, w = dispatcher()
+                fake.repo("core").dispatch_answer = (code, data)
+                with self.assertRaises(gh.GitHubError) as cm:
+                    w.dispatch(OWNER, "core", "deploy.yml", "main", "v1.4.0", SHA_A)
+                self.assertEqual(str(cm.exception),
+                                 f"POST {DISPATCH}: HTTP {code} without a workflow_run_id")
+                self.assertEqual(len(fake.writes()), 1, "never sent again")
+
+
 class AllowlistTests(unittest.TestCase):
-    def test_allowlist_is_exactly_these_three(self):
-        # Adding a fourth write is a deliberate edit to this test. The flow creates NO tags
+    def test_allowlist_is_exactly_these_four(self):  # T1
+        # Adding a fifth write is a deliberate edit to this test. The flow creates NO tags
         # and NO refs: the owner pushes the annotated tag (J1).
         self.assertEqual(gh.ALLOWED_CALLS, (
             "POST repos/{o}/{r}/releases  body.draft is true",
             "PATCH repos/{o}/{r}/releases/{id}  body == {\"draft\": false}",
             "POST repos/{o}/{r}/actions/runs/{id}/rerun-failed-jobs  no body",
+            DISPATCH_CALL,
         ))
 
     def test_rerun_failed_jobs_allowed_only_exactly(self):

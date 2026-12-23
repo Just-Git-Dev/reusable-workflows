@@ -398,6 +398,16 @@ jobs:
       - name: Compile actions/**/*.py
         run: make compile-actions
 
+      # actions/release-source run as shipped against a `gh` stub, and release-live-check.yml's step bodies
+      # against a stubbed gcloud and registry. `!cancelled()`: a red step above must not hide these.
+      - name: Run release-source tests
+        if: ${{ !cancelled() }}
+        run: make release-source
+
+      - name: Run release-live-check tests
+        if: ${{ !cancelled() }}
+        run: make release-live-check
+
   # The real round trip across both Docker image stores: record in one job, upload, verify in the
   # other. ubuntu-24.04 has the classic store, ubuntu-latest (26.04) the containerd store; the
   # second pair is the reverse direction. The same bytes must verify both ways

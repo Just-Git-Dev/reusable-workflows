@@ -52,7 +52,7 @@ ENV_EXPR = ("${{ inputs.github_environment != '' && fromJSON(format('{{\"name\":
 # The page's "For the builder" line.
 DIGEST_EXPR = ("${{ steps.reuse.outputs.digest || steps.verify.outputs.digest || "
                "(!inputs.dry_run && steps.build.outputs.digest) || '' }}")
-NEW_INPUTS = {"github_environment", "reuse_existing_image", "release_tag", "docker_hub_fallback"}
+NEW_INPUTS = {"github_environment", "reuse_existing_image", "release_tag", "docker_hub_fallback", "require_existing_image"}
 # v8.3.0: the two steps docker_hub_fallback adds (docs/deploy-cloud-run.md "When Docker Hub is failing"); both are skipped
 # unless the first Buildx setup failed. tests/run_docker_hub_fallback_tests.py pins their content.
 MIRROR, MIRROR_WARN = ("Set up Buildx from mirror.gcr.io (first setup failed)",
@@ -95,7 +95,8 @@ def ev(expr, inputs, steps=None, gh=None):
     """Evaluate `${{ ... }}` text (one expression, or text with several) to a value (a string if mixed)."""
     steps = Steps(steps or {})
     g = {"ref_name": "main", "sha": "f" * 40, "run_id": "42", "token": "t", "repository": "o/r",
-         "workspace": "/w", "event_name": "push"}
+         "workspace": "/w", "event_name": "push",
+         "event": Ctx({"repository": Ctx({"default_branch": "main"})})}
     g.update(gh or {})
 
     def one(e):
@@ -319,7 +320,7 @@ def case_off():
               sorted(cur_inputs ^ set(b["inputs"])))
         for n in sorted(want_new):
             i = wf_inputs(d).get(n, {})
-            want_def = {"reuse_existing_image": False, "docker_hub_fallback": True}.get(n, "")   # the others default to ''
+            want_def = {"reuse_existing_image": False, "docker_hub_fallback": True, "require_existing_image": False}.get(n, "")   # the others default to ''
             check(f"C1 {wf}: input {n} is optional with the default {str(want_def).lower() if want_def in (True, False) and want_def != '' else repr(want_def)}",
                   not i.get("required") and i.get("default") == want_def and type(i.get("default")) is type(want_def), i)
         outs = (d.get("on") or d.get(True))["workflow_call"].get("outputs") or {}
@@ -365,6 +366,11 @@ def case_off():
                     nw = {k: v for k, v in (n.get("with") or {}).items() if k not in ("name", "overwrite")}
                     ow = {k: v for k, v in (o["with"] or {}).items() if k != "name"}
                     check(f"{lab}: with unchanged but for the artifact name and overwrite", ow == nw, (ow, nw))
+                    continue
+                if f == "with" and o["name"] == "Build & push image":
+                    # the build also writes the revision label; run_release_live_check_tests.py (T64) pins it
+                    nw = {k: v for k, v in (n.get("with") or {}).items() if k != "labels"}
+                    check(f"{lab}: with unchanged but for the labels", o["with"] == nw, (o["with"], nw))
                     continue
                 check(f"{lab}: {f} unchanged", o[f] == n.get(f), (o[f], n.get(f)))
             if o["name"] == RESOLVE:
@@ -546,13 +552,13 @@ def case_refusals():
     check("C4 require_semver still looks at image_tag only (release_tag has its own rule)", r["rc"] == 0, r)
 
 
-def two_tag(over, tags, errs=None, flags=(), dry=False):
+def two_tag(over, tags, errs=None, flags=(), dry=False, gh=None):
     """Run the read step, then the build (as the workflow's own `if:` decides), then the add step."""
     sb = Sandbox(tags=tags, errs=errs, flags=flags)
     inp = inputs_for(BASE_IN, **GOOD, **over, dry_run=dry)
-    ref = sb.run(step_of(DEPLOY, "deploy", RESOLVE), inp)
+    ref = sb.run(step_of(DEPLOY, "deploy", RESOLVE), inp, gh=gh)
     steps = {"ref": ref["outputs"]}
-    rd = sb.run(step_of(DEPLOY, "deploy", REUSE), inp, steps)
+    rd = sb.run(step_of(DEPLOY, "deploy", REUSE), inp, steps, gh)
     res = {"sb": sb, "read": rd, "built": False, "add": None, "digest": ""}
     if rd["rc"] != 0:
         return res
@@ -564,7 +570,7 @@ def two_tag(over, tags, errs=None, flags=(), dry=False):
         res["pushed_tags"] = ref["raw"]
     a = step_of(DEPLOY, "deploy", ADDTAG)
     if truthy(ev(a["if"], inp, steps)):
-        res["add"] = sb.run(a, inp, steps)
+        res["add"] = sb.run(a, inp, steps, gh)
     res["steps"] = steps
     return res
 
@@ -864,9 +870,55 @@ def case_dbjob():
               r["rc"] == 0 and any(l.startswith(want) for l in r["calls"].splitlines()), r)
 
 
+def case_require_existing():
+    """T71 to T73: require_existing_image (plans/2026-12-23-release-publish-starts-deploy.md, "Q7 answered stop")."""
+    # the branch in the text is the repo's default branch (build decision B5)
+    for label, rel, branch in (("release_tag not given", "", "main"), ("release_tag absent", REL, "main"),
+                               ("the default branch is trunk", REL, "trunk")):
+        stop = (f"::error::image_tag {IMG} is not in the registry and require_existing_image is set. Nothing was "
+                "built and nothing was written. If a push run of this commit exists and is less than 30 days old, "
+                f"re-run it. Otherwise put a new commit on {branch}, for example a revert, let it build there, "
+                "and release that.")
+        r = two_tag({"require_existing_image": True, "release_tag": rel}, {},
+                    gh={"event": Ctx({"repository": Ctx({"default_branch": branch})})})
+        rd = r["read"]
+        check(f"T71 {label}: a missing image_tag stops the run, exit 1", rd["rc"] == 1, rd)
+        check(f"T71 {label}: ... with the plan's text", stop in rd["out"].splitlines(), rd["out"])
+        calls = rd["calls"].splitlines()
+        check(f"T71 {label}: the registry saw reads only ({len(calls)} calls)",
+              bool(calls) and all(" describe " in c for c in calls), calls)
+        check(f"T71 {label}: no reuse output", "reuse" not in rd["outputs"], rd["outputs"])
+
+    r = two_tag({"require_existing_image": True, "release_tag": REL}, {IMG: D1})
+    check("T72 switch on, image_tag present: reused, not built",
+          r["read"]["rc"] == 0 and r["read"]["outputs"].get("reuse") == "true" and not r["built"], r["read"])
+    check("T72 switch on, image_tag present: the release tag is added to that digest",
+          r["add"] is not None and r["add"]["rc"] == 0 and r["sb"].tag(REL) == D1, r["add"])
+    r = two_tag({}, {})
+    check("T72 switch off (the default): a missing image is built, as today",
+          r["read"]["rc"] == 0 and r["built"], r["read"])
+    gi = wf_inputs(DEPLOY).get("require_existing_image", {})
+    check("T72 require_existing_image is an optional boolean with default false",
+          gi.get("type") == "boolean" and not gi.get("required") and gi.get("default") is False, gi)
+    r = two_tag({"require_existing_image": True}, {}, errs={IMG: "ERROR: HTTP 500"})
+    check("T72 a read that fails for another reason stops with today's text",
+          r["read"]["rc"] == 1
+          and f'could not read tag {IMG} (not a "not found" answer). Nothing was written.' in r["read"]["out"],
+          r["read"])
+
+    s = step_of(DEPLOY, "deploy", RESOLVE)
+    r = Sandbox().run(s, inputs_for(BASE_IN, require_existing_image=True, build_only=True, service="",
+                                    also_tag_latest=False))
+    check("T73 the switch without reuse_existing_image: exit 1", r["rc"] == 1, r)
+    check("T73 ... with the plan's text",
+          "::error::require_existing_image needs reuse_existing_image: true" in r["out"], r["out"])
+    check("T73 ... before any sign-in (nothing was called, and the step is before the login)",
+          r["rc"] == 1 and r["calls"] == "" and ordered(RESOLVE, LOGIN), r)
+
+
 def main():
     for c in (case_off, case_environment, case_label, case_refusals, case_two_tags, case_released_tag_guards, case_digest,
-              case_concurrency, case_example, case_dbjob):
+              case_concurrency, case_example, case_dbjob, case_require_existing):
         c()
     print(f"{RAN} checks, {len(FAILURES)} failed")
     if FAILURES:

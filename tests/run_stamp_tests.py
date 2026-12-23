@@ -220,9 +220,9 @@ def test_repo_is_internally_consistent():
     check("repo: one version across the tree", sorted(report.versions), [report.version])
     # Hand-maintained on purpose: deriving it from the same scan would make the
     # assertion a tautology. Bump it when a reusable is ADDED (28 as of
-    # service-alerts, 2026-09-23; 48 with env-up, cloud-run-domain-mapping, ensure-turnstile; 50 with bootstrap-pubsub, ensure-firebase-auth, 2026-12-17) — if it fails without one being added,
+    # service-alerts, 2026-09-23; 48 with env-up, cloud-run-domain-mapping, ensure-turnstile; 50 with bootstrap-pubsub, ensure-firebase-auth, 2026-12-17; 51 with release-live-check, 2026-12-23) — if it fails without one being added,
     # a workflow has silently stopped being stamped, which is the point.
-    check("repo: stamped 50 reusables", len(report.stamps), 50)
+    check("repo: stamped 51 reusables", len(report.stamps), 51)
 
 
 def test_scan_flags_a_stale_pin(tmp_check=True):
@@ -1111,6 +1111,8 @@ CHECKOUT_READ_ALLOWED = {
     (_RF + "test_ci_verdict.py", "docs/"): _FIXTURE,
     (_RF + "test_config_options.py", ".github/workflows"): _FIXTURE,
     (_RF + "test_config_options.py", "docs/"): _FIXTURE,
+    (_RF + "test_deploy_start.py", ".github/workflows"): _FIXTURE,
+    (_RF + "test_deploy_start.py", "deploy-cloud-run.yml"): _FIXTURE,
     (_RF + "test_flow_commands.py", ".github/workflows"): _FIXTURE,
     (_RF + "test_guard.py", ".github/workflows"): _FIXTURE,
     (_RF + "test_manifest.py", ".github/workflows"): _FIXTURE,

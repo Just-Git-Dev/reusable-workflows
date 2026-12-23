@@ -51,6 +51,13 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
       Deploy run until it completes, bounded by the job's 55-min timeout and the App token's 60-min life;
       document that a release tag commit must not be path-ignored by Tests. Size S-M.
 
+- [ ] **Release mode still says `not published` when the answer to the publish `PATCH` is lost**, though the Release may be public; dispatch mode reads the Release first. (`actions/release-flow/releaseflow/publish.py`)
+- [ ] **`pages` and `download` services cannot use dispatch mode** (C4): the live check exists for Cloud Run only, so they cannot move their deploy to a main-only Environment. (`actions/release-flow/releaseflow/config.py`, `.github/workflows/release-live-check.yml`)
+- [ ] **No live check for a GKE image service**, so it cannot use dispatch mode, and nothing refuses it before its deploy. (`.github/workflows/release-live-check.yml`)
+- [ ] **A re-run in dispatch mode finishes one service only**: a re-run that could also publish the later drafts would save a new release PR and a red run. (`actions/release-flow/releaseflow/publish.py`, `.github/workflows/release-publish.yml`)
+- [ ] **`promote-image` and `rollback-service` cannot run in a GitHub Environment**: add the input `github_environment` to both, and a digest output to `promote-image`. (`.github/workflows/promote-image.yml`, `.github/workflows/rollback-service.yml`)
+- [ ] **No rollback to an existing revision inside an Environment**: `rollback-service`'s second mode moves traffic back together with the revision's settings, and `deploy-cloud-run` does not offer it. (`.github/workflows/rollback-service.yml`)
+
 ## Ready — secrets and access workflows
 
 - [ ] `scripts/deploy_env_lint.py` — rule-7 lint/deploy parity is partial: the PR lint reads only

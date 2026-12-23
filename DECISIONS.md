@@ -2,8 +2,9 @@
 
 ## Index
 
-219 entries total — 85 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+220 entries total — 86 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-23` — [release-publish can start the deploy on main itself, and a re-run may finish it (dispatch mode, minor)](#2026-12-23--release-publish-can-start-the-deploy-on-main-itself-and-a-re-run-may-finish-it-dispatch-mode-minor)
 - `2026-12-22` — [The alerts, dashboard, metrics and backup workflows get the optional environment input (minor)](#2026-12-22--the-alerts-dashboard-metrics-and-backup-workflows-get-the-optional-environment-input-minor)
 - `2026-12-22` — [Test sign-in accounts: a standard kind in the register (phase 1, minor)](#2026-12-22--test-sign-in-accounts-a-standard-kind-in-the-register-phase-1-minor)
 - `2026-12-19` — [bootstrap-pubsub: a dead-letter subscription was refused because the run's own account may not publish to the dead-letter topic (RCA, minor)](#2026-12-19--bootstrap-pubsub-a-dead-letter-subscription-was-refused-because-the-runs-own-account-may-not-publish-to-the-dead-letter-topic-rca-minor)
@@ -223,6 +224,24 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-23 — release-publish can start the deploy on main itself, and a re-run may finish it (dispatch mode, minor)
+
+Plan: `plans/2026-12-23-release-publish-starts-deploy.md`. Built for the coming minor release. No release is cut by this entry.
+
+- **Why.** The owner decided (answer N10 of `plans/2026-12-22-service-accounts.md`) that a production Environment allows `main` only. A run started by `release: published` is on the tag ref, so such an Environment would refuse it after the Release is already public.
+- **What.** A per-service opt-in, the object form of `deploy_workflow` with `start: dispatch`. `release-publish` publishes, starts the deploy on the base branch and follows exactly the run it started. The deploy run calls two new pieces of this repo: `actions/release-source` (the tag is the commit it was started for, on `main`, before any sign-in) and `release-live-check.yml` (the image was built from that commit; the serving revision runs it). Images built by `deploy-cloud-run` get the label `org.opencontainers.image.revision`. Release mode, the string form, is unchanged.
+- **The second input.** N10 names the tag as the input; the call carries the tag and the commit, so the run is bound to the manifest's commit, not only to a tag name.
+- **A warning, not a refusal.** A service in the string form whose deploy workflow no longer starts on the release event gets a plan-stage warning (Q2W). Refusing would be a new refusal for a caller who changed nothing, which is a major here.
+- **Supersedes** the write allowlist of exactly three calls, from [the 2026-10-13 `release-flow` entry](DECISIONS-ARCHIVE.md#2026-10-13--release-flow-the-proven-multi-repo-release-flow-shared--cli-action-four-workflows-publish-in-per-service-slots): a fourth, the dispatch, bound to the slot's repo, file and branch and to an exact body. Its reason still holds: no tag, no ref, no delete, and H9 (the root never dispatches a dry run) still holds because the body carries only `tag` and `commit`.
+- **Narrows** "a re-run never publishes" (the re-run refusal of the same 2026-10-13 entry): it still never sends the publish, but in dispatch mode it may start the deploy of a public Release that has no run. The publish is no longer the start, so a gap between the two needs a way out.
+- **Cut from the design.** A second look for another deploy after the deploy run: with the triggers read from the right copies it could only fire on a misreading, and its reads could pass the shared deadline.
+- **Rejected.** Dispatch before publish (a deployed version could stay a draft, and `not published` would stop meaning that nothing happened). A documented snippet instead of the shared action (copies drift, a wrong copy fails open, its refusals cannot be tested). One live check after the deploy only (a wrong image would be found after production changed). Reading the latest ready revision (passes with the old commit live after a rollback that pins traffic). A proof through the Deployments list (needs a new permission, so a major, and it is the workflow's own claim). `promote-image` and `rollback-service` for the label and the rollback (neither can run in an Environment).
+- **Owner decisions, 2026-12-23.** The build is approved. When an old release's image is no longer in the registry, the owner chose stop over build it again: `deploy-cloud-run` gets the optional input `require_existing_image`, default off, because an old version name on a new, untested build in an incident would go unnoticed. The cost: going back further than the kept releases takes a revert and a release. Still open, and not needed for the first service that moves: what a release gate may sign in with once the account is narrowed, and whether services report their commit at the health URL. Releasing needs the owner's separate word.
+- **Two trials, run 2026-12-23 on the build branch, both passed.** A dispatch with `return_run_details` answered HTTP 200 with `workflow_run_id` (a person's token; GitHub also sent `Deprecation` and `Sunset: 2028-03-10` headers for API version 2022-11-28). "Re-run failed jobs" re-ran the failed and the cancelled job, could download the artifact of attempt 1, and the default jobs list of attempt 2 still held the jobs that were not run again, so no `filter=all`. Not covered: a start with an App installation token.
+- **Limits.** Only `image` services on Cloud Run can move. A writer of a service repo who changes its deploy workflow on `main` on purpose can get past the checks. Nothing here is proven against a live service.
+- **For the release notes.** New images carry the revision label, and it wins over a `LABEL` of the same name in a consumer's own Dockerfile (Docker's rule, not tried here).
+- **Semver.** Minor: no new required input, no changed default, no new permission.
 
 ## 2026-12-22 — The alerts, dashboard, metrics and backup workflows get the optional environment input (minor)
 

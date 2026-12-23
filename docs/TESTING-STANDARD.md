@@ -516,7 +516,9 @@ Traps in this flow:
 
 - **A Release created with a workflow's default `GITHUB_TOKEN` does not start other
   workflows.** Create Releases with a GitHub App token. Before relying on it, prove once
-  that an App-created Release starts the service's `release: published` workflow.
+  that an App-created Release starts the service's `release: published` workflow. For a service whose
+  deploy the release starts itself on the base branch (`"start": "dispatch"`), prove instead that the
+  App's token can start that workflow there.
 - **The permission that creates Releases also allows pushing.** `contents: write` is the
   narrowest permission that can create a Release. So "the root repo never pushes" must be
   enforced: use rulesets on each service repo that let only humans push to `main` or create

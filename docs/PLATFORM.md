@@ -185,6 +185,8 @@ full input/secret contract. Grant `id-token: write` for any WIF workflow. Cross-
 - **[`deploy-gke-service`](deploy-gke-service.md)** — build → push → roll a **GKE** workload (kubectl/helm). Keys: `gar_repo`, `image_name`, `wif_provider`, `service_account`, `cluster_*`, `namespace`, `svc_name`. *Auth: WIF.* Config/secret **values** are managed separately (`manage-config-secrets`).
 - **[`promote-image`](promote-image.md)** — server-side **retag** (`:<sha>`→`:vX.Y.Z`, no rebuild) then optionally roll. Keys: `gcp_region`, `gar_project`, `gar_repo`, `image_name`, `source_tag`, `deploy_target`. *Auth: WIF preferred; key-based fallback.* The forward-only prod path — **not** for rollbacks.
 - **[`rollback-service`](rollback-service.md)** — roll a service **back** onto a prior image (tag/digest, no rebuild). Keys: `deploy_target` + exactly one of `rollback_tag`/`rollback_digest`. *Auth: WIF preferred.* Outside the promote flow; pass `commit_sha` so forward-only stays accurate.
+- **[`release-source`](release-source.md)** (composite action) — first job of a deploy started on the base branch with a `tag` and `commit` input: refuses anything that is not that release, or a build of the base branch. *Auth: the job's `GITHUB_TOKEN`, read only.*
+- **[`release-live-check`](release-live-check.md)** — prove that the image being deployed, and the one the **Cloud Run** service runs, is the image of the release commit. Called twice. *Auth: WIF, reads only.*
 - **[`deploy-cluster-keyed`](deploy-cluster-keyed.md)** — **key-based**, multi-cloud (GKE/EKS/AKS/kubeconfig) + multi-registry (GAR/ECR/ACR/GHCR/…). *Auth: stored `cluster_credentials` (+ optional `registry_credentials`).* Use **only** when keyless isn't possible; rotate those keys.
 - **[`deploy-cloudflare-pages`](deploy-cloudflare-pages.md)** — build a static site → Cloudflare Pages. Keys: `project_name`, `account_id`. *Secret: `cloudflare_api_token`* (§4). Skips bot-authored pushes.
 
@@ -256,6 +258,11 @@ jobs:
       source_tag: ${{ github.sha }}
       deploy_target: cloud-run
 ```
+
+The `prod` job above runs on a tag push. A production job started on the base branch with a tag input
+instead uses `if: github.event_name == 'workflow_dispatch'`, `inputs.tag` for the version and the
+commit from [release-source](release-source.md), never `github.ref_name` or `github.sha`. There
+`promote-image` cannot be used where the account accepts a GitHub Environment only.
 
 Plus scheduled ops (each is `workflow_call`, so **you** own the `schedule`): `neon-backup`
 nightly, `cleanup-gar-images` weekly (`dry_run` first), `bootstrap-alerts` on push to

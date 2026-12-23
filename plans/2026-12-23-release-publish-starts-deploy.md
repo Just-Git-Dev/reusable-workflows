@@ -481,7 +481,7 @@ The ids have holes on purpose: C2, C3, D4, D5 and N4 were cut or merged in revis
 | P3 | plan | `<repo>: <file> on <branch> does not build run-name from inputs.tag (the title must be "<deploy_run_name>")` | exit 1 | T42 |
 | P4 | plan, publish | `<repo>: run <id> of <file> already ran on the tag ref <tag> (event <event>); a repo in dispatch mode must not start its deploy from a tag` | exit 1; `not published` | T43, T22 |
 | P5 | plan | `<repo>: cannot read <path> at <ref> (HTTP <n>)` or `... is not valid YAML` | exit 1 | T44 |
-| P6 | plan | `<repo>: <file> on <branch> does not run actions/release-source with inputs.tag and inputs.commit`; `... job <job> can sign in but does not need job <source job>, directly or through other jobs` (a job can sign in with `id-token: write` at its own level, inherited from the workflow, or through `write-all`); `... release-live-check.yml must be called twice with inputs.commit: once without a service, and once with a service by a job that needs the first call, directly or through other jobs`; `... has a push trigger, and job <job> would run on a push: every job except <source job> and a call of deploy-cloud-run.yml with build_only: true needs if: <source job>.outputs.mode == 'release'`; `... has a push trigger that can fire for a tag` | exit 1 | T45, T69, T70 |
+| P6 | plan | `<repo>: <file> on <branch> does not run actions/release-source with inputs.tag and inputs.commit`; `... job <job> can sign in but does not need job <source job>, directly or through other jobs` (a job can sign in with `id-token: write` at its own level, inherited from the workflow, or through `write-all`); `... release-live-check.yml must be called twice with inputs.commit: once without a service, and once with a service by a job that needs the first call, directly or through other jobs`; `... has a push trigger, and job <job> would run on a push: every job except <source job> and a call of deploy-cloud-run.yml with build_only: true needs if: needs.<source job>.outputs.mode == 'release'`; `... has a push trigger that can fire for a tag` | exit 1 | T45, T69, T70 |
 | P7 | plan | `<repo>: <other file> at <sha8\|branch> starts on <event> and calls <file>; publishing would start a second deploy` | exit 1 | T46, T40 |
 | P8 | plan | `<repo>: base_branch <branch> is not the repo's default branch <default>; GitHub starts a workflow by hand only when its file is on the default branch` | exit 1 | T47 |
 | P9 | plan | `<repo>: <file> is <state>, not active` | exit 1 | T48 |
@@ -494,7 +494,7 @@ The ids have holes on purpose: C2, C3, D4, D5 and N4 were cut or merged in revis
 | D3 | publish | `run <id> is not the deploy of <tag> from <branch>: event=<e>, branch=<b>, title=<t>` | `published-deploy-failed` | T17, T18 |
 | D6 | publish | `run <id> ended green but holds no successful job 'live-commit <sha>' (found: <names or none>): the deploy run did not prove that the live revision runs the image of this commit` | `published-deploy-failed` | T24 |
 | D7 | publish, only with `commit.path` | `the service reports commit <value> at <url> after <n> tries; release <tag> is commit <sha>` | `published-deploy-failed` | T25 |
-| RR1 | re-run | `<n> runs of <file> were started on <branch> since <tag> was published (<ids>); none was started now. Check them; start the deploy by hand only if none is for <tag>.` | `published-deploy-failed` | T34 |
+| RR1 | re-run | `<n> run(s) of <file> were started on <branch> since <tag> was published (<ids>); none was started now. Check them; start the deploy by hand only if none is for <tag>.` | `published-deploy-failed` | T34 |
 | RR2 | re-run | `release <higher> of <repo> is public and newer than <tag>; starting <tag> now would put an older version live. Nothing was started.` | `published-deploy-failed` | T37 |
 | S1 | action, on a `workflow_dispatch` run | `tag '<x>' is not vX.Y.Z`; `commit '<x>' is not a 40-character sha` | exit 1 | T53 |
 | S2 | action | `this run is on '<ref>'; a release deploy starts from refs/heads/<branch>` | exit 1 | T54 |
@@ -1704,6 +1704,28 @@ Counts after revision 7, recounted in section 7: 14 units (U1 to U14), 70 red te
 3 guards (G1 to G3), seven refusals of the action (S1 to S7), ten contract items, six things told,
 three questions. Only if the owner chooses "stop" in Q7: 16 units and 73 tests (T71 to T73).
 Section 1 has 40 lines.
+
+### Build decisions (2026-12-23, coordinating session): gaps the authors and the two reviews of waves 1 to 2b found
+
+These fill in what the sections above left open. Where a text above is shorter, this one counts.
+
+| id | decided |
+|---|---|
+| B1 | `release-flow deploy-start <manifest> --config C --allowed A`, with `RELEASE_FLOW_READ_TOKEN`, like its sibling commands |
+| B2 | the write client is `gh.Writer(transport, target=(owner, repo, file, branch))`; `dispatch(owner, repo, file, branch, tag, commit)` returns the run id; without a target every dispatch is `Refused`. An all-digit file part is not in the allowlist |
+| B3 | `Service.deploy_workflow` stays the file name; new fields `start` (`dispatch` or `release`) and `commit_path` (None or the dotted path) |
+| B4 | inputs of `release-live-check.yml`: `commit`, `image_digest`, `image_path` (`<region>-docker.pkg.dev/<project>/<repo>/<name>`), `service` (empty for the image-only call), `gcp_project`, `gcp_region`, `service_account`, `wif_provider`, `github_environment`. The job names its Environment with the same expression as `deploy-cloud-run.yml`, holds `id-token: write` and `contents: read` only, and signs in before the first read. It reads the manifest and the config through the registry's HTTP API |
+| B5 | "`<branch>`" in the action (S2, S5, S7) and in the stop text of `require_existing_image` is the repo's default branch, `github.event.repository.default_branch`. P8 already demands that `base_branch` is that branch. No new input |
+| B6 | the texts that began with "...", in full. P2: `<repo>: <file> on <branch> requires the workflow_dispatch input '<name>'; release-publish sends only tag and commit`. P5: `<repo>: <path> at <ref> is not valid YAML`. P6: `<repo>: <file> on <branch>: job <job> can sign in but does not need job <source job>, directly or through other jobs`; `<repo>: <file> on <branch>: release-live-check.yml must be called twice with inputs.commit: once without a service, and once with a service by a job that needs the first call, directly or through other jobs`; `<repo>: <file> on <branch> has a push trigger, and job <job> would run on a push: every job except <source job> and a call of deploy-cloud-run.yml with build_only: true needs if: needs.<source job>.outputs.mode == 'release'`; `<repo>: <file> on <branch> has a push trigger that can fire for a tag`. L1: `<service> does not serve all traffic from one revision`. L2: `image <ref> carries no org.opencontainers.image.revision label` |
+| B7 | `<ref>` in P5 is the branch name, or the first 8 characters of the commit. `<repo>` in every text is the short name. D3 values are unquoted. Lists of names or ids are joined with ", " |
+| B8 | P6 reads `needs.<source job>.outputs.mode` (the text above left out `needs.`). RR1 begins `<n> run(s) of <file> were started` |
+| B9 | D1 for any 4xx without a hint (401, 429, ...) ends after the code: `POST <path>: HTTP 429`. It is `published-not-started` with N1 like the others, never a traceback |
+| B10 | the PATCH, in dispatch mode: no answer at all AND an HTTP 5xx both count as "got no answer" (section 3.7, N3); an HTTP 4xx stays `not published` with today's text, and nothing is dispatched |
+| B11 | an `image_digest` that is not `sha256:` and 64 hex characters fails before any registry read, with L3: `could not read the image (image_digest '<x>' is not sha256:<64 hex>): not proven, so not live` |
+| B12 | the branch check of the action passes only for the compare results that mean "on the branch"; any other or empty result is S5, and a failed read stops the run with its HTTP status |
+| B13 | a push trigger that can fire for a tag is every one without `branches`: `on: push`, `push:` empty, `paths` only, or `tags` (P6 for the deploy file, P7 for another file) |
+| B14 | a workflow file is parsed so that a bare `on:` is the trigger key (YAML 1.1 reads it as true) |
+| B15 | the pages say "since v8.7.0". U12 completes `docs/release-live-check.md` and `docs/release-source.md` with the input names, the example lines and the exact cloud permissions |
 
 ### The two trials of section 8 step 0, run on 2026-12-23 on the build branch: both passed
 

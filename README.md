@@ -66,6 +66,7 @@ Composite actions under `actions/`, used as a **step** (`uses: Just-Git-Dev/reus
 | Action | Purpose |
 |---|---|
 | [`preconditions`](docs/preconditions.md) | Run-time helper of the [workflow contract](docs/workflow-contract.md): after a login, asks Google whether the identity holds the permissions the workflow's contract lists, and warns or stops before anything is written. No workflow uses it yet |
+| [`release-source`](docs/release-source.md) | **Read-only** first job of a deploy workflow that the release flow starts on the base branch: before any sign-in, the tag exists, is annotated, is the `commit` it was started for and is on the base branch. A push to the base branch is a build run. Fails closed |
 | [`check-release-gate`](docs/check-release-gate.md) | **Read-only** root-release gate: for each service, the tag still points at the listed commit and the newest GitHub Actions `release-gate` check on it succeeded. It never waits and reports every service before failing |
 | [`ci-verdict`](docs/ci-verdict.md) | **Read-only**, for a service's `release-gate`: did CI already pass on this exact code (same commit, or a PR head with the identical git tree)? Outputs `reuse`, so the gate skips only the steps it marks as CI duplicates. Any doubt means `reuse=false` and the full suite runs |
 | [`image-identity`](docs/image-identity.md) | Proves a smoke job tests exactly what the pull job pulled, even across runner images: `record` saves the images into one tarball and reads each config digest from its own `manifest.json`; `verify` re-hashes, loads and checks every ref. Never uses the store-dependent `docker image inspect .Id`. Fails closed |
@@ -75,6 +76,7 @@ Composite actions under `actions/`, used as a **step** (`uses: Just-Git-Dev/reus
 | [`release-plan`](docs/release-plan.md) | Release flow stage 2: merge guard, CLI self-test, plan, validate, CI-green, resolve, contract states, service gates. Read-only |
 | [`release-drafts`](docs/release-drafts.md) | Release flow stage 3: one draft Release per listed service. The first write; none in a rehearsal |
 | [`release-publish`](docs/release-publish.md) | Release flow stage 4: publish each draft in order (six slots), prove each deploy live, then report |
+| [`release-live-check.yml`](docs/release-live-check.md) | Called twice by a service's own deploy workflow that the release flow starts on the base branch (dispatch mode): proves the image was built from the release's commit and, after the deploy, that the one revision serving all traffic runs that image. Signs in; sends reads only. Cloud Run only |
 | [`roll-k8s-workload`](docs/roll-k8s-workload.md) | Roll a **Kubernetes workload** to a new image and **wait for the rollout**; it checks the workload still holds this run's image before it reports success. kubectl: if the new pods do not come up, the run goes red and the earlier version is put back. Helm: waits, goes red, prints the exact `helm rollback` command. Called by the four deploy and rollback workflows that roll a cluster workload |
 
 ### API contracts

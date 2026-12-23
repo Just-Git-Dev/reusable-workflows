@@ -19,6 +19,11 @@ rebuild that could drift.
 
 For the build-and-deploy step itself, use `deploy-cloud-run` / `deploy-gke-service`.
 
+> **This workflow cannot run in a GitHub Environment.** It has no `github_environment` input (its
+> `environment` input is only the label of a Deployment record). So it is not for a job whose sign-in
+> account accepts an Environment only. Use
+> [deploy-cloud-run](deploy-cloud-run.md#a-release-deploy-started-on-the-base-branch) there.
+
 ## Inputs
 
 | Name | Default | Notes |
@@ -190,6 +195,16 @@ jobs:
     secrets:
       registry_credentials: ${{ secrets.PROD_DEPLOY_KEY }}
       cluster_credentials: ${{ secrets.PROD_DEPLOY_KEY }}
+```
+
+**Started on the base branch with a tag input**, `github.sha` and `github.ref_name` are the branch head
+and the branch name. Check the inputs with [release-source](release-source.md) in a first job named
+`source`, give this job `needs: source`, and pass the values of the release instead:
+
+```yaml
+      source_tag: ${{ needs.source.outputs.commit }}
+      target_tag: ${{ inputs.tag }}     # without it the branch name is used
+      app_version: ${{ inputs.tag }}
 ```
 
 ## Dry run

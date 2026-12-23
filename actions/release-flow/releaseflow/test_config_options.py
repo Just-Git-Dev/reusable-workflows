@@ -136,6 +136,67 @@ class DownloadKindTests(unittest.TestCase):
         bad(self, d, "service web", "download")
 
 
+def with_workflow(repo, value, *extra):
+    d = cfg_dict()
+    d["services"].extend(copy.deepcopy(list(extra)))
+    svc(d, repo)["deploy_workflow"] = value
+    return d
+
+
+DISPATCH = {"file": "deploy.yml", "start": "dispatch"}
+
+
+class DeployWorkflowFormTests(unittest.TestCase):
+    def loaded(self, d, repo):
+        """The service, checked to carry how its deploy starts (`start`, `commit_path`)."""
+        s = config.from_dict(d).service(repo)
+        for name in ("start", "commit_path"):
+            self.assertTrue(hasattr(s, name), f"Service has no field {name!r}")
+        return s
+
+    def test_string_form_means_release(self):  # T7
+        s = self.loaded(with_workflow("core", "ship.yml"), "core")
+        self.assertEqual(s.deploy_workflow, "ship.yml")
+        self.assertNotEqual(s.start, "dispatch")
+        self.assertIsNone(s.commit_path)
+
+    def test_object_form_dispatch_is_accepted(self):  # T8
+        for commit, want in ((None, None), ({"path": "data.commit"}, "data.commit")):
+            with self.subTest(commit=commit):
+                value = dict(DISPATCH, **({"commit": commit} if commit else {}))
+                d = with_workflow("core", value)
+                s = self.loaded(d, "core")
+                self.assertEqual((s.deploy_workflow, s.start, s.commit_path),
+                                 ("deploy.yml", "dispatch", want))
+                self.assertNotEqual(self.loaded(d, "gateway").start, "dispatch")
+
+    def test_object_form_refusals(self):  # T9
+        for name, value in (
+                ("unknown key", {**DISPATCH, "ref": "main"}),
+                ("another start", {**DISPATCH, "start": "tag"}),
+                ("start release", {**DISPATCH, "start": "release"}),
+                ("no start", {"file": "deploy.yml"}),
+                ("no file", {"start": "dispatch"}),
+                ("a list", ["deploy.yml"]),
+                ("commit with another key", {**DISPATCH, "commit": {"path": "a", "expect": "b"}})):
+            with self.subTest(name):
+                with self.assertRaises(config.ConfigError) as cm:
+                    config.from_dict(with_workflow("core", value))
+                self.assertEqual(
+                    str(cm.exception),
+                    "service core: deploy_workflow must be a file name or "
+                    f"{{file, start: dispatch[, commit: {{path}}]}}, got {value!r}")
+
+    def test_only_image_services_can_dispatch(self):  # T10
+        for repo, kind, extra in (("web", "pages", ()), ("desktop", "download", (DOWNLOAD,))):
+            with self.subTest(kind):
+                with self.assertRaises(config.ConfigError) as cm:
+                    config.from_dict(with_workflow(repo, dict(DISPATCH), *extra))
+                self.assertEqual(str(cm.exception),
+                                 f"service {repo}: only an image service can use start dispatch "
+                                 f"in this release, not {kind}")
+
+
 class GarRegistryTests(unittest.TestCase):
     def test_not_required_without_image_services(self):
         d = cfg_dict()
