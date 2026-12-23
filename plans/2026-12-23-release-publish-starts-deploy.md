@@ -70,7 +70,8 @@ names the Environment (N10 steps 1 and 2); then a rehearsal (a release run that 
 and one real release as the proof. (4) Its other service and the second project. (5) Only after one
 good release per repo: the accounts are narrowed, then tags leave the Environment's rule.
 
-**From you.** The build is NOT approved; your explicit go-ahead starts it. It covers the 14 units, the
+**From you.** The build was approved on 2026-12-23, with Q7 answered "stop" (16 units and 73 tests in
+all, section 9). The approval covers the units, the
 two trials, a new kind of write (the release token starts a deploy workflow in a service repo, under
 a permission it already asks for) and one new shared workflow that signs in, read only, as the
 service's release account. Section 9: six things you are told and three questions. With the go-ahead:
@@ -1227,7 +1228,12 @@ run never does.
 
 ## 9. What the owner is told, and what he is asked
 
-**The build has NOT been approved. The owner's explicit go-ahead starts it.** The go-ahead covers:
+**ANSWERED by the owner, 2026-12-23: the build is approved ("go ahead"), and Q7 is answered B, stop.**
+So the build is 16 units and 73 tests: U15, U16 and T71 to T73 are in scope, and every place that says
+"only if the owner chooses stop" now applies. Q5 and Q6 stay open and are not needed for the pilot.
+Releasing this repo afterwards still needs the owner's separate word.
+
+The go-ahead covers:
 the 14 units and 70 tests of section 7; the two trials of section 8 step 0, which start one CI run and
 one throwaway workflow on a side branch of this repo; a new kind of write for the release token,
 which starts a deploy workflow in a service repo under the "Actions: write" permission it already

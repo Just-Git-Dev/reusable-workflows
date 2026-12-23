@@ -1821,6 +1821,20 @@ named the risk under option A.
   the owner did not choose.
 - Recommendation: A, as answered, if P-live-3 passes. If Google or the provisioning identity
   refuses the set as a member, come back to the owner; do not fall back to B silently.
+- **ANSWERED by the owner, 2026-12-23: only the accounts a service runs as, and the project root
+  gives the rights itself.** When a service is added through the register, its runtime account gets
+  telemetry and quota in the same run. A custom account gets them only when its register entry asks
+  for them. Testers, deployers and fixed job accounts get nothing. No central run is needed for a new
+  service. This replaces answer 15a.1 for the two fixed rights (the bind to every account of the
+  project is not built); the short central list for any other project-wide right stays.
+- What it needs, to be designed in 5b before any build: `repo-admin` cannot change project access
+  today (`ACCESS:bootstrap/roles/org/repoAdmin.yaml` holds no project policy permission). One central
+  change per project gives it that right, limited by an IAM condition to exactly these two roles, the
+  form the fleet provisioner already uses for its own grant. The condition limits the role and not
+  who receives it, so a writer of the root repo could give the two rights to any identity: the
+  weekly read-back must compare the holders with the register. The engine's audit must expect these
+  binds on project-made accounts. P-live-3 becomes: `repo-admin` can bind the two roles and is
+  refused a third.
 
 **N2. A special right is asked as a role with exactly the permissions needed, but the example is a
 predefined admin role (blocks the first `special` line).** Example: a runtime account holds the
