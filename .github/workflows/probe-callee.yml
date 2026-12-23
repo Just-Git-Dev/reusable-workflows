@@ -1,0 +1,31 @@
+name: Probe callee (throwaway)
+
+# THROWAWAY, never merged: the called half of probe-rerun.yml.
+
+on:
+  workflow_call:
+    inputs:
+      label:
+        description: 'Text put into the job name.'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
+  # the tag. A called workflow cannot discover its own ref at runtime.
+  WORKFLOW_VERSION: v8.6.0
+
+jobs:
+  named:
+    name: live-commit ${{ inputs.label }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo ok
