@@ -45,7 +45,7 @@ on:
 
 jobs:
   build:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.6.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.7.0
     with:
       build_only: true
       image_tag: ${{ github.sha }}   # the promotion source
@@ -189,7 +189,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.6.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.7.0
     with:
       gcp_project: <consumer-C-project-id>
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}
@@ -454,7 +454,7 @@ jobs:
       contents: read
       id-token: write
       deployments: write     # the called job asks for it on every run, so the caller must allow it
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.6.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.7.0
     with:
       build_only: true
       reuse_existing_image: true
@@ -476,7 +476,7 @@ jobs:
       contents: read
       id-token: write
       deployments: write
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.6.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.7.0
     with:
       image: asia-southeast1-docker.pkg.dev/my-project-registry/backend/api@${{ needs.build.outputs.image_digest }}
       github_environment: stage

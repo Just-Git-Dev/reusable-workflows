@@ -208,7 +208,7 @@ concurrency:
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
-  WORKFLOW_VERSION: v8.6.0
+  WORKFLOW_VERSION: v8.7.0
 
 
 jobs:
@@ -249,7 +249,7 @@ jobs:
 
       - name: Sync keys into the bundle
         id: sync
-        uses: Just-Git-Dev/reusable-workflows/actions/sync-bundle-key@bbd0df0ee2adee5a4ae3ef4897d970b7a05eeaeb  # v8.6.0
+        uses: Just-Git-Dev/reusable-workflows/actions/sync-bundle-key@327aa28da055746d3c06fbf3bf6333e82ba15f51  # v8.7.0
         with:
           # Reason: the action picks `payload_json` (or the keys named in secret_keys_file) out of
           # the job's secrets, and a key name cannot be a static `secrets.NAME`.
