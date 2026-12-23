@@ -166,17 +166,16 @@ fi
 
 fi
 
-# B7: the WIF pool exists
-probe gcloud iam workload-identity-pools describe "$POOL" --project "$P" --location global
-if [ "$PROBE_RC" -ne 0 ]; then
-  if missing; then
-    fail B7 "the WIF pool \`$POOL\` does not exist in $P" "access-provisioning repo: \`wif\` for \`$P\` is not applied: run its Provision"
-  elif printf '%s' "$PROBE_ERR" | /usr/bin/grep -q 'PERMISSION_DENIED'; then
-    echo "::warning::CANNOT-VERIFY pool $POOL in $P: $(oneline "$PROBE_ERR")"
-  else
-    cannot_verify B7 "pool $POOL in $P" "access-provisioning repo: \`wif\` for \`$P\` is not applied: run its Provision"
-  fi
-fi
+# B7: the inputs name the pool of the sign-in. No call to Google: no role may hold a permission on pools,
+# and B2 already signed in through the provider, so its pool exists. F5 writes its lines for these inputs.
+PROVIDER_RE='^projects/([0-9]+)/locations/global/workloadIdentityPools/([^/]+)/providers/[^/]+$'
+[[ "$WORKLOAD_IDENTITY_PROVIDER" =~ $PROVIDER_RE ]] \
+  || fail B7 "\`workload_identity_provider\` is \`$WORKLOAD_IDENTITY_PROVIDER\`, not \`projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>\`" "fix input \`workload_identity_provider\` in the caller: the provider's full resource name, with the project number"
+SIGNIN_NUMBER="${BASH_REMATCH[1]}" SIGNIN_POOL="${BASH_REMATCH[2]}"
+[ "$PROJECT_NUMBER" = "$SIGNIN_NUMBER" ] \
+  || fail B7 "input \`project_number\` is \`$PROJECT_NUMBER\` but the sign-in provider is in project \`$SIGNIN_NUMBER\`" "fix input \`project_number\` in the caller: it must be the number in \`workload_identity_provider\`"
+[ "$POOL" = "$SIGNIN_POOL" ] \
+  || fail B7 "input \`pool\` is \`$POOL\` but the sign-in provider is in pool \`$SIGNIN_POOL\`" "fix input \`pool\` in the caller: it must be the pool in \`workload_identity_provider\`"
 pass B7
 
 # B8-B10: domain mappings (only when domain_mappings is set)
