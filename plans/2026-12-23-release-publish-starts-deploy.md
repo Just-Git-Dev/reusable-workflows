@@ -1726,6 +1726,10 @@ These fill in what the sections above left open. Where a text above is shorter, 
 | B13 | a push trigger that can fire for a tag is every one without `branches`: `on: push`, `push:` empty, `paths` only, or `tags` (P6 for the deploy file, P7 for another file) |
 | B14 | a workflow file is parsed so that a bare `on:` is the trigger key (YAML 1.1 reads it as true) |
 | B15 | the pages say "since v8.7.0". U12 completes `docs/release-live-check.md` and `docs/release-source.md` with the input names, the example lines and the exact cloud permissions |
+| B16 | `deploystart.py` names workflow files in its texts, so unit U10 also owns its allowlist lines in `tests/run_stamp_tests.py` (and nothing else in that file) |
+| B17 | P6 accepts as the commit of a live-check call `${{ inputs.commit }}` or `${{ needs.<source job>.outputs.commit }}`, and nothing else |
+| B18 | a directory listing that fails is P5 with the directory as the path: `<repo>: cannot read .github/workflows at <ref> (HTTP <n>)` |
+| B19 | every pattern that guards a write matches the whole string (`fullmatch`), so a trailing newline is refused |
 
 ### The two trials of section 8 step 0, run on 2026-12-23 on the build branch: both passed
 
