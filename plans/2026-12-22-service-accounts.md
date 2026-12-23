@@ -6,7 +6,7 @@ answers of 2026-12-22 (section 15) and the results of the placement review of th
 corrected on 2026-12-23 after a check of the plan against the code of the three repos; section 17
 says what was read for that. No source, test or CI file was changed by this revision. Twelve open
 points were raised for the owner (section 16): N1 to N9, of which N2, N5 and N6 were widened, and the
-new N10 to N12. N10 was answered on 2026-12-23 (section 15b); the other eleven wait.
+new N10 to N12. N10 (section 15b) and N11 were answered on 2026-12-23; the other ten wait.
 
 **Controlling documents, in this order.** (1) The owner's rule of 2026-12-22 (section 2) and the
 owner's answers recorded in sections 15 and 15a. (2) The owner's rulings of 2026-12-22 in
@@ -311,7 +311,7 @@ its reason no longer holds) or **keep**.
 | The principals pruner touches only a member the config still names (VERIFIED `ENGINE:engine/providers/gcp.py:1200, 1210`) | Another person's grant on the same account must survive | **Reuse**, with a tombstone `{member, revoke: true}` in phase 5a, the form `foreign_members` already has (VERIFIED `ENGINE:engine/providers/gcp.py:1245, 1414-1421`). Without it the switch to a group leaves the person's grant live |
 | Every engine pruner acts only for accounts the config declares (VERIFIED `ENGINE:engine/providers/gcp.py:1043, 1058, 2055, 2662, 2693`) | The engine never removes what it does not own | **Keep.** So the hand-over gets a prune of its own, which runs while the released entries are still declared (phase 8b) |
 | The daily audit runs only the account audit (VERIFIED `ACCESS:.github/workflows/sa-audit.yml:96`); neither the read identity nor the engine's secret role may list secrets (VERIFIED `ACCESS:bootstrap/fleet-anchor.sh:214, 323`, 0 matches for the list permission) | Least privilege; the secret audit took its names from config | **Supersede narrowly** in phase 5a: one list permission, added by the owner-run anchor script, and the secret audit joins the daily run |
-| One automation App per org carries release (contents write) and the administration of Environments (ACCESS ADR-009, amendment of 2026-10-14, VERIFIED `ACCESS:docs/adr/ADR-009-secret-distribution-bundles.md:364`; ruling Q1 of 2026-10-21, VERIFIED `docs/repos-register.md:755`; the live App settings were not read) | One App to install and to rotate | **Not decided here:** open point N11 |
+| One automation App per org carries release (contents write) and the administration of Environments (ACCESS ADR-009, amendment of 2026-10-14, VERIFIED `ACCESS:docs/adr/ADR-009-secret-distribution-bundles.md:364`; ruling Q1 of 2026-10-21, VERIFIED `docs/repos-register.md:755`; the live App settings were not read) | One App to install and to rotate | **Kept (N11, answered A on 2026-12-23):** one App per org for now |
 
 ## 7. The walk: empty project to running service to release
 
@@ -1711,7 +1711,7 @@ workflow in the same repo. **So the weekly run is detection for honest mistakes,
 | **write images and move tags in another project's registry**: it lets itself act as the staging project's shared release account, which holds registry writer on the production repository (VERIFIED `ACCESS:docs/adr/ADR-010-project-owned-repo-links.md:101-105`; the grant is in consumer A's prod config) | not stopped. Seen: the daily audit shows an act-as line on a declared account that config does not explain. It ends when the shared release account is retired (phase 8c) |
 | set the policy of **any** secret of the project, not only `<d>-env` | **seen by nobody today**: F8 reads only `<d>-env` and the engine's secret audit is skipped in the mode. Detection: phase 5a, for every secret; an unregistered or orphaned `x-env` is a finding too. Prevention of the direct write: phase 9a (point 9: yes). The reach through an account that reads the secret stays (9.10) |
 | with the App key, widen a service repo's Environment rule, sign in from a branch, and restore the rule before the weekly run | not seen: F9 compares only at run time. This silent variant is closed when Google checks the branch (phase 9b). Until then the control is the list of root-repo writers and the number of Environments that hold the App key |
-| with the App key, push a changed workflow to the unprotected main of a service repo and sign in with a correct branch claim | not stopped, and not closed by 9b: the App may write repository contents (ACCESS ADR-009, amendment of 2026-10-14; `docs/repos-register.md:755`; the live App settings were not read). Seen: the push is visible in the repo's history. Open point N11 asks whether the key in the `repo-admin` Environment should lose that right |
+| with the App key, push a changed workflow to the unprotected main of a service repo and sign in with a correct branch claim | not stopped, and not closed by 9b: the App may write repository contents (ACCESS ADR-009, amendment of 2026-10-14; `docs/repos-register.md:755`; the live App settings were not read). Seen: the push is visible in the repo's history. Accepted by the owner for now (N11, answered A on 2026-12-23: one App per org) |
 | switch on `test_signin` or a push signer for any service, or add a custom account reading any `<d>-env` | not stopped (it is the feature). Seen: resolved-file diff, the weekly reader list; a custom account expires within 90 days |
 | from phases 5b and 5d: use a special right or a key, by acting as the account that holds it | not stopped; it follows from "act as any account". Seen as the act-as line above |
 | from phase 8a: let anyone run any job with their own arguments, fill or empty any queue, create jobs and schedules | not stopped. The same kind of power it has over services today. Seen: the job feature's weekly read-back (open point N3 for jobs the register does not list) |
@@ -1749,7 +1749,7 @@ The body above holds each answer as a full sentence in its phase. This section i
 |---|---|---|---|
 | 1 | What do derived accounts say in their description? | C: the entry carries `owner` and `since`, and the fixed text is built from them | 9.5, rule M3 |
 | 2 | Does every service get a secret? | A, with an opt-out: every service in the mode gets `<d>-env`; `env_secret: false` turns it off | 9.5, rule M4 |
-| 3 | Who checks the branch and the workflow file of a sign-in? | A now, C later as its own engine phase. B and D are not pursued | 9.1, 9.3, 9.10 (9b); N10 (15b); open point N11 |
+| 3 | Who checks the branch and the workflow file of a sign-in? | A now, C later as its own engine phase. B and D are not pursued | 9.1, 9.3, 9.10 (9b); N10 (15b); N11 (answered A: one App stays) |
 | 4 | What about project-wide grants that no name condition can narrow? | A now: a custom role with exactly the permissions needed, on a short named list pinned by a test; a named exception to answer 4. B (log view) later. C is not pursued | 9.6 (5b), 9.7 (6a, changes 5 and 7), 9.10 (9c); open point N2 |
 | 5 | May a read-only Environment have no branch rule? | B: no account signs in from every branch, read-only ones included; a dry run that needs a cloud identity runs on `main` | 9.3, 9.7 (6a, changes 4, 4b and 8); N10 (15b); open points N7 and N9 |
 | 6 | Does the people group exist? | Not known, so it is taken as missing. O1 is a required owner step | 9.6 (5a), 9.7 (6c) |
@@ -1953,6 +1953,14 @@ closes the first path and not the second (section 14).
 - Recommendation: B, decided together with 9b. It supersedes part of ruling Q1. Why that ruling
   chose one App was not read for this revision; the writer of 9b's plan reads it first and says
   whether its reason still holds.
+- **ANSWERED A by the owner, 2026-12-23: keep one App per org for now.** Release and the
+  administration of Environments stay with the one automation App, so ruling Q1 of 2026-10-21
+  stands. Its reason was read before the question was put again (`DECISIONS-ARCHIVE.md`,
+  "one App key, no second REPO_ADMIN key"): two Apps were considered then, and one was kept because
+  a second key is one more secret per org to create, store and rotate. Two Apps would help only when
+  a single key leaks: a writer of the root repo's `main` can run jobs in both Environments and so
+  use both keys. Accepted risk: a leaked `repo-admin` key can still push to a service repo. Raise it
+  again with phase 9b, or when more people can write to a root repo.
 
 **N12. One family of release-signing secrets has no home after the move (blocks 8c for one consumer,
 and the end state of 9a).** Example: one consumer's release job creates and manages a family of
