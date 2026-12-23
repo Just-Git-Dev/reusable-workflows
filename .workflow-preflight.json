@@ -20,22 +20,6 @@
     "verifier": "make version-sweep"
   },
   "jobs": {
-    "probe-rerun.yml:upload": {
-      "waiver": "ci-only",
-      "reason": "THROWAWAY trial 0b of plans/2026-12-23-release-publish-starts-deploy.md; removed from the branch before the merge."
-    },
-    "probe-rerun.yml:fails-once": {
-      "waiver": "ci-only",
-      "reason": "THROWAWAY trial 0b of plans/2026-12-23-release-publish-starts-deploy.md; removed from the branch before the merge."
-    },
-    "probe-rerun.yml:times-out": {
-      "waiver": "ci-only",
-      "reason": "THROWAWAY trial 0b of plans/2026-12-23-release-publish-starts-deploy.md; removed from the branch before the merge."
-    },
-    "probe-rerun.yml:caller": {
-      "waiver": "ci-only",
-      "reason": "THROWAWAY trial 0b of plans/2026-12-23-release-publish-starts-deploy.md; removed from the branch before the merge."
-    },
     "ci.yml:lint": {
       "local": "make actionlint"
     },

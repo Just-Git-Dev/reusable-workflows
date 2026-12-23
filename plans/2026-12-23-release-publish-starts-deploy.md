@@ -1,8 +1,8 @@
 # release-publish starts the deploy on main (N10)
 
 Date: 2026-12-23. Status: PLAN, revision 7 (three critic rounds, the consumers' facts of today and the
-doc reviews of revisions 4, 5 and 6 worked in, section 12). **Not built and not approved: the owner's explicit
-go-ahead starts the build** (section 9). Repo: reusable-workflows (public). Written against v8.5.0
+doc reviews of revisions 4, 5 and 6 worked in, section 12). **Approved by the owner on 2026-12-23
+(section 9); both trials of section 8 step 0 passed the same day; in build.** Repo: reusable-workflows (public). Written against v8.5.0
 (`.github/workflows/release-publish.yml:75`). v8.6.0 is out and not in this branch. Between the two
 tags the release-flow files, `deploy-cloud-run.yml`, `promote-image.yml` and `rollback-service.yml`
 differ in version stamps only, so their line numbers hold for both (VERIFIED for the three workflows
@@ -64,7 +64,7 @@ purpose (the checks catch mistakes; narrowing the accounts and reviewers do the 
 started by hand during or after a release; sites, downloads and GKE services, which cannot move yet.
 
 **Order.** (1) Two trials on a side branch of this repo. (2) Build and release here: a minor version,
-14 work units (one agent's task each), 70 tests written first. (3) One service of the project that
+16 work units (one agent's task each), 73 tests written first. (3) One service of the project that
 asked for this order: in ONE move its deploy workflow takes the new form and every job that signs in
 names the Environment (N10 steps 1 and 2); then a rehearsal (a release run that publishes nothing)
 and one real release as the proof. (4) Its other service and the second project. (5) Only after one
@@ -302,8 +302,9 @@ whose name ends with `live-commit <manifest sha>` and whose conclusion is succes
 skipped, named for another commit, or only the `image-commit` job: refusal D6. One thing is not
 known: when the deploy run needed a re-run, the list is by default "the most recent execution" (DOC:
 the `filter` parameter of that call in GitHub's REST description), and a live job that was green in
-attempt 1 and not re-run may be missing from it. Probe 0b reads it; if it is missing, the read uses
-`filter=all` and takes, per job name, the highest attempt. The plan stage checks the same wiring in the file beforehand (P6); this
+attempt 1 and not re-run may be missing from it. Probe 0b read it (2026-12-23, run 51301387942): the
+default list of attempt 2 still holds the jobs that were not run again, with their conclusion and
+their first start time. So the read uses the default list, WITHOUT `filter=all`. The plan stage checks the same wiring in the file beforehand (P6); this
 read closes the gap between the plan stage and the run.
 
 | piece | proves | who is trusted |
@@ -317,7 +318,7 @@ read closes the gap between the plan stage and the run.
 `main` can leave the check out and add a job with the same name, or label an image falsely. The check
 turns an accident into a red release; it does not stop intent. It is also one moment in time: a later
 deploy by hand changes what is live (section 4.2). And the job name as the jobs list shows it for a
-called workflow ("caller job / inner job") is INFERRED, not observed: probe 0b tries it.
+called workflow is "caller job / inner job", observed in probe 0b: `caller / live-commit <sha>`.
 
 **The option where a service reports its commit.** With `"commit": {"path": "data.commit"}` in the
 config, step I also needs the health response to carry the commit. Success is "UP" AND the right
@@ -378,8 +379,8 @@ deploy of a Release that is already public and has no deploy run.** Release mode
    (fact 4). Jobs that are not re-run keep their outputs (DOC:
    https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs ). **It
    works for 7 days**: the slot downloads the staged manifest, which is kept that long (fact 17). That
-   the download works on a second attempt, and that "failed jobs" includes a cancelled job, are not
-   observed; probe 0b tries both before the release.
+   the download works on a second attempt, and that "failed jobs" includes a job cancelled by its own
+   time limit, were both observed in probe 0b (2026-12-23).
 2. Start the deploy workflow on the base branch by hand, with the tag and the commit. Works at any
    time, gives the right title, runs the same checks. The text says: not if a newer version has been
    released since.
@@ -1020,8 +1021,8 @@ its CI job on the branch before the build wave starts. The branch is rebased ont
 70 red tests (T1 to T70; T65 to T67 came with the last look, T68 and T69 with the doc review of
 revision 5, T70 with that of revision 6, and each sits with its unit), 3 guards (G1 to G3). Recounted
 for revision 7: one test was added, a side job that would run on a push (T70 in U7); T69 changed; the
-units are still 14. Only if the owner chooses "stop" in Q7: 2 more units (U15, U16) and 3 more tests
-(T71 to T73, renumbered), listed after the build table. That makes 16 units and 73 tests.
+units were still 14. The owner then chose "stop" in Q7, so 2 more units (U15, U16) and 3 more tests
+(T71 to T73) are in scope, listed after the build table: 16 units, 73 red tests, 3 guards.
 
 ### Wave 3 and 4: the build
 
@@ -1032,13 +1033,13 @@ units are still 14. Only if the owner chooses "stop" in Q7: 2 more units (U15, U
 | U11 | 3a | `actions/release-source/action.yml`, `actions/release-source/resolve.sh` (new) | U8 | T52 to T59, T68 |
 | U12 | 3a | `.github/workflows/release-live-check.yml` (new, stamped like every shared workflow), `.github/workflows/deploy-cloud-run.yml` (the label on the build, nothing else) | U8 | T60 to T64, T66, T67 |
 | U13 | 3b, after U9 and U10 | `actions/release-flow/releaseflow/publish.py`, and `actions/release-flow/releaseflow/release_flow.py` after U10 has finished with it (the routing of a second attempt, the client built with its target) | U6, U7 | T12 to T37, T51, T65, G1 to G3 |
-| U14 | 4 | `.github/workflows/release-plan.yml` (the step), `.github/workflows/release-publish.yml` (comments only: the header at lines 18-20 and the six "retry: ONLY rerun-failed-jobs" comments now name the dispatch), `catalog.json` (regenerated) | U10, U12, U13, and U16 if it is built | T11, and the whole suite |
+| U14 | 4 | `.github/workflows/release-plan.yml` (the step), `.github/workflows/release-publish.yml` (comments only: the header at lines 18-20 and the six "retry: ONLY rerun-failed-jobs" comments now name the dispatch), `catalog.json` (regenerated) | U10, U12, U13, U16 | T11, and the whole suite |
 
-Agents: `builder` for every unit; the `critic` reviews the diff of U9, U12, U13 and U14, and of U16 if it is built (the write
+Agents: `builder` for every unit; the `critic` reviews the diff of U9, U12, U13, U14 and U16 (the write
 surface and the new sign-in) before the release. The version stamp and the tree hash of
 `actions/release-flow` are written by the release process, not by a unit.
 
-### Only if the owner chooses "stop" in Q7: two more units and three tests
+### Q7 answered "stop": two more units and three tests
 
 What a stop needs in `.github/workflows/deploy-cloud-run.yml`, read at v8.6.0 and not built: one
 input next to `reuse_existing_image` (`:245-251`); one line among the input checks, "needs
@@ -1234,7 +1235,7 @@ So the build is 16 units and 73 tests: U15, U16 and T71 to T73 are in scope, and
 Releasing this repo afterwards still needs the owner's separate word.
 
 The go-ahead covers:
-the 14 units and 70 tests of section 7; the two trials of section 8 step 0, which start one CI run and
+the 16 units and 73 tests of section 7; the two trials of section 8 step 0, which start one CI run and
 one throwaway workflow on a side branch of this repo; a new kind of write for the release token,
 which starts a deploy workflow in a service repo under the "Actions: write" permission it already
 asks for (section 3.8); and one new shared workflow that signs in to the cloud, read only, as the
@@ -1476,9 +1477,6 @@ builds one" (REPORTED, saved answers); this breaks it.
 - That GitHub returns the run id live (section 3.3), and for an App installation token. DOC only;
   probe 0a covers a person's token.
 - That a main-only Environment refuses a run on a tag ref. From N10 and GitHub's model.
-- That the staged manifest can be downloaded on a second attempt; that "Re-run failed jobs" includes a
-  cancelled job; how the jobs list names the job of a called workflow, and whether on attempt 2 it
-  still holds a job that was not run again (sections 3.4, 3.6). Probe 0b.
 - That a run just created can answer 404 for a moment; whether a queued run already shows its final
   title; that a run created a minute earlier is always in the list. INFERRED.
 - That `rerun-failed-jobs` keeps the inputs of a dispatched run. Half stated on the page.
@@ -1706,3 +1704,15 @@ Counts after revision 7, recounted in section 7: 14 units (U1 to U14), 70 red te
 3 guards (G1 to G3), seven refusals of the action (S1 to S7), ten contract items, six things told,
 three questions. Only if the owner chooses "stop" in Q7: 16 units and 73 tests (T71 to T73).
 Section 1 has 40 lines.
+
+### The two trials of section 8 step 0, run on 2026-12-23 on the build branch: both passed
+
+| trial | expected | seen |
+|---|---|---|
+| 0a, one dispatch of this repo's CI (a person's token) | HTTP 200 with `workflow_run_id` | HTTP 200, `{"workflow_run_id":51301401561,"run_url":...,"html_url":...}`. GitHub also sends `Deprecation` and `Sunset: 2028-03-10` headers for API version 2022-11-28 |
+| 0b, run 51301387942, attempt 1 | a job past its `timeout-minutes` is `cancelled`; the called job is listed as "caller / name" | `cancelled`; `caller / live-commit <sha>` |
+| 0b, "Re-run failed jobs", attempt 2 | the failed AND the cancelled job run again; the artifact of attempt 1 can be downloaded | both ran again and passed; the download worked |
+| 0b, the jobs list on attempt 2 | open: does it hold the jobs that were not run again? | yes, all 4 jobs, the two others with their old start time. No `filter=all` is needed |
+
+Still not covered: the same start with an App installation token (the pilot's first call).
+Counts for the build: 16 units (U1 to U16), 73 red tests (T1 to T73), 3 guards (G1 to G3).
