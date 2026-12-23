@@ -1730,6 +1730,15 @@ These fill in what the sections above left open. Where a text above is shorter, 
 | B17 | P6 accepts as the commit of a live-check call `${{ inputs.commit }}` or `${{ needs.<source job>.outputs.commit }}`, and nothing else |
 | B18 | a directory listing that fails is P5 with the directory as the path: `<repo>: cannot read .github/workflows at <ref> (HTTP <n>)` |
 | B19 | every pattern that guards a write matches the whole string (`fullmatch`), so a trailing newline is refused |
+| B20 | the release report: when a service's detail carries a way to finish (`published-not-started`, D2, N3), the "versions are burned, open a new release PR" paragraph is replaced by: follow the way out in the detail; only services that are still drafts need a new release PR. Release mode keeps its text byte for byte |
+| B21 | a second attempt reads the list of releases with the same five-try tolerance as the other reads after a publish. A read that still fails (network error or 5xx) is D2-style, `published-deploy-failed`: a run may have started, nothing was sent, re-run the failed jobs. N2 stays for a real disagreement and for a 4xx |
+| B22 | GitHub fills `needs.<job>` only for a job's DIRECT dependencies. So P6 also refuses: `<repo>: <file> on <branch>: job <job> reads needs.<source job>.outputs but does not list <source job> in its own needs`; and `<repo>: <file> on <branch>: job <source job> does not pass on the output <name> of actions/release-source, which job <job> reads`. "Directly or through other jobs" stays true only for a job that reads none of those outputs |
+| B23 | P3 renders the title and compares it with `deploy_run_name` for the release tag. Two forms are accepted: text around `${{ inputs.tag }}`, and `${{ inputs.tag && format('<text {0}>', inputs.tag) || <anything> }}`. Any other form, or another title, is P3. The page lists the two forms |
+| B24 | P6 also refuses a job that can sign in whose `if` holds `always()`, `failure()` or `cancelled()` without also requiring `needs.<source job>.outputs.mode == 'release'`: `<repo>: <file> on <branch>: job <job> can sign in and would run even when <source job> refused`; and `continue-on-error` or an `if` on the source job's release-source step, or `continue-on-error` on that job: `<repo>: <file> on <branch>: job <source job> can end green although actions/release-source refused` |
+| B25 | P7 follows local `uses:` calls through any number of files |
+| B26 | in the object form the file name must match `[A-Za-z0-9_.-]+`, end in .yml or .yaml and not be all digits (C1) |
+| B27 | a connection cut in the middle of an answer is a network error (status 0) like any other. This also turns a traceback of release mode into a tolerated read |
+| B28 | the live check demands exactly one linux/amd64 child in an index (else L3) and prints its digest |
 
 ### The two trials of section 8 step 0, run on 2026-12-23 on the build branch: both passed
 

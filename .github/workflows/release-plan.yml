@@ -466,9 +466,20 @@ jobs:
         run: release-flow validate "$MANIFEST" --allowed "$ALLOWED" --config "$CONFIG"
 
       # ci-green reads a workflow's on.push path filter from its file (PyYAML); without it the
-      # check fails closed rather than guessing "no filter".
+      # check fails closed rather than guessing "no filter". deploy-start reads workflow files too.
       - name: PyYAML for ci-green
         run: python3 -P -m pip install --quiet --disable-pip-version-check pyyaml
+
+      # A service whose deploy this flow starts itself must be fit for that before anything is
+      # published: static checks of its workflow files and repo.
+      - name: Deploy workflows that this release will start are fit to be started
+        env:
+          RELEASE_FLOW_READ_TOKEN: ${{ steps.app.outputs.token || secrets.github-token }}
+          MANIFEST: release-manifest/manifest.yaml
+          ALLOWED: ${{ inputs.allowed }}
+          CONFIG: ${{ inputs.config }}
+        shell: bash
+        run: release-flow deploy-start "$MANIFEST" --allowed "$ALLOWED" --config "$CONFIG"
 
       - name: CI-green (every listed commit's own CI, before any contract work)
         id: ci

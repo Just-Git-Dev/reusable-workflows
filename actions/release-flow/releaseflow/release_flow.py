@@ -37,6 +37,12 @@ defaults to releases/services.json in the CURRENT DIRECTORY):
   ci-green M       H8: each listed sha's own CI (services.json `ci`) must be completed/success;
                    exit 1 on any failure or 0 examined; stderr says "examined N".  read token.
                    `drafts` runs the same check in its pre-check, before any write.
+  deploy-start M   static checks of the deploy workflow of each listed service whose config
+                   says start dispatch (release-publish starts that deploy itself): no second
+                   trigger, the tag and commit inputs, the wiring of its jobs, no run on the
+                   tag ref yet. Exit 1 on any failure; stderr says "examined N". A listed
+                   service in the string form only gets a warning when its tagged file does
+                   not start on the release event. Builds no writer.   read token
   ci-verdict --repo OWNER/NAME --sha S --workflows a.yml[,b.yml] [--match sha|tree]
              [--github-output FILE]
                    did CI already pass for this exact code? Prints one compact JSON line
@@ -76,7 +82,10 @@ defaults to releases/services.json in the CURRENT DIRECTORY):
   publish M --repo X   publish ONE repo's draft, wait for Deploy (+health for image kind,
                    +every configured asset uploaded for download kind);
                    prints {"repo","status","detail"} JSON.  write token; refuses unless
-                   GITHUB_RUN_ATTEMPT == "1" (a re-run never publishes).
+                   GITHUB_RUN_ATTEMPT == "1" (a re-run never publishes). A service in
+                   dispatch mode: the publish also starts the deploy workflow, and a later
+                   attempt, still sending no publish, may start the deploy of a Release that
+                   is already public (a draft is refused as above).
   ops-subset CONSUMER_VENDORED_SPEC PROVIDER_SPEC [--label X]
                    every (method, path) the consumer's vendored copy of the provider's spec
                    declares exists in the candidate provider spec (examined N; 0 = failure).
@@ -146,6 +155,7 @@ import ci_verdict as ci_verdict_mod  # noqa: E402
 import ops_subset  # noqa: E402
 import spec_compat  # noqa: E402
 import config as config_mod  # noqa: E402
+import deploystart as deploystart_mod  # noqa: E402
 import drafts as drafts_mod  # noqa: E402
 import gh  # noqa: E402
 import guard  # noqa: E402
@@ -217,7 +227,7 @@ def build_parser():
     s = sub.add_parser("concurrent")
     s.add_argument("--workflow", required=True)
     s.add_argument("--run-id", required=True)
-    for n in ("validate", "order", "gate-services"):
+    for n in ("validate", "order", "gate-services", "deploy-start"):
         with_manifest(n)
     with_manifest("ci-green").add_argument("--filters-out", default="")
     s = with_manifest("drafts")
@@ -532,8 +542,17 @@ def run(args, env, deps):
         print(json.dumps(gate_services(cfg, entries), separators=(",", ":")))
         return 0
 
-    if cmd in ("validate", "ci-green", "resolve", "contract-states"):
+    if cmd in ("validate", "ci-green", "deploy-start", "resolve", "contract-states"):
         reader = gh.Reader(transport(_token(env, "RELEASE_FLOW_READ_TOKEN")))
+        if cmd == "deploy-start":
+            failures, warnings, examined = deploystart_mod.check(reader, cfg, entries)
+            for w in warnings:
+                _err(f"WARNING: {w}")
+            for f in failures:
+                _err(f"FAIL: {f}")
+            _err(f"deploy-start: examined {examined} service(s) in dispatch mode, "
+                 f"{len(failures)} failure(s)")
+            return 1 if failures else 0
         if cmd == "ci-green":
             read = {}
             failures, examined = ci_mod.check(reader, cfg, entries, read=read)
@@ -590,12 +609,23 @@ def run(args, env, deps):
         return 0
 
     # drafts / publish: write token required
-    if cmd == "publish" and env.get("GITHUB_RUN_ATTEMPT") != "1":
-        raise Usage("refusing to publish: GITHUB_RUN_ATTEMPT is "
-                    f"{env.get('GITHUB_RUN_ATTEMPT')!r}, not '1' (a re-run never publishes)")
+    rerun, refusal, svc = False, "", None
+    if cmd == "publish":
+        svc = cfg.service(args.repo)
+        attempt = env.get("GITHUB_RUN_ATTEMPT")
+        rerun = attempt != "1"
+        refusal = (f"refusing to publish: GITHUB_RUN_ATTEMPT is {attempt!r}, not '1' "
+                   "(a re-run never publishes)")
+        # only a service in dispatch mode has something a later attempt may finish
+        if rerun and not (svc and svc.start == "dispatch" and str(attempt).isdecimal()
+                          and any(e.repo == args.repo for e in entries)):
+            raise Usage(refusal)
     wtok = _token(env, "RELEASE_FLOW_WRITE_TOKEN")
     reader = gh.Reader(transport(env.get("RELEASE_FLOW_READ_TOKEN") or wtok))
-    writer = gh.Writer(transport(wtok))
+    target = None
+    if svc and svc.start == "dispatch":
+        target = (cfg.owner, svc.repo, svc.deploy_workflow, cfg.base_branch)
+    writer = gh.Writer(transport(wtok), target=target)
     if cmd == "drafts":
         try:
             print(json.dumps(drafts_mod.create_drafts(reader, writer, cfg, entries,
@@ -610,9 +640,13 @@ def run(args, env, deps):
     entry = next((e for e in entries if e.repo == args.repo), None)
     if entry is None:
         raise Usage(f"{args.repo} is not listed in the manifest")
-    res = publish_mod.publish_repo(
-        reader, writer, cfg, entry, deps.get("health_get") or gh.http_get_json,
-        deps.get("clock") or time.monotonic, deps.get("sleep") or time.sleep)
+    step = publish_mod.finish_repo if rerun else publish_mod.publish_repo
+    try:
+        res = step(
+            reader, writer, cfg, entry, deps.get("health_get") or gh.http_get_json,
+            deps.get("clock") or time.monotonic, deps.get("sleep") or time.sleep)
+    except publish_mod.StillDraft as ex:
+        raise Usage(refusal) from ex
     print(json.dumps({"repo": args.repo, "status": res.status, "detail": res.detail}))
     if res.status != publish_mod.LIVE:
         _err(f"FAIL: {args.repo}: {res.status}: {res.detail}")

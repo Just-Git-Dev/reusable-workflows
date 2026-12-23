@@ -186,7 +186,12 @@ jobs:
       release_tag: ${{ inputs.tag }}                     # empty on a push: no version label
       require_semver: false
       also_tag_latest: false    # the default is true, and reuse_existing_image then stops the run
-      # project, registry, account: as in deploy-cloud-run.md
+      gcp_project: <service project>                     # these six as in deploy-cloud-run.md
+      gcp_region: <region>
+      gar_repo: <repo>
+      image_name: <name>
+      service_account: <release account>
+      wif_provider: <workload identity provider>
   image-check:                  # the image only: its label is the commit. Nothing deploys before it
     needs: [source, image]
     if: needs.source.outputs.mode == 'release'
@@ -212,7 +217,12 @@ jobs:
       image_tag: ${{ needs.source.outputs.image_tag }}   # writes no tag here; the run needs a name
       require_semver: false
       also_tag_latest: false
-      # gar_repo and image_name (required, though not used with image), project, region, account
+      gar_repo: <repo>                                   # required, though not used with image
+      image_name: <name>                                 # required, though not used with image
+      gcp_project: <service project>
+      gcp_region: <region>
+      service_account: <release account>
+      wif_provider: <workload identity provider>
       # with the forward-only guard (item 9), also:
       #   environment: service-a-production          # a label, NOT the Environment's name
       #   enforce_forward_only: ${{ !inputs.rollback }}

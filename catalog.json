@@ -355,6 +355,29 @@
       "runs": "composite",
       "uses": "Just-Git-Dev/reusable-workflows/actions/release-flow"
     },
+    "release-source": {
+      "action": "actions/release-source",
+      "inputs": {
+        "commit": {
+          "default": "",
+          "description": "The 40-character lowercase commit the tag must resolve to. Empty on a push.",
+          "required": false
+        },
+        "tag": {
+          "default": "",
+          "description": "The release tag, vX.Y.Z. Empty on a push.",
+          "required": false
+        }
+      },
+      "name": "Release source",
+      "outputs": {
+        "commit": "The commit to check out, build and deploy.",
+        "image_tag": "`sha-` plus the first 12 characters of the commit.",
+        "mode": "`release` or `build`."
+      },
+      "runs": "composite",
+      "uses": "Just-Git-Dev/reusable-workflows/actions/release-source"
+    },
     "roll-k8s-workload": {
       "action": "actions/roll-k8s-workload",
       "inputs": {
@@ -2591,6 +2614,12 @@
           "required": false,
           "type": "string"
         },
+        "require_existing_image": {
+          "default": false,
+          "description": "With reuse_existing_image: if image_tag is not in the registry, stop instead of building. For a run that must never build, such as a release deploy.",
+          "required": false,
+          "type": "boolean"
+        },
         "require_semver": {
           "default": true,
           "description": "Reject a tag that is not vX.Y.Z.",
@@ -4664,6 +4693,80 @@
         }
       },
       "workflow": "release-drafts.yml"
+    },
+    "release-live-check": {
+      "contract": null,
+      "inputs": {
+        "commit": {
+          "default": null,
+          "description": "The release commit (40 hex), from actions/release-source.",
+          "required": true,
+          "type": "string"
+        },
+        "gcp_project": {
+          "default": "",
+          "description": "Project of the service. Needed with service.",
+          "required": false,
+          "type": "string"
+        },
+        "gcp_region": {
+          "default": "",
+          "description": "Region of the service. Needed with service.",
+          "required": false,
+          "type": "string"
+        },
+        "github_environment": {
+          "default": "",
+          "description": "The GitHub Environment of the calling repo the job runs in. Empty = none.",
+          "required": false,
+          "type": "string"
+        },
+        "image_digest": {
+          "default": null,
+          "description": "The image digest alone, sha256:<64 hex>: the image_digest output of the build job.",
+          "required": true,
+          "type": "string"
+        },
+        "image_path": {
+          "default": null,
+          "description": "<region>-docker.pkg.dev/<project>/<repo>/<name>, with no tag and no digest.",
+          "required": true,
+          "type": "string"
+        },
+        "service": {
+          "default": "",
+          "description": "Cloud Run service. Empty = check the image only.",
+          "required": false,
+          "type": "string"
+        },
+        "service_account": {
+          "default": null,
+          "description": "The account the job signs in as.",
+          "required": true,
+          "type": "string"
+        },
+        "wif_provider": {
+          "default": null,
+          "description": "Workload identity provider for that sign-in.",
+          "required": true,
+          "type": "string"
+        }
+      },
+      "jobs": {
+        "check": {
+          "conditional": false,
+          "declared_permissions": {
+            "contents": "read",
+            "id-token": "write"
+          },
+          "permissions_source": "job"
+        }
+      },
+      "name": "Reusable: Release live check",
+      "outputs": {},
+      "path": ".github/workflows/release-live-check.yml",
+      "secrets": {},
+      "workflow": "release-live-check.yml"
     },
     "release-plan": {
       "contract": null,

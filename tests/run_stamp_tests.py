@@ -1101,6 +1101,9 @@ _RF = "actions/release-flow/releaseflow/"
 CHECKOUT_READ_ALLOWED = {
     (_RF + "guard.py", ".github/workflows"): _CALLER,
     (_RF + "ci.py", ".github/workflows"): _CALLER,
+    (_RF + "deploystart.py", ".github/workflows"): _CALLER,
+    (_RF + "deploystart.py", "deploy-cloud-run.yml"): "operator-facing message text naming a workflow; never opened",
+    (_RF + "deploystart.py", "release-live-check.yml"): "operator-facing message text naming a workflow; never opened",
     (_RF + "report.py", "docs/"): "operator-facing message text naming a doc; never opened",
     (_RF + "fake_github.py", ".github/workflows"): _FIXTURE,
     (_RF + "fake_github.py", "docs/"): _FIXTURE,

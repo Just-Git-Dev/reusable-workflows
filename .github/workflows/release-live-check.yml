@@ -1,0 +1,183 @@
+name: "Reusable: Release live check"
+
+# Prove that the image of the release commit is what a deploy run deploys, and what Cloud Run serves.
+# Signed in, reads only. See docs/release-live-check.md.
+#
+# Call it twice in one deploy workflow: without `service` before the deploy (job
+# `image-commit <commit>`), and with `service` as the last job (job `live-commit <commit>`).
+# release-publish looks for those job names.
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: 'The release commit (40 hex), from actions/release-source.'
+        type: string
+        required: true
+      image_digest:
+        description: 'The image digest alone, sha256:<64 hex>: the image_digest output of the build job.'
+        type: string
+        required: true
+      image_path:
+        description: '<region>-docker.pkg.dev/<project>/<repo>/<name>, with no tag and no digest.'
+        type: string
+        required: true
+      service:
+        description: 'Cloud Run service. Empty = check the image only.'
+        type: string
+        required: false
+        default: ''
+      gcp_project:
+        description: 'Project of the service. Needed with service.'
+        type: string
+        required: false
+        default: ''
+      gcp_region:
+        description: 'Region of the service. Needed with service.'
+        type: string
+        required: false
+        default: ''
+      service_account:
+        description: 'The account the job signs in as.'
+        type: string
+        required: true
+      wif_provider:
+        description: 'Workload identity provider for that sign-in.'
+        type: string
+        required: true
+      github_environment:
+        description: 'The GitHub Environment of the calling repo the job runs in. Empty = none.'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
+  # the tag. A called workflow cannot discover its own ref at runtime.
+  WORKFLOW_VERSION: v8.6.0
+
+jobs:
+  check:
+    permissions:
+      contents: read
+      id-token: write
+    name: ${{ inputs.service != '' && 'live-commit' || 'image-commit' }} ${{ inputs.commit }}
+    runs-on: ubuntu-latest
+    # The same expression as deploy-cloud-run.yml: the calling repo's Environment, or none.
+    environment: ${{ inputs.github_environment != '' && fromJSON(format('{{"name":{0},"deployment":false}}', toJSON(inputs.github_environment))) || null }}
+    timeout-minutes: 10
+    steps:
+      - name: Authenticate to GCP via WIF
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ inputs.wif_provider }}
+          service_account: ${{ inputs.service_account }}
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Check the image and what serves it
+        shell: bash
+        env:
+          COMMIT: ${{ inputs.commit }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          IMAGE_PATH: ${{ inputs.image_path }}
+          SERVICE: ${{ inputs.service }}
+          PROJECT: ${{ inputs.gcp_project }}
+          REGION: ${{ inputs.gcp_region }}
+        run: |
+          python3 <<'PY'
+          import json, os, re, subprocess, sys
+          from urllib.request import Request, urlopen
+
+          COMMIT, DIGEST, PATH, SERVICE, PROJECT, REGION = (os.environ[k] for k in
+              ("COMMIT", "IMAGE_DIGEST", "IMAGE_PATH", "SERVICE", "PROJECT", "REGION"))
+          LABEL = "org.opencontainers.image.revision"
+          REF = "%s@%s" % (PATH, DIGEST)
+          ACCEPT = ",".join([
+              "application/vnd.oci.image.index.v1+json",
+              "application/vnd.docker.distribution.manifest.list.v2+json",
+              "application/vnd.oci.image.manifest.v1+json",
+              "application/vnd.docker.distribution.manifest.v2+json",
+          ])
+
+          def die(message):
+              print("::error::" + message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
+              sys.exit(1)
+
+          # A read that does not answer is a failure, never a pass.
+          def unread(what, error):
+              die("could not read %s (%s): not proven, so not live" % (what, error))
+
+          def gcloud(what, *args):
+              p = subprocess.run(("gcloud",) + args, capture_output=True, text=True)
+              if p.returncode != 0:
+                  sys.stderr.write(p.stderr[:600])
+                  unread(what, "gcloud exit %d" % p.returncode)
+              return p.stdout
+
+          def registry(what, kind, digest):
+              host, _, name = PATH.partition("/")
+              req = Request("https://%s/v2/%s/%s/%s" % (host, name, kind, digest), headers={"Accept": ACCEPT})
+              # Not sent along when the registry redirects a blob read to its storage.
+              req.add_unredirected_header("Authorization", "Bearer " + TOKEN)
+              try:
+                  with urlopen(req, timeout=30) as resp:
+                      return json.loads(resp.read().decode())
+              except Exception as exc:
+                  code = getattr(exc, "code", None)
+                  unread(what, "HTTP %s" % code if code else type(exc).__name__)
+
+          # By digest only: a tag can move between the two calls of one run.
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", DIGEST):
+              die("could not read the image (image_digest '%s' is not sha256:<64 hex>): not proven, so not live"
+                  % DIGEST)
+          # The access token goes to this host, so it must be Artifact Registry's.
+          if not re.fullmatch(r"[a-z0-9-]+-docker\.pkg\.dev(/[a-z0-9._-]+){3,}", PATH):
+              unread("the image", "image_path '%s' is not <region>-docker.pkg.dev/<project>/<repo>/<name>" % PATH)
+
+          TOKEN = gcloud("an access token", "auth", "print-access-token").strip()
+
+          # The label. A build usually pushes an index, which has no labels: read its linux/amd64 child.
+          try:
+              manifest = registry("the image manifest", "manifests", DIGEST)
+              if "manifests" in manifest:
+                  child = [m["digest"] for m in manifest["manifests"]
+                           if (m.get("platform") or {}).get("os") == "linux"
+                           and (m.get("platform") or {}).get("architecture") == "amd64"]
+                  if not child:
+                      unread("the image", "its index has no linux/amd64 image")
+                  manifest = registry("the image manifest", "manifests", child[0])
+              config = registry("the image config", "blobs", manifest["config"]["digest"])
+              label = ((config.get("config") or {}).get("Labels") or {}).get(LABEL)
+          except (KeyError, TypeError, AttributeError) as exc:
+              unread("the image", "unexpected answer: %s" % type(exc).__name__)
+          if not label:
+              die("image %s carries no %s label" % (REF, LABEL))
+          if label != COMMIT:
+              die("image %s carries revision '%s', not commit %s" % (REF, label, COMMIT))
+          print("image %s carries commit %s" % (REF, COMMIT))
+
+          if not SERVICE:
+              sys.exit(0)
+
+          # What serves: status.traffic, never the latest ready revision (traffic can be pinned to an older one).
+          if not PROJECT or not REGION:
+              unread("the service", "gcp_project or gcp_region is empty")
+          where = ("--project", PROJECT, "--region", REGION, "--format=json")
+          try:
+              service = json.loads(gcloud("the service", "run", "services", "describe", SERVICE, *where))
+              serving = [t for t in service["status"]["traffic"] if t.get("percent")]
+              if len(serving) != 1 or serving[0]["percent"] != 100 or not serving[0].get("revisionName"):
+                  die("%s does not serve all traffic from one revision" % SERVICE)
+              name = serving[0]["revisionName"]
+              revision = json.loads(gcloud("revision %s" % name, "run", "revisions", "describe", name, *where))
+              runs = revision["status"]["imageDigest"].rsplit("@", 1)[-1]
+          except (ValueError, KeyError, TypeError, AttributeError) as exc:
+              unread("the service", "unexpected answer: %s" % type(exc).__name__)
+          if runs != DIGEST:
+              die("the revision %s that serves %s runs %s; the image of commit %s is %s"
+                  % (name, SERVICE, runs, COMMIT, DIGEST))
+          print("revision %s serves all traffic of %s and runs %s" % (name, SERVICE, DIGEST))
+          PY

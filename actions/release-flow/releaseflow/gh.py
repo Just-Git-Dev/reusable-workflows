@@ -3,9 +3,10 @@
 WHY two classes: the release flow holds a write-capable App token for a few minutes. The
 safety property we want is not "the code is careful" but "the code CANNOT do anything else":
 no branch push, no tag delete, no release delete, no publishing with extra fields. So all
-writes go through `Writer.request`, which refuses everything outside a three-entry allowlist
-(draft release, publish, rerun-failed-jobs of one deploy run; never a tag or a ref;
-ALLOWED_CALLS, pinned verbatim by test_gh.py). A refused call never reaches the transport.
+writes go through `Writer.request`, which refuses everything outside a four-entry allowlist
+(draft release, publish, rerun-failed-jobs of one deploy run, dispatch of the one deploy
+workflow the Writer was built for; never a tag or a ref; ALLOWED_CALLS, pinned verbatim by
+test_gh.py). A refused call never reaches the transport.
 `Reader` has no write surface at all (GET only).
 
 A transport is a callable `(method, path, body) -> (status, data)`; `path` is relative to
@@ -26,13 +27,19 @@ _SLUG = r"[A-Za-z0-9_.-]+"
 _RELEASES = re.compile(rf"^repos/{_SLUG}/{_SLUG}/releases\Z")
 _RERUN = re.compile(rf"^repos/{_SLUG}/{_SLUG}/actions/runs/[0-9]+/rerun-failed-jobs\Z")
 _RELEASE = re.compile(rf"^repos/{_SLUG}/{_SLUG}/releases/\d+\Z", re.ASCII)
+_DISPATCH = re.compile(rf"repos/({_SLUG})/({_SLUG})/actions/workflows/({_SLUG})/dispatches")
+_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+_COMMIT = re.compile(r"[0-9a-f]{40}")
 
 # The ENTIRE write surface of the flow: no tag, no ref (the owner pushes the annotated tag;
-# J1). Adding a fourth entry must fail test_gh.py.
+# J1). Adding a fifth entry must fail test_gh.py.
 ALLOWED_CALLS = (
     "POST repos/{o}/{r}/releases  body.draft is true",
     "PATCH repos/{o}/{r}/releases/{id}  body == {\"draft\": false}",
     "POST repos/{o}/{r}/actions/runs/{id}/rerun-failed-jobs  no body",
+    "POST repos/{o}/{r}/actions/workflows/{file}/dispatches  body == {\"ref\": <branch>, "
+    "\"inputs\": {\"tag\": <vX.Y.Z>, \"commit\": <40 hex>}, \"return_run_details\": true}  "
+    "for the slot's own repo, file and branch only",
 )
 
 
@@ -126,8 +133,40 @@ class Reader:
                 raise GitHubError(f"GET {path}: more than 200 pages")
 
 
-def _allowed(method, path, body):
+def _dispatch_body_ok(body):
+    """The exact shape of a dispatch body; which branch it names is the target's business."""
+    if type(body) is not dict or set(body) != {"ref", "inputs", "return_run_details"}:
+        return False
+    ref, inputs = body["ref"], body["inputs"]
+    if type(ref) is not str or not ref or ref.startswith("refs/") or _TAG.fullmatch(ref):
+        return False
+    if type(inputs) is not dict or set(inputs) != {"tag", "commit"}:
+        return False
+    tag, commit = inputs["tag"], inputs["commit"]
+    return (type(tag) is str and _TAG.fullmatch(tag) is not None
+            and type(commit) is str and _COMMIT.fullmatch(commit) is not None
+            and body["return_run_details"] is True)
+
+
+def _dispatch_refusal(owner, repo, file, body, target):
+    if target is None:
+        return "this client was built without a dispatch target"
+    only_owner, only_repo, only_file, only_branch = target
+    if not _dispatch_body_ok(body):
+        return (f"dispatch body must be exactly {{ref: {only_branch}, inputs: {{tag: vX.Y.Z, "
+                "commit: <40 hex>}, return_run_details: true}")
+    if (owner, repo, file, body["ref"]) != (only_owner, only_repo, only_file, only_branch):
+        return (f"this client may dispatch only {only_file} on {only_branch} "
+                f"in {only_owner}/{only_repo}")
+    return None
+
+
+def _allowed(method, path, body, target=None):
     """Return None if allowed, else the reason for refusal."""
+    dispatch = _DISPATCH.fullmatch(path)
+    # an all-digit file part is a workflow id, which names no file to compare
+    if method == "POST" and dispatch and not dispatch[3].isdigit():
+        return _dispatch_refusal(*dispatch.groups(), body, target)
     if method == "POST" and _RELEASES.match(path):
         if isinstance(body, dict) and body.get("draft") is True:
             return None
@@ -144,11 +183,14 @@ def _allowed(method, path, body):
 
 
 class Writer:
-    def __init__(self, transport):
+    def __init__(self, transport, target=None):
+        """`target` is the one (owner, repo, workflow file, branch) this client may dispatch;
+        without it every dispatch is refused."""
         self._t = transport
+        self._target = None if target is None else tuple(target)
 
     def request(self, method, path, body=None):
-        why = _allowed(method, path, body)
+        why = _allowed(method, path, body, self._target)
         if why:
             raise Refused(f"{method} {path}: {why}")
         return self._t(method, path, body)
@@ -165,10 +207,22 @@ class Writer:
                          "draft": True})
 
     def rerun_failed(self, owner, repo, run_id):
-        """Re-run the failed jobs of ONE deploy run (H7 retry). The only actions/* write."""
+        """Re-run the failed jobs of ONE deploy run (H7 retry)."""
         self._ok("POST", f"repos/{owner}/{repo}/actions/runs/{int(run_id)}/rerun-failed-jobs",
                  None)
 
     def publish_release(self, owner, repo, release_id):
         return self._ok("PATCH", f"repos/{owner}/{repo}/releases/{release_id}",
                         {"draft": False})
+
+    def dispatch(self, owner, repo, file, branch, tag, commit):
+        """Start the target's deploy workflow once; returns the id of the run it made."""
+        path = f"repos/{owner}/{repo}/actions/workflows/{file}/dispatches"
+        status, data = self.request("POST", path, {
+            "ref": branch, "inputs": {"tag": tag, "commit": commit}, "return_run_details": True})
+        if not 200 <= status < 300:
+            raise GitHubError(f"POST {path}: HTTP {status}", status)
+        run_id = data.get("workflow_run_id") if isinstance(data, dict) else None
+        if type(run_id) is not int:  # a bool is not a run id
+            raise GitHubError(f"POST {path}: HTTP {status} without a workflow_run_id", status)
+        return run_id

@@ -83,6 +83,7 @@ registry's HTTP API.
 |---|---|
 | the serving revision runs another image | `the revision <rev> that serves <service> runs <digest>; the image of commit <sha> is <digest2>` |
 | traffic is split | `<service> does not serve all traffic from one revision` |
+| `image_path` is not an Artifact Registry path, or `service` is given without `gcp_project` and `gcp_region` | `could not read <what> (<why>): not proven, so not live` |
 | `image_digest` has the wrong shape (before any registry read) | `could not read the image (image_digest '<x>' is not sha256:<64 hex>): not proven, so not live` |
 | the label names another commit | `image <ref> carries revision '<value>', not commit <sha>` |
 | no label | `image <ref> carries no org.opencontainers.image.revision label` |
@@ -110,7 +111,19 @@ The calling job grants `contents: read` and `id-token: write`, and the workflow'
 permission. In Google Cloud the sign-in account only reads: the Cloud Run service and its serving
 revision, and the image's manifest and config in Artifact Registry.
 
-**TO BE COMPLETED BEFORE THE RELEASE (unit U12): the exact cloud permissions the sign-in account needs.**
+The account needs these three permissions, and no more:
+
+| Read | Call | Permission | Granted on | Reference page |
+|---|---|---|---|---|
+| the service's traffic (call with `service`) | `gcloud run services describe` | `run.services.get` | the service | [namespaces.services.get](https://docs.cloud.google.com/run/docs/reference/rest/v1/namespaces.services/get) |
+| the serving revision (call with `service`) | `gcloud run revisions describe` | `run.revisions.get` | the service's project | [namespaces.revisions.get](https://docs.cloud.google.com/run/docs/reference/rest/v1/namespaces.revisions/get) |
+| the image's manifest and config (both calls) | `GET /v2/.../manifests/...` and `/blobs/...` | `artifactregistry.repositories.downloadArtifacts` | the Artifact Registry repository | [Artifact Registry roles and permissions](https://docs.cloud.google.com/iam/docs/roles-permissions/artifactregistry) |
+
+The registry reads are calls of the Docker registry protocol, which has no reference page per method:
+`downloadArtifacts` is taken from the roles page, where `roles/artifactregistry.reader` holds it. The
+predefined role `roles/run.viewer` holds the two Cloud Run permissions. The access token itself needs
+no permission beyond the sign-in: the workload identity binding that lets the repo act as the account.
+This set has not been tried against a real project.
 
 ## What it proves, and what it does not
 
