@@ -6,7 +6,8 @@ answers of 2026-12-22 (section 15) and the results of the placement review of th
 corrected on 2026-12-23 after a check of the plan against the code of the three repos; section 17
 says what was read for that. No source, test or CI file was changed by this revision. Twelve open
 points were raised for the owner (section 16): N1 to N9, of which N2, N5 and N6 were widened, and the
-new N10 to N12. N10 (section 15b) and N11 were answered on 2026-12-23; the other ten wait.
+new N10 to N12. N10 (section 15b) and N11 were answered on 2026-12-23, and N12 was closed by an
+earlier ruling; N1 to N9 wait.
 
 **Controlling documents, in this order.** (1) The owner's rule of 2026-12-22 (section 2) and the
 owner's answers recorded in sections 15 and 15a. (2) The owner's rulings of 2026-12-22 in
@@ -79,7 +80,7 @@ of the project, so two for a staging and production pair (open point N5).
 | 7 | custom sign-in accounts with a review date | RW minor | says "release" |
 | 8a | jobs, queues and schedules from the register | RW minor, ACCESS role files | says "release"; runs the role script, then the re-anchor |
 | 8b | hand-over tools, with a prune of their own | ENGINE minor (5e), RW minor, one ACCESS test | says "release" twice |
-| 8c | each running project moves to its register | per project | approves one release run and one hand-over prune per project; decides open point N12 before one consumer moves |
+| 8c | each running project moves to its register | per project | approves one release run and one hand-over prune per project; the consumer of N12 (closed: A, by ruling R9) finishes its own secret migration before it moves |
 | 9 | later hardening: `repo-admin` limited to `<d>-env` secrets; Google checks branch and workflow file; log view | ACCESS roles, ENGINE | runs the role script, then the re-anchor; own plans |
 
 **What the owner must do by hand, and when.**
@@ -155,8 +156,8 @@ alone needs is two edits, or an edit of the test. Open point N5 asks for a per-s
    (section 14).
 4. **Only if open point N6 is answered B: the first use of an add-on group of Google services.** One
    central line per environment, caused by an application change.
-5. **Only if open point N12 is answered B: a family of secrets that is not a `<d>-env`.** One central
-   line with a secret-name condition.
+5. *(Dropped on 2026-12-23: a family of secrets that is not a `<d>-env`. N12 is closed with A, so
+   there is no such family after the consumer's own migration.)*
 
 **Not exceptions, because the rule's own words cover them or they are not application changes:** a new
 environment (this includes the cross-project registry grant between two environments, section 9,
@@ -223,7 +224,7 @@ and is corrected by the docs unit of phase 2.
 8. **Phase 8 last.** 8a (job kind) needs the owner's run of the role script and the re-anchor. 8b
    (hand-over tools) needs 4, 5b and 8a's design, and it rewrites ACCESS's mode test before the first
    move. 8c moves one project at a time, the project with jobs only after 8a, and the consumer of
-   open point N12 only after that point is answered.
+   N12 only after its own secret migration (ruling R9, option A) is done.
 9. **Phase 9 after phase 5a's audit** shows which secrets exist; its other two parts wait for nothing
    and nothing waits for them.
 
@@ -1976,6 +1977,12 @@ does not fit, and the account that holds the line is retired by the move.
   because `repo-admin` would again manage secrets that are not named `<d>-env`.
 - Recommendation: B for the move, because it changes nothing in the consumer's flow and uses a form
   phase 5a builds anyway; A where the consumer's session finds it cheap. Not C.
+- **CLOSED on 2026-12-23 without asking: the owner had already chosen A** (ruling R9 of 2026-12-04,
+  `ACCESS:DECISIONS.md`, "Staging by code"; missed when this point was written). The hand-made admin
+  line is retired and the secrets move to the `<d>-env` path, as an item of the consumer's own
+  project: staging first, before its stage is rebuilt; production follows by its own migration. The
+  gate of part 8c stays: that consumer's production does not move, and its shared deploy account is
+  not retired, before its own migration is done. Options B and C are not built.
 
 ## 17. Evidence index
 
