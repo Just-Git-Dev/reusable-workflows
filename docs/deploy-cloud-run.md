@@ -96,6 +96,7 @@ Two things this depends on, both worth confirming per repo before converting:
 | `image` | input | `''` | deploy a **prebuilt** image instead of building: digest reference only (`…@sha256:<64 hex>`), a tag is refused. See [Deploy a prebuilt image](#deploy-a-prebuilt-image-image-v410) |
 | `build_only` | input | `false` | build **and push**, then stop — no Cloud Run mutation, no Deployment record. See below |
 | `reuse_existing_image` | input | `false` | **added in v8.2.0.** With `build_only`: if `image_tag` already exists in the registry, use that image and do not build. See [Build once, reuse on a re-run](#build-once-reuse-on-a-re-run) |
+| `require_existing_image` | input | `false` | **since v8.7.0.** With `reuse_existing_image`: if `image_tag` is not in the registry, stop instead of building. See [Build once, reuse on a re-run](#build-once-reuse-on-a-re-run) |
 | `release_tag` | input | `''` | **added in v8.2.0.** A second tag, `vX.Y.Z`, for the same image. Refused if it already names another one. Needs `reuse_existing_image` |
 | `github_environment` | input | `''` | **added in v8.2.0.** The GitHub Environment of the calling repo the job runs in. Empty = none, as today. **Not the same as `environment`**, which is only a label. See [Running in a GitHub Environment](#running-in-a-github-environment) |
 | `dry_run` | input | `false` | build only — **no push**, no Cloud Run mutation |
@@ -269,6 +270,13 @@ the image is tagged independently:
       require_semver: false                 # 0.1.8 is not vX.Y.Z
 ```
 
+In a run started on the base branch with a `tag` input, `github.ref_name` is the branch, not the tag. Pass
+the commit the tag resolved to instead:
+
+```yaml
+      checkout_ref: ${{ needs.source.outputs.commit }}   # from actions/release-source
+```
+
 ## Deploy a prebuilt image (`image`, v4.1.0)
 
 `image: <region>-docker.pkg.dev/<project>/<repo>/<name>@sha256:<64 hex>` deploys an image that
@@ -334,6 +342,20 @@ The run reads both tags after login and before any build:
 | exists | exists, same digest | reuse; nothing is written |
 | exists | exists, another digest | **refused** |
 
+**`require_existing_image: true`** (default false) changes one thing: where `image_tag` is absent and
+`release_tag` is not given or absent, the run **stops** instead of building. Without the input a missing
+image is built, not refused. The message:
+
+`image_tag <tag> is not in the registry and require_existing_image is set. Nothing was built and nothing was written. If a push run of this commit exists and is less than 30 days old, re-run it. Otherwise put a new commit on <branch>, for example a revert, let it build there, and release that.`
+
+`<branch>` in this message is the repo's default branch (`github.event.repository.default_branch`).
+
+A workflow that builds on push passes it like this, so a push run builds and a release run never does:
+
+```yaml
+      require_existing_image: ${{ needs.source.outputs.mode == 'release' }}
+```
+
 - `::error::release_tag <tag> already exists on <digest>, not on <image_tag> (<digest or "absent">). A released tag is never moved. Nothing was written.`
 - Only a "not found" answer means absent, by the same match as
   [`promote-image`](promote-image.md#re-running-a-release-skip_existing_tag). Any other failed read stops
@@ -365,6 +387,7 @@ Refused before login, with `::error::` and the text shown:
 | `reuse_existing_image` without `build_only` | `reuse_existing_image needs build_only: true` |
 | ... with an empty `image_tag` | `reuse_existing_image needs image_tag: a branch name as the tag would reuse an old image for new code` |
 | ... with `also_tag_latest: true` (the default) | `reuse_existing_image needs also_tag_latest: false: a reused image may be older than :latest` |
+| `require_existing_image` without `reuse_existing_image` | `require_existing_image needs reuse_existing_image: true` |
 | `release_tag` without `reuse_existing_image` | `release_tag needs reuse_existing_image: true` |
 | `release_tag` not `vX.Y.Z` | `release_tag '<tag>' is not vX.Y.Z` |
 | `release_tag` equal to `image_tag` | `release_tag and image_tag are the same` |
@@ -491,6 +514,8 @@ jobs:
 
 What must be set, and why:
 
+- **In a run started on the base branch with a `tag` input** ([release-source](release-source.md)), `github.ref_type` is `branch`, so the
+  `release_tag` line above adds no label. Pass `release_tag: ${{ inputs.tag }}` (empty on a push).
 - **`checkout_ref` in both calls.** Without it the run checks out `image_tag`, and `sha-...` is not a git ref.
   The deploy call needs it too: the commit it checks out is the one it stamps as live.
 - **`require_semver: false` in both.** It is checked even with `image`, and a hand dispatch has no version.
@@ -513,6 +538,36 @@ A re-run of the live version passes.
 **Production** repeats the deploy call with its own project, account and label, and with the digest from the
 staging record. Checking first that the version tag and the `sha-` tag still name that digest is the caller's
 job: this workflow deploys the digest it is given and compares it with no tag.
+
+## A release deploy started on the base branch
+
+For a repo whose release publishes first and then starts the deploy
+([release-source](release-source.md) has the whole workflow and its rules). The deploy workflow does both
+the registry work and the rollback, because `promote-image` and `rollback-service` cannot run in a
+GitHub Environment.
+
+| The job must | What this workflow does |
+|---|---|
+| run in the caller's Environment | the input `github_environment`; its one job names it |
+| give [release-live-check](release-live-check.md) a digest | the output `image_digest`: of the reused image, the prebuilt image or the build |
+| not build when the commit's image exists | with `build_only` and `reuse_existing_image`, an existing `image_tag` skips the registry login, Buildx and the build |
+| handle a missing image | it is built from `checkout_ref` and pushed under `image_tag`, and the run does **not** stop, unless `require_existing_image` is set. A read that fails for another reason than "not found" stops it, with nothing written |
+| put the version label on it | `release_tag` is added to the digest and read back. A release tag on another digest is refused before any build |
+| meet the input rules | `build_only: true`, an `image_tag`, `also_tag_latest: false` (the default is true) and a `release_tag` of the form `vX.Y.Z` that differs from `image_tag` |
+| roll back onto an existing image | the input `image`, a digest only. The digest is read from the registry first; a missing one fails the run before the service is touched |
+| keep the service's other settings | the default `update-image` changes the image and labels only, if no env-file or secret input is passed: old code with the newest settings |
+| stamp the commit on the service | the label `jgd_commit` is the commit checked out, so a rollback passes `checkout_ref` = the old version's commit |
+| not be refused by the forward-only guard | off by default. When on, an older commit is refused, so turn it off for a rollback. It also needs `environment`, a label that differs from `github_environment` in any letter case |
+| have a tag name when `image` is given | no tag is written, but the run still needs an `image_tag`, or `require_semver: false` |
+
+- **A rollback can be refused over `latest`.** With no `env_secret` passed, the run stops when the live
+  service mounts its `-env` secret at `latest`. Pass `env_secret` and `env_mount_path`, or
+  `pin_env: false`. The step also runs on a dry run, so a dry-run test of the rollback shows it.
+- **A release whose image the clean-up has removed** (by default it keeps the newest 5 releases) has
+  neither tag any more. With `require_existing_image` the run stops. Without it, the old commit is built
+  again and the old version tag goes on the new, untested digest, and nothing refuses that.
+- A switch of traffic to an existing revision (`rollback-service`'s second mode) is not offered in an
+  Environment.
 
 ## Running in a GitHub Environment
 
@@ -717,6 +772,14 @@ deployment record was written; without it, one was. So the planned form was kept
 No other workflow waits for the proof run. [bootstrap-pubsub](bootstrap-pubsub.md),
 [rotate-signing-keypair](rotate-signing-keypair.md) and `ensure-firebase-auth` use the plain form that other
 workflows here already use, and the first two read no Environment secret.
+
+## The revision label on built images
+
+**Since v8.7.0.** Every image this workflow builds carries the label
+`org.opencontainers.image.revision`, set to the commit the run checked out. No input, permission or
+output changes. Two effects are visible: new images carry the label, and it wins over a `LABEL` of the
+same name in your Dockerfile. [release-live-check](release-live-check.md) reads it. An image that
+`reuse_existing_image` reuses, or one given by `image`, is not relabelled.
 
 ## Live-commit stamping
 

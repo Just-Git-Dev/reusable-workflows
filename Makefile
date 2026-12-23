@@ -26,7 +26,7 @@ LOCAL_CHECKS := names secrets
 # version-sweep is also reached from the hook, as preflight's configured verifier.
 CI_ONLY_CHECKS := venv catalog docs-coverage doc-anchors version-sweep stamp-tests v1-frozen \
   v1-selftest doc-examples plan-fixtures secret-plan-fixtures repos-plan-fixtures \
-  concurrency-groups step-bodies step-bodies-ops release-gate refresh-api-spec release-flow image-identity \
+  concurrency-groups step-bodies step-bodies-ops release-gate refresh-api-spec release-flow release-source release-live-check image-identity \
   compile-actions tools-promtool alertgen alert-catalog ci-gate-tests preflight-suite \
   needs-green secrets-selftest k8s-live buildx-live hub-refuse hub-outage-live
 # Everything ci.yml must call. Derived; no aggregate target runs it.
@@ -258,6 +258,12 @@ refresh-api-spec: venv
 
 release-flow: venv
 	$(PY) tests/run_release_flow_tests.py
+
+release-source: venv
+	$(PY) tests/run_release_source_tests.py
+
+release-live-check: venv
+	$(PY) tests/run_release_live_check_tests.py
 
 # release.yml's pre-tag gate: waits for the `all green` check-run of the commit being tagged and
 # fails unless it succeeded (scripts/check_release_green.py; its tests run under release-flow).

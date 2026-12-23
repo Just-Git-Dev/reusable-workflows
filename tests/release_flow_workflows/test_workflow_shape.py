@@ -237,6 +237,24 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(s["env"]["RELEASE_FLOW_READ_TOKEN"], "${{ steps.app.outputs.token || secrets.github-token }}")
         self.assertNotIn("WRITE_TOKEN", wf.text("release-plan.yml"))
 
+    def test_plan_runs_deploy_start_with_the_read_token_after_pyyaml(self):  # T11
+        steps = self.jobs["resolve"]["steps"]
+        found = [i for i, s in enumerate(steps) if "release-flow deploy-start" in s.get("run", "")]
+        self.assertEqual(len(found), 1, "resolve has no step running release-flow deploy-start")
+        yaml_step = [i for i, s in enumerate(steps)
+                     if "pip install" in s.get("run", "") and "pyyaml" in s.get("run", "")]
+        self.assertEqual(len(yaml_step), 1)
+        self.assertGreater(found[0], yaml_step[0], "deploy-start reads workflow files with PyYAML")
+        env = steps[found[0]].get("env") or {}
+        self.assertEqual(env.get("RELEASE_FLOW_READ_TOKEN"),
+                         "${{ steps.app.outputs.token || secrets.github-token }}")
+        self.assertNotIn("RELEASE_FLOW_WRITE_TOKEN", env)
+        publish = wf.jobs(wf.load("release-publish.yml"))
+        for n in range(1, wf.SLOTS + 1):
+            _, app = wf.step_by_id(publish[f"publish-{n}"], "app")
+            self.assertEqual(wf.perms(app), {"permission-contents": "write",
+                                             "permission-actions": "write"}, f"publish-{n}")
+
     def test_service_gates_uses_the_pinned_check_release_gate(self):
         steps = self.jobs["service-gates"]["steps"]
         gate = steps[-1]

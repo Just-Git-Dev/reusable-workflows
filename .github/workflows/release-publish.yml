@@ -16,8 +16,9 @@ name: Release publish (reusable)
 #     `github-token` secret instead of the App; the first step of the verdict job refuses unless
 #     exactly one mode is given. Caller example: `client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}`.
 #   - Every App write goes through the CLI's allowlisted client: create a draft Release, PATCH a
-#     release with exactly {"draft": false}, and re-run the failed jobs of that release's own
-#     Deploy run. No tag, no ref, no delete.
+#     release with exactly {"draft": false}, start that service's one configured deploy workflow
+#     on its default branch (dispatch mode only, sent once), and re-run the failed jobs of that
+#     release's own Deploy run. No tag, no ref, no delete.
 #   - Inputs reach shell only through `env:`, never `${{ }}` inside `run:`.
 #   - The report job holds only the caller's GITHUB_TOKEN (pull-requests: write for the comment).
 #   - A failure never fails the verdict job: the report job must still say what happened.
@@ -76,7 +77,7 @@ env:
   # Commit the tag points at; the checkouts below use it, not the tag name.
   WORKFLOW_SOURCE_SHA: bbd0df0ee2adee5a4ae3ef4897d970b7a05eeaeb  # v8.6.0
   # Git tree hash of actions/release-flow at that release; every job refuses any other CLI.
-  RELEASE_FLOW_TREE: "dffcac67eddffd3d4907ab00ea8b0ad96c35c58a"
+  RELEASE_FLOW_TREE: "0393804756145260a84eb203b43eef2d959a7ee6"
 
 defaults:
   run:
@@ -279,7 +280,7 @@ jobs:
           owner: ${{ steps.slot.outputs.owner }}
           repositories: ${{ steps.slot.outputs.repo }}
           permission-contents: write
-          permission-actions: write  # retry: ONLY rerun-failed-jobs on this release's own Deploy run
+          permission-actions: write  # ONLY: dispatch this service's deploy workflow (dispatch mode), rerun-failed-jobs on this release's own Deploy run
 
       - name: Publish the draft, wait for the Deploy, prove it live
         id: p
@@ -396,7 +397,7 @@ jobs:
           owner: ${{ steps.slot.outputs.owner }}
           repositories: ${{ steps.slot.outputs.repo }}
           permission-contents: write
-          permission-actions: write  # retry: ONLY rerun-failed-jobs on this release's own Deploy run
+          permission-actions: write  # ONLY: dispatch this service's deploy workflow (dispatch mode), rerun-failed-jobs on this release's own Deploy run
 
       - name: Publish the draft, wait for the Deploy, prove it live
         id: p
@@ -513,7 +514,7 @@ jobs:
           owner: ${{ steps.slot.outputs.owner }}
           repositories: ${{ steps.slot.outputs.repo }}
           permission-contents: write
-          permission-actions: write  # retry: ONLY rerun-failed-jobs on this release's own Deploy run
+          permission-actions: write  # ONLY: dispatch this service's deploy workflow (dispatch mode), rerun-failed-jobs on this release's own Deploy run
 
       - name: Publish the draft, wait for the Deploy, prove it live
         id: p
@@ -630,7 +631,7 @@ jobs:
           owner: ${{ steps.slot.outputs.owner }}
           repositories: ${{ steps.slot.outputs.repo }}
           permission-contents: write
-          permission-actions: write  # retry: ONLY rerun-failed-jobs on this release's own Deploy run
+          permission-actions: write  # ONLY: dispatch this service's deploy workflow (dispatch mode), rerun-failed-jobs on this release's own Deploy run
 
       - name: Publish the draft, wait for the Deploy, prove it live
         id: p
@@ -747,7 +748,7 @@ jobs:
           owner: ${{ steps.slot.outputs.owner }}
           repositories: ${{ steps.slot.outputs.repo }}
           permission-contents: write
-          permission-actions: write  # retry: ONLY rerun-failed-jobs on this release's own Deploy run
+          permission-actions: write  # ONLY: dispatch this service's deploy workflow (dispatch mode), rerun-failed-jobs on this release's own Deploy run
 
       - name: Publish the draft, wait for the Deploy, prove it live
         id: p
@@ -864,7 +865,7 @@ jobs:
           owner: ${{ steps.slot.outputs.owner }}
           repositories: ${{ steps.slot.outputs.repo }}
           permission-contents: write
-          permission-actions: write  # retry: ONLY rerun-failed-jobs on this release's own Deploy run
+          permission-actions: write  # ONLY: dispatch this service's deploy workflow (dispatch mode), rerun-failed-jobs on this release's own Deploy run
 
       - name: Publish the draft, wait for the Deploy, prove it live
         id: p

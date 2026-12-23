@@ -16,6 +16,25 @@ OWNER = "consumer-a-org"
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 SHA_C = "c" * 40
+PUBLISHED_AT = "2026-12-01T00:00:00Z"   # published_at of a release this fake made public
+STARTED_AT = "2026-12-01T00:00:05Z"     # created_at of a run this fake started
+OK_SCRIPT = [("completed", "success")]
+
+
+def job(name, conclusion="success", status="completed"):
+    """One entry of a run's jobs list."""
+    return {"name": name, "status": status, "conclusion": conclusion}
+
+
+def live_jobs(commit):
+    """The jobs of a green deploy run that proved `commit` is live."""
+    return [job(f"image-check / image-commit {commit}"), job("deploy / deploy"),
+            job(f"live / live-commit {commit}")]
+
+
+def _rerunnable(status, conclusion):
+    """GitHub re-runs failed jobs only of a run that is over and was not successful."""
+    return status == "completed" and conclusion != "success"
 
 
 class Repo:
@@ -35,6 +54,7 @@ class Repo:
         self.reruns = 0          # rerun-failed-jobs calls received (run_attempt = 1 + reruns)
         self.stale_after_rerun = 0   # polls that still show the old failed attempt after a rerun
         self.stale_polls = 0
+        self.rerun_at_poll = None    # deploy_polls when the last rerun was asked
         self.extra_runs = []     # additional deploy runs returned by the runs listing
         self.ci_runs = {}        # (workflow file, head sha) -> [runs]
         self.parents = {}        # commit sha -> [parent shas]
@@ -53,12 +73,66 @@ class Repo:
         self.changelog_path = "CHANGELOG.md"
         self.run_name = "Deploy {tag}"     # the run-name the fake deploy run carries
         self._next_id = 100
+        # -- dispatch mode: runs addressed by id (release mode uses deploy_script above) --
+        self.default_branch = "main"
+        self.default_head = SHA_C          # head_sha of a run started on the base branch
+        self.workflow_states = {}          # workflow file -> state (unlisted: "active")
+        self.runs = {}                     # run id -> run record, see add_run
+        self.dispatch_script = OK_SCRIPT   # script of a run started by a dispatch
+        self.dispatch_jobs = None          # its jobs (None: live_jobs(the commit input))
+        self.dispatch_overrides = {}       # run fields to replace, e.g. {"event": "push"}
+        self.dispatch_answer = None        # (status, data) instead of the 200; the run exists
+        self._next_run_id = 1000
+
+    def add_run(self, tag, commit, workflow="deploy.yml", script=None, jobs=None,
+                created_at=STARTED_AT, **fields):
+        """A run of `workflow` that GET actions/runs/{id}, its jobs and the workflow_dispatch
+        run list serve -> its id. `script` is [(status, conclusion)], one entry consumed per
+        read by id, the last one repeating. `fields` replace run fields (event, head_branch,
+        head_sha, display_title)."""
+        self._next_run_id += 1
+        rid = self._next_run_id
+        data = {"id": rid, "head_branch": self.base_branch, "head_sha": self.default_head,
+                "event": "workflow_dispatch",
+                "display_title": self.run_name.replace("{tag}", tag),
+                "created_at": created_at, "path": f".github/workflows/{workflow}",
+                "html_url": f"https://github.com/{OWNER}/{self.name}/actions/runs/{rid}"}
+        data.update(fields)
+        self.runs[rid] = {"data": data, "script": list(script or OK_SCRIPT), "polls": 0,
+                          "attempt": 1, "stale": 0, "rerun_at": None,
+                          "jobs": live_jobs(commit) if jobs is None else list(jobs)}
+        return rid
+
+    def run_state(self, rid, consume=False):
+        """The run as the API shows it now. `consume` advances its script (a read by id)."""
+        rec = self.runs[rid]
+        i = min(rec["polls"], len(rec["script"]) - 1)
+        status, conclusion = rec["script"][i]
+        attempt = rec["attempt"]
+        if consume:
+            if rec["stale"] > 0:  # GitHub still showing the previous attempt
+                rec["stale"] -= 1
+                status, conclusion, attempt = "completed", "failure", attempt - 1
+            else:
+                rec["polls"] += 1
+        return {**rec["data"], "status": status, "conclusion": conclusion,
+                "run_attempt": attempt}
+
+    def add_tag_run(self, tag, sha, workflow="deploy.yml", event="push", n=1):
+        """A run of `workflow` on the tag ref, as the list with head_sha=`sha` returns it."""
+        run = {"id": n, "head_branch": tag, "head_sha": sha, "event": event,
+               "status": "completed", "conclusion": "success", "created_at": PUBLISHED_AT,
+               "display_title": self.run_name.replace("{tag}", tag),
+               "html_url": f"https://github.com/{OWNER}/{self.name}/actions/runs/{n}"}
+        self.ci_runs.setdefault((workflow, sha), []).append(run)
+        return run
 
     def add_release(self, tag, draft=False):
         self._next_id += 1
         rel = {"id": self._next_id, "tag_name": tag, "draft": draft, "name": tag}
         self.releases.append(rel)
         if not draft:  # a published release has its tag; a draft's tag is added via add_tag
+            rel["published_at"] = PUBLISHED_AT
             self.refs.setdefault(tag, {"type": "commit", "sha": "e" * 40})
         return rel
 
@@ -84,6 +158,8 @@ class FakeGitHub:
         self.requests = []
         self.page_size = page_size
         self.fail = []  # (method, regex, status): next matching request returns status
+        self.failures = []  # filled by fail_next
+        self.lost = []      # filled by lose_answer
 
     def repo(self, name):
         return self.repos.setdefault(name, Repo(name))
@@ -91,27 +167,89 @@ class FakeGitHub:
     def writes(self):
         return [r for r in self.requests if r[0] != "GET"]
 
+    def fail_next(self, method, rx, status, times=1, skip=0):
+        """The next `times` requests of a route (method + regex searched in the path, query
+        included) return `status` and have no effect; status 0 raises a network error. The
+        first `skip` matching requests are served normally."""
+        self.failures.append({"method": method, "rx": rx, "status": status,
+                              "times": times, "skip": skip})
+
+    def lose_answer(self, method, rx, times=1, status=0):
+        """The next `times` matching requests TAKE EFFECT, then raise a network error
+        (status 0) or return `status`: a write whose answer is lost."""
+        self.lost.extend([(method, rx, status)] * times)
+
+    def _injected(self, method, path):
+        for f in self.failures:
+            if f["times"] and f["method"] == method and re.search(f["rx"], path):
+                if f["skip"]:
+                    f["skip"] -= 1
+                    continue
+                f["times"] -= 1
+                return f["status"]
+        return None
+
+    @staticmethod
+    def _network_error(method, path):
+        import gh
+        raise gh.GitHubError(f"{method} {path}: network error: timed out")
+
     def __call__(self, method, path, body=None):
         self.requests.append((method, path, body))
         for i, (m, rx, status) in enumerate(self.fail):
             if m == method and re.search(rx, path):
                 del self.fail[i]
                 if status == 0:  # a transport failure: the request left, no response came back
-                    import gh
-                    raise gh.GitHubError(f"{method} {path}: network error: timed out")
+                    self._network_error(method, path)
                 return status, {"message": "injected"}
+        status = self._injected(method, path)
+        if status is not None:
+            if status == 0:
+                self._network_error(method, path)
+            return status, {"message": "injected"}
         u = urlsplit(path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         mt = re.match(rf"^repos/{OWNER}/([^/]+)(?:/(.*))?$", u.path)
         if not mt or mt.group(1) not in self.repos:
             return 404, {"message": "Not Found"}
-        return self._route(self.repos[mt.group(1)], method, mt.group(2) or "", q, body)
+        answer = self._route(self.repos[mt.group(1)], method, mt.group(2) or "", q, body)
+        for i, (m, rx, status) in enumerate(self.lost):
+            if m == method and re.search(rx, path):
+                del self.lost[i]
+                if status == 0:
+                    self._network_error(method, path)
+                return status, {"message": "injected"}
+        return answer
+
+    def _run_list(self, repo, wf, q):
+        """Runs of `wf` made by add_run or a dispatch, newest first, filtered by event, branch
+        and created (`>=X`, `>X` or `X..Y`), in pages. Reading it advances no script."""
+        runs = [repo.run_state(i) for i in sorted(repo.runs, reverse=True)
+                if repo.runs[i]["data"]["path"] == f".github/workflows/{wf}"]
+        for key, field in (("event", "event"), ("branch", "head_branch")):
+            if key in q:
+                runs = [r for r in runs if r[field] == q[key]]
+        c = q.get("created")
+        if c:
+            if c.startswith(">="):
+                runs = [r for r in runs if r["created_at"] >= c[2:]]
+            elif c.startswith(">"):
+                runs = [r for r in runs if r["created_at"] > c[1:]]
+            elif ".." in c:
+                lo, hi = c.split("..", 1)
+                runs = [r for r in runs if lo <= r["created_at"] <= hi]
+            else:  # an unknown filter must not silently match everything
+                raise AssertionError(f"fake: unsupported created filter {c!r}")
+        size = min(int(q.get("per_page", 30)), self.page_size)
+        page = int(q.get("page", 1))
+        return {"total_count": len(runs), "workflow_runs": runs[(page - 1) * size: page * size]}
 
     def _route(self, repo, method, rest, q, body):
         nf = (404, {"message": "Not Found"})
         if method == "GET":
             if rest == "":
-                return 200, {"name": repo.name, "permissions": {"push": repo.can_push}}
+                return 200, {"name": repo.name, "permissions": {"push": repo.can_push},
+                             "default_branch": repo.default_branch}
             if rest == "git/matching-refs/tags/v":
                 # Like real GitHub: matching-refs is NOT paginated -- every page returns every
                 # matching ref (measured 2026-10-09: core pages 1, 2, 50 each returned 152).
@@ -120,12 +258,12 @@ class FakeGitHub:
             if rest == "releases":
                 size = min(int(q.get("per_page", 30)), self.page_size)
                 page = int(q.get("page", 1))
-                return 200, repo.releases[(page - 1) * size: page * size]
+                return 200, [dict(r) for r in repo.releases[(page - 1) * size: page * size]]
             m = re.match(r"^releases/(\d+)$", rest)
             if m:
                 for r in repo.releases:
                     if r["id"] == int(m.group(1)):
-                        return 200, r
+                        return 200, dict(r)   # a copy: a later PATCH must not change it
                 return nf
             # base=main head=sha: "behind" = sha is an ancestor of main (GitHub's semantics)
             m = re.match(rf"^compare/{re.escape(repo.base_branch)}\.\.\.([0-9a-f]+)$", rest)
@@ -156,6 +294,38 @@ class FakeGitHub:
                 text = repo.files[(m.group(1), q.get("ref"))]
                 return 200, {"content": base64.encodebytes(text.encode()).decode(),
                              "encoding": "base64"}
+            if m:  # a directory: the files served under it at this ref
+                prefix = m.group(1).rstrip("/") + "/"
+                entries = {}
+                for p, ref in repo.files:
+                    if ref == q.get("ref") and p.startswith(prefix):
+                        name, slash, _ = p[len(prefix):].partition("/")
+                        entries[name] = {"name": name, "path": prefix + name,
+                                         "type": "dir" if slash else "file"}
+                if entries:
+                    return 200, [entries[n] for n in sorted(entries)]
+            m = re.match(r"^actions/runs/(\d+)$", rest)
+            if m and int(m.group(1)) in repo.runs:
+                return 200, repo.run_state(int(m.group(1)), consume=True)
+            m = re.match(r"^actions/runs/(\d+)/jobs$", rest)
+            if m and int(m.group(1)) in repo.runs:
+                size = min(int(q.get("per_page", 30)), self.page_size)
+                page = int(q.get("page", 1))
+                jobs = repo.runs[int(m.group(1))]["jobs"]
+                return 200, {"total_count": len(jobs),
+                             "jobs": jobs[(page - 1) * size: page * size]}
+            m = re.match(r"^actions/workflows/([^/]+)$", rest)
+            if m:
+                wf = m.group(1)
+                path = f".github/workflows/{wf}"
+                if wf not in repo.workflow_states and path not in {p for p, _ in repo.files}:
+                    return nf
+                return 200, {"name": wf, "path": f".github/workflows/{wf}",
+                             "state": repo.workflow_states.get(wf, "active")}
+            m = re.match(r"^actions/workflows/([^/]+)/runs$", rest)
+            if m and not q.get("head_sha") and not q.get("status") \
+                    and (q.get("event") == "workflow_dispatch" or "created" in q):
+                return 200, self._run_list(repo, m.group(1), q)
             if q.get("head_sha") and re.match(r"^actions/workflows/([^/]+)/runs$", rest):
                 wf = rest.split("/")[2]
                 return 200, {"workflow_runs": repo.ci_runs.get((wf, q["head_sha"]), [])}
@@ -224,12 +394,39 @@ class FakeGitHub:
                          "display_title": "Deploy main", "run_attempt": 1,
                          "status": "completed", "conclusion": "failure"}
                 return 200, {"workflow_runs": [decoy, mine, *repo.extra_runs]}
+        m = re.match(r"^actions/workflows/([^/]+)/dispatches$", rest)
+        if method == "POST" and m:
+            inputs = body["inputs"]
+            rid = repo.add_run(inputs.get("tag", ""), inputs.get("commit", ""), m.group(1),
+                               repo.dispatch_script, repo.dispatch_jobs,
+                               **{"head_branch": body["ref"], **repo.dispatch_overrides})
+            if repo.dispatch_answer is not None:
+                return repo.dispatch_answer
+            return 200, {"workflow_run_id": rid,
+                         "run_url": f"https://api.github.com/repos/{OWNER}/{repo.name}"
+                                    f"/actions/runs/{rid}",
+                         "html_url": repo.runs[rid]["data"]["html_url"]}
         if method == "POST" and rest == "releases":
             return 201, repo.add_release(body["tag_name"], draft=body["draft"])
         m = re.match(r"^actions/runs/(\d+)/rerun-failed-jobs$", rest)
+        if method == "POST" and m and int(m.group(1)) in repo.runs:
+            rec = repo.runs[int(m.group(1))]
+            # the state the last read by id showed; nothing read since a rerun = still going
+            state = rec["script"][min(max(rec["polls"] - 1, 0), len(rec["script"]) - 1)]
+            if rec["polls"] == rec["rerun_at"] or not _rerunnable(*state):
+                return 403, {"message": "This workflow run cannot be re-run"}
+            rec["rerun_at"] = rec["polls"]
+            rec["attempt"] += 1
+            rec["stale"] = repo.stale_after_rerun
+            return 201, None
         if method == "POST" and m:
             if int(m.group(1)) != 2 or repo.published_tag is None:
                 return nf
+            if repo.deploy_script and repo.deploy_polls:
+                state = repo.deploy_script[min(repo.deploy_polls, len(repo.deploy_script)) - 1]
+                if repo.deploy_polls == repo.rerun_at_poll or not _rerunnable(*state):
+                    return 403, {"message": "This workflow run cannot be re-run"}
+            repo.rerun_at_poll = repo.deploy_polls
             repo.reruns += 1
             repo.stale_polls = repo.stale_after_rerun
             return 201, None
@@ -238,12 +435,14 @@ class FakeGitHub:
             for r in repo.releases:
                 if r["id"] == int(m.group(1)):
                     r["draft"] = body["draft"]
+                    if body["draft"] is False:
+                        r.setdefault("published_at", PUBLISHED_AT)
                     repo.published_tag = r["tag_name"]
                     obj = repo.refs.get(r["tag_name"], {}).get("sha")
                     repo.published_sha = repo.tag_objects.get(obj)
                     if repo.after_patch:
                         repo.after_patch(repo, r)
-                    return 200, r
+                    return 200, dict(r)
         return nf
 
 

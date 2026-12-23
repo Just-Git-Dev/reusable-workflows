@@ -173,6 +173,15 @@ jobs:
       r2_secret_access_key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
 ```
 
+**Started on the base branch with a tag input**, `github.ref_name` is the branch. Check the inputs with
+[release-source](release-source.md) in a first job named `source`, make the build job `needs: source`,
+build from the commit it returns and pass the tag:
+
+```yaml
+      # build job: actions/checkout with  ref: ${{ needs.source.outputs.commit }}
+      version: ${{ inputs.tag }}
+```
+
 ## Concurrency
 
 `publish-r2-<bucket>-<prefix>`, without `cancel-in-progress`, declared on the **`latest` job

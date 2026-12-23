@@ -72,7 +72,7 @@ env:
   # Commit the tag points at; the checkouts below use it, not the tag name.
   WORKFLOW_SOURCE_SHA: bbd0df0ee2adee5a4ae3ef4897d970b7a05eeaeb  # v8.6.0
   # Git tree hash of actions/release-flow at that release; every job refuses any other CLI.
-  RELEASE_FLOW_TREE: "dffcac67eddffd3d4907ab00ea8b0ad96c35c58a"
+  RELEASE_FLOW_TREE: "0393804756145260a84eb203b43eef2d959a7ee6"
 
 defaults:
   run:

@@ -10,6 +10,11 @@ artifact move, so mixing the two would corrupt that invariant. This workflow onl
 buys time — **the permanent fix is always `git revert` + a new linear tag through
 `promote-image`.**
 
+> **This workflow cannot run in a GitHub Environment**, in either mode. It has no `github_environment`
+> input. So it is not for a job whose sign-in account accepts an Environment only. To roll back an image
+> there, use
+> [deploy-cloud-run](deploy-cloud-run.md#a-release-deploy-started-on-the-base-branch) with `image`.
+
 ## Two modes
 
 | `mode` | What it does | Secrets |

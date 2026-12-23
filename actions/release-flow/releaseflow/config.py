@@ -13,6 +13,9 @@ or deploy runs from this flow, and appear only as the consumer side of a contrac
 Optional top-level keys (defaults in brackets): release_dir [releases], base_branch [main],
 changelog [{path: CHANGELOG.md, heading: "## {version}"}; null turns the check off],
 deploy_run_name [Deploy {tag}]. Service kinds: image, pages, download (see docs/release-flow.md).
+
+A service's `deploy_workflow` is a file name (the release event starts it) or, for an image
+service only, {file, start: dispatch[, commit: {path}]}: release-publish starts it itself.
 """
 
 from __future__ import annotations
@@ -61,6 +64,8 @@ class Service(NamedTuple):
     ci: tuple = ()
     health: Optional[Health] = None   # image services only (default applied by the loader)
     assets: tuple = ()                # download services only
+    start: str = "release"            # what starts the deploy: "release" or "dispatch"
+    commit_path: Optional[str] = None  # dotted path to the commit in the health response
 
 
 class Contract(NamedTuple):
@@ -155,6 +160,30 @@ def _health(raw, where):
     return Health(path, expect)
 
 
+# the names a dispatch can be sent for; an all-digit name cannot end like this
+_DISPATCH_FILE = re.compile(r"[A-Za-z0-9_.-]+\.ya?ml")
+
+
+def _deploy_workflow(raw, where):
+    """-> (file, start, commit path or None) of either form of `deploy_workflow`."""
+    value = raw.get("deploy_workflow")
+    if value is None or isinstance(value, str):
+        return _need(raw, "deploy_workflow", where), "release", None
+    bad = ConfigError(f"{where}: deploy_workflow must be a file name or "
+                      f"{{file, start: dispatch[, commit: {{path}}]}}, got {value!r}")
+    if not isinstance(value, dict) or set(value) - {"commit"} != {"file", "start"} \
+            or value["start"] != "dispatch" \
+            or not isinstance(value["file"], str) or not _DISPATCH_FILE.fullmatch(value["file"]):
+        raise bad
+    path = None
+    if "commit" in value:
+        commit = value["commit"]
+        path = commit.get("path") if isinstance(commit, dict) and set(commit) == {"path"} else None
+        if not isinstance(path, str) or not all(path.split(".")):
+            raise bad
+    return value["file"], "dispatch", path
+
+
 def _assets(raw, where):
     if not isinstance(raw, list) or not raw \
             or not all(isinstance(a, str) and a for a in raw) or len(set(raw)) != len(raw):
@@ -184,7 +213,10 @@ def from_dict(d) -> Config:
             raise ConfigError(f"{where}: duplicate repo or order")
         seen.add(repo)
         orders.add(order)
-        wf = _need(raw, "deploy_workflow", where)
+        wf, start, commit_path = _deploy_workflow(raw, where)
+        if start == "dispatch" and kind != "image":
+            raise ConfigError(f"{where}: only an image service can use start dispatch in this "
+                              f"release, not {kind}")
         health_url, image, health, assets = raw.get("health_url"), raw.get("image"), None, ()
         if kind == "image":
             health_url, image = _need(raw, "health_url", where), _need(raw, "image", where)
@@ -210,7 +242,7 @@ def from_dict(d) -> Config:
                 raise ConfigError(f"{where}: bad ci entry {w!r} (want {{workflow: file}})")
             ci.append(w["workflow"])
         services.append(Service(repo, kind, order, wf, health_url, image, tuple(ci), health,
-                                assets))
+                                assets, start, commit_path))
     if not services:
         raise ConfigError("no services configured")
     registry = d.get("gar_registry")

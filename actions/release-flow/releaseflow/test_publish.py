@@ -1,10 +1,12 @@
 """Tests for publish.py and guard.py (merge guard, concurrency)."""
 
 import copy
+import json
 import re
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
@@ -12,7 +14,10 @@ import gh  # noqa: E402
 import guard  # noqa: E402
 import manifest  # noqa: E402
 import publish  # noqa: E402
-from fake_github import CFG_DICT, FakeClock, FakeGitHub, SHA_A, SHA_B, SHA_C  # noqa: E402
+import report  # noqa: E402
+from fake_github import (ALLOWED, CFG_DICT, OWNER, PUBLISHED_AT, FakeClock,  # noqa: E402
+                         FakeGitHub, SHA_A, SHA_B, SHA_C, job)
+from test_cli import call, tmpdir  # noqa: E402
 
 CFG = config.from_dict(CFG_DICT)
 OK = [("in_progress", None), ("completed", "success")]
@@ -559,6 +564,657 @@ class GuardTests(unittest.TestCase):
             p.wf_runs = [{"id": 5, "status": "in_progress"}, {"id": 9, "status": st}]
             with self.assertRaises(guard.GuardError, msg=st):
                 guard.concurrent(gh.Reader(f), self.ROOT, "release.yml", 5)
+
+
+# -- dispatch mode: release-publish starts the deploy itself --------------------------------
+# These go through the command (release_flow.main), so they depend on the config form, the
+# exit code and the printed status, not on the signature of publish_repo or of the Writer.
+
+TAG = "v0.132.0"
+CORE = f"repos/{OWNER}/core"
+DISPATCHES = f"{CORE}/actions/workflows/deploy.yml/dispatches"
+BODY = {"ref": "main", "inputs": {"tag": TAG, "commit": SHA_A}, "return_run_details": True}
+NOT_STARTED = "published-not-started"
+
+N1_HEAD = f"the Release {TAG} is public and no deploy was started: "
+N1_TAIL = (
+    ". To finish, within 7 days re-run the FAILED jobs of this run (not all jobs): the re-run "
+    f"sends no publish and starts deploy.yml on main only if no deploy run for {TAG} exists. "
+    f"Or, at any time, start deploy.yml on main by hand with tag {TAG} and commit {SHA_A}, "
+    "unless a newer version has been released since. If later services of this release are "
+    "still drafts, the re-run ends red for them: they go into a new release PR.")
+D2_HEAD = "deploy start not confirmed: "
+D2_TAIL = (
+    ". A deploy run may have started. Nothing was re-sent. To finish, re-run the FAILED jobs "
+    "of this run within 7 days: it takes the run if there is one and starts one if there is "
+    f'none. Later, look for a run titled "Deploy {TAG}" before starting one by hand.')
+N2_TAIL = ". No deploy was started, and a re-run will not start one while this holds."
+RERUN_REFUSAL = ("refusing to publish: GITHUB_RUN_ATTEMPT is '2', not '1' "
+                 "(a re-run never publishes)")
+
+
+def d3(rid, event="workflow_dispatch", branch="main", title=f"Deploy {TAG}"):
+    return (f"run {rid} is not the deploy of {TAG} from main: event={event}, "
+            f"branch={branch}, title={title}")
+
+
+def up(commit, status="UP"):
+    return {"data": {"status": status, "commit": commit}}
+
+
+def dispatch_world():
+    """core with a staged draft. No release-event run ever appears (deploy_script None), so
+    only a run that the publish started itself can make it live."""
+    f = FakeGitHub()
+    r = f.repo("core")
+    r.stage_draft(TAG, SHA_A)
+    r.deploy_script = None
+    # a repo that also builds on push has this run; it is not a run on the tag ref
+    r.add_tag_run(TAG, SHA_A, n=3).update(head_branch="main", display_title="Build main")
+    return f, r
+
+
+def rerun_world():
+    """The same after a first attempt that published the Release."""
+    f, r = dispatch_world()
+    r.releases[0].update(draft=False, published_at=PUBLISHED_AT)
+    for older in ("v0.131.0", "v0.99.0"):   # v0.99.0 sorts above TAG as text
+        r.add_release(older)
+    return f, r
+
+
+def add_unrelated_runs(r):
+    """Runs of deploy.yml since the publish that are not a deploy from main: a push build on
+    main and a dispatch on another branch."""
+    r.add_run(TAG, SHA_A, event="push", display_title="Build main")
+    r.add_run(TAG, SHA_A, head_branch="other")
+
+
+class Outcome:
+    def __init__(self, rc, out, err, clock):
+        self.rc, self.err, self.clock = rc, err, clock
+        res = json.loads(out) if out.strip() else {}
+        self.status, self.detail = res.get("status"), res.get("detail", "")
+
+    def __str__(self):
+        return f"rc={self.rc} status={self.status!r} detail={self.detail!r} err={self.err!r}"
+
+
+def command(f, attempt="1", health=None, start="dispatch", commit_path=None):
+    """`release-flow publish` of core; `start` None keeps the string form of deploy_workflow."""
+    cfg = copy.deepcopy(CFG_DICT)
+    if start:
+        form = {"file": "deploy.yml", "start": start}
+        if commit_path:
+            form["commit"] = {"path": commit_path}
+        cfg["services"][0]["deploy_workflow"] = form
+    clock = FakeClock()
+    deps = {"transport": f, "health_get": health or Health(UP), "clock": clock,
+            "sleep": clock.sleep}
+    env = {"RELEASE_FLOW_READ_TOKEN": "r", "RELEASE_FLOW_WRITE_TOKEN": "w",
+           "GITHUB_RUN_ATTEMPT": attempt}
+    with tmpdir() as d:
+        man, conf = Path(d) / "m.yaml", Path(d) / "services.json"
+        man.write_text(f"services:\n  - {{repo: core, version: {TAG}, sha: {SHA_A}}}\n")
+        conf.write_text(json.dumps(cfg))
+        rc, out, err = call(["publish", str(man), "--repo", "core", "--config", str(conf),
+                             "--allowed", ",".join(ALLOWED)], env, deps)
+    return Outcome(rc, out, err, clock)
+
+
+class DispatchCase(unittest.TestCase):
+    def assertStatus(self, res, status):
+        self.assertEqual(res.status, status, str(res))
+        self.assertEqual(res.rc, 0 if status == publish.LIVE else 1, str(res))
+
+    def assertWrapped(self, text, head, tail):
+        """`text` is head + a reason + tail -> the reason."""
+        self.assertTrue(text.startswith(head), f"{text!r} does not start with {head!r}")
+        self.assertTrue(text.endswith(tail), f"{text!r} does not end with {tail!r}")
+        return text[len(head):len(text) - len(tail)]
+
+    def patches(self, f):
+        return [w for w in f.writes() if w[0] == "PATCH"]
+
+    def dispatches(self, f):
+        return [w for w in f.writes() if w[1].endswith("/dispatches")]
+
+    def reruns(self, f):
+        return [w for w in f.writes() if w[1].endswith("/rerun-failed-jobs")]
+
+    def gets(self, f, rx):
+        return [r[1] for r in f.requests if r[0] == "GET" and re.search(rx, r[1])]
+
+    def only_run(self, r):
+        self.assertEqual(len(r.runs), 1, f"expected one dispatched run, got {sorted(r.runs)}")
+        return next(iter(r.runs))
+
+
+class DispatchPublishTests(DispatchCase):
+    def test_dispatch_happy_image(self):  # T12
+        f, r = dispatch_world()
+        r.dispatch_jobs = [job(f"deploy / live-commit {SHA_A}")]
+        res = command(f)
+        self.assertStatus(res, publish.LIVE)
+        self.assertEqual(f.writes(), [
+            ("PATCH", f"{CORE}/releases/{r.releases[0]['id']}", {"draft": False}),
+            ("POST", DISPATCHES, BODY)])
+        jobs = self.gets(f, rf"/actions/runs/{self.only_run(r)}/jobs")
+        self.assertTrue(jobs, "the run's jobs list was not read")
+        self.assertIn("per_page=100", jobs[0])
+        self.assertNotIn("filter=", "".join(jobs))
+
+    def test_dispatch_reads_its_own_run_not_a_lookalike(self):  # T13
+        f, r = dispatch_world()
+        other = r.add_run(TAG, SHA_A, script=[("completed", "failure")])
+        r.dispatch_script = [("in_progress", None)] * 3 + OK[-1:]
+        res = command(f)
+        self.assertStatus(res, publish.LIVE)
+        mine = max(r.runs)
+        self.assertNotEqual(mine, other)
+        self.assertEqual(len(self.gets(f, rf"/actions/runs/{mine}$")), 4)
+        self.assertEqual(self.gets(f, rf"/actions/runs/{other}\b"), [])
+        self.assertEqual(self.reruns(f), [])
+
+    def test_dispatch_4xx_is_published_not_started(self):  # T14
+        hints = {403: "the token lacks Actions write on core",
+                 404: "deploy.yml is not on main, or the token cannot see core",
+                 422: "deploy.yml on main does not accept workflow_dispatch with the inputs "
+                      "'tag' and 'commit', or is disabled"}
+        for code, hint in hints.items():
+            with self.subTest(code=code):
+                f, _ = dispatch_world()
+                f.fail_next("POST", r"/dispatches$", code)
+                res = command(f)
+                self.assertStatus(res, NOT_STARTED)
+                self.assertEqual(res.detail,
+                                 f"{N1_HEAD}POST {DISPATCHES}: HTTP {code}. {hint}{N1_TAIL}")
+                self.assertEqual(len(self.dispatches(f)), 1)
+        for code in (401, 429):   # no hint: the reason ends after the code
+            with self.subTest(code=code):
+                f, _ = dispatch_world()
+                f.fail_next("POST", r"/dispatches$", code)
+                res = command(f)
+                self.assertStatus(res, NOT_STARTED)
+                self.assertEqual(res.detail,
+                                 f"{N1_HEAD}POST {DISPATCHES}: HTTP {code}{N1_TAIL}")
+                self.assertEqual(len(self.dispatches(f)), 1)
+
+    def test_dispatch_5xx_or_network_error_is_unconfirmed_and_never_resent(self):  # T15
+        for how in (500, 502, 0, "answer lost"):
+            with self.subTest(how=how):
+                f, _ = dispatch_world()
+                if how == "answer lost":
+                    f.lose_answer("POST", r"/dispatches$")
+                else:
+                    f.fail_next("POST", r"/dispatches$", how)
+                res = command(f)
+                self.assertStatus(res, publish.DEPLOY_FAILED)
+                self.assertWrapped(res.detail, D2_HEAD, D2_TAIL)
+                self.assertEqual(len(self.dispatches(f)), 1)
+
+    def test_dispatch_2xx_without_run_id_is_unconfirmed(self):  # T16
+        for answer in ((204, None), (200, {}), (200, {"workflow_run_id": "7"})):
+            with self.subTest(answer=answer):
+                f, r = dispatch_world()
+                r.dispatch_answer = answer
+                res = command(f)
+                self.assertStatus(res, publish.DEPLOY_FAILED)
+                reason = self.assertWrapped(res.detail, D2_HEAD, D2_TAIL)
+                self.assertIn(f"POST {DISPATCHES}: HTTP {answer[0]} without a workflow_run_id",
+                              reason)
+                self.assertEqual(len(self.dispatches(f)), 1)
+
+    def test_dispatched_run_with_wrong_event_or_branch_stops(self):  # T17
+        for field, value, found in (("event", "push", {"event": "push"}),
+                                    ("head_branch", "other", {"branch": "other"})):
+            with self.subTest(field=field):
+                f, r = dispatch_world()
+                r.dispatch_overrides = {field: value}
+                r.dispatch_script = [("in_progress", None)]
+                res = command(f)
+                self.assertStatus(res, publish.DEPLOY_FAILED)
+                self.assertEqual(res.detail, d3(self.only_run(r), **found))
+                self.assertEqual(len(self.gets(f, r"/actions/runs/\d+$")), 1)  # first read stops it
+
+    def test_dispatched_run_with_wrong_title_stops_at_completion(self):  # T18
+        f, r = dispatch_world()
+        r.dispatch_overrides = {"display_title": "Deploy main"}
+        r.dispatch_script = [("in_progress", None)] * 2 + OK[-1:]
+        res = command(f)
+        self.assertStatus(res, publish.DEPLOY_FAILED)
+        rid = self.only_run(r)
+        self.assertEqual(res.detail, d3(rid, title="Deploy main"))
+        self.assertEqual(len(self.gets(f, rf"/actions/runs/{rid}$")), 3)
+
+    def test_dispatch_failed_run_is_rerun_then_live(self):  # T19
+        f, r = dispatch_world()
+        r.dispatch_script = [("completed", "failure"), ("in_progress", None), *OK[-1:]]
+        res = command(f)
+        self.assertStatus(res, publish.LIVE)
+        self.assertEqual(len(self.dispatches(f)), 1)
+        self.assertEqual(self.reruns(f), [
+            ("POST", f"{CORE}/actions/runs/{self.only_run(r)}/rerun-failed-jobs", None)])
+        with self.subTest("the old failed attempt still shows after the rerun"):
+            f, r = dispatch_world()
+            r.dispatch_script = [("completed", "failure"), ("in_progress", None), *OK[-1:]]
+            r.stale_after_rerun = 3
+            res = command(f)
+            self.assertStatus(res, publish.LIVE)
+            self.assertEqual(len(self.reruns(f)), 1)
+
+    def test_dispatch_three_attempts_then_failed_with_count(self):  # T20
+        f, r = dispatch_world()
+        r.dispatch_script = [("completed", "failure")]
+        res = command(f)
+        self.assertStatus(res, publish.DEPLOY_FAILED)
+        self.assertEqual(res.detail, f"Deploy run {self.only_run(r)} concluded 'failure' after "
+                                     "3 attempts (retries exhausted)")
+        self.assertEqual(len(self.dispatches(f)), 1)
+        self.assertEqual(len(self.reruns(f)), 2)
+
+    def test_dispatch_deadline_is_shared_across_attempts(self):  # T21
+        f, r = dispatch_world()
+        r.dispatch_script = ([("in_progress", None)] * 100 + [("completed", "failure")]
+                             + [("in_progress", None)] * 10**4)
+        res = command(f)
+        self.assertStatus(res, publish.DEPLOY_FAILED)
+        self.assertIn("timed out", res.detail)
+        self.assertEqual(len(self.reruns(f)), 1)
+        self.assertGreater(res.clock.now, 100 * publish.POLL_S)
+        self.assertLess(res.clock.now, publish.DEPLOY_TIMEOUT_S + publish.POLL_S + 60)
+
+    def test_refused_before_the_patch_when_a_run_exists_on_the_tag_ref(self):  # T22
+        f, r = dispatch_world()
+        r.add_tag_run(TAG, SHA_A, n=7)
+        res = command(f)
+        self.assertStatus(res, publish.NOT_PUBLISHED)
+        self.assertEqual(res.detail, f"core: run 7 of deploy.yml already ran on the tag ref "
+                                     f"{TAG} (event push); a repo in dispatch mode must not "
+                                     "start its deploy from a tag")
+        self.assertEqual(f.writes(), [])
+
+    def test_run_not_readable_right_after_the_start(self):  # T23
+        for times, status in ((2, publish.LIVE), (5, publish.DEPLOY_FAILED)):
+            with self.subTest(times=times):
+                f, _ = dispatch_world()
+                f.fail_next("GET", r"/actions/runs/\d+$", 404, times=times)
+                res = command(f)
+                self.assertStatus(res, status)
+                self.assertEqual(len(self.dispatches(f)), 1)
+                if status != publish.LIVE:
+                    self.assertIn("HTTP 404", res.detail)
+                    self.assertEqual(len(self.gets(f, r"/actions/runs/\d+$")), 5)
+
+    def test_green_run_without_the_live_commit_job_is_not_live(self):  # T24
+        name = f"live / live-commit {SHA_A}"
+        cases = {"no jobs": [],
+                 "no such job": [job("deploy / deploy")],
+                 "failed": [job(name, "failure")],
+                 "skipped": [job(name, "skipped")],
+                 "another sha": [job(f"live / live-commit {SHA_B}")],
+                 "image check only": [job(f"image-check / image-commit {SHA_A}")]}
+        for label, jobs in cases.items():
+            with self.subTest(label):
+                f, r = dispatch_world()
+                r.dispatch_jobs = jobs
+                res = command(f)
+                self.assertStatus(res, publish.DEPLOY_FAILED)
+                found = self.assertWrapped(
+                    res.detail,
+                    f"run {self.only_run(r)} ended green but holds no successful job "
+                    f"'live-commit {SHA_A}' (found: ",
+                    "): the deploy run did not prove that the live revision runs the image of "
+                    "this commit")
+                if not jobs:
+                    self.assertEqual(found, "none")
+                for one in jobs:
+                    self.assertIn(one["name"], found)
+
+    def test_optional_commit_at_the_health_url(self):  # T25
+        with self.subTest("old commit, then the right one"):
+            f, _ = dispatch_world()
+            h = Health(up(SHA_B), up(SHA_A))
+            res = command(f, health=h, commit_path="data.commit")
+            self.assertStatus(res, publish.LIVE)
+            self.assertEqual(len(h.calls), 2)
+        with self.subTest("UP with the wrong commit on every try"):
+            f, _ = dispatch_world()
+            h = Health(up(SHA_B))
+            res = command(f, health=h, commit_path="data.commit")
+            self.assertStatus(res, publish.DEPLOY_FAILED)
+            self.assertEqual(res.detail, f"the service reports commit {SHA_B} at "
+                                         "https://auth.example/health after 6 tries; release "
+                                         f"{TAG} is commit {SHA_A}")
+            self.assertEqual(len(h.calls), publish.HEALTH_TRIES)
+        with self.subTest("the right commit, not UP"):
+            f, _ = dispatch_world()
+            h = Health(up(SHA_A, "DEGRADED"))
+            res = command(f, health=h, commit_path="data.commit")
+            self.assertStatus(res, publish.DEPLOY_FAILED)
+            self.assertEqual(len(h.calls), publish.HEALTH_TRIES)
+
+    def test_one_502_on_the_reread_after_the_patch_is_tolerated(self):  # T26
+        f, _ = dispatch_world()
+        f.fail_next("GET", r"/releases/\d+$", 502, skip=1)   # the first read is the draft check
+        res = command(f)
+        self.assertStatus(res, publish.LIVE)
+        self.assertEqual(len(self.patches(f)), 1)
+        for rx in (r"/git/ref/tags/", r"/git/tags/"):   # the tag check after the PATCH
+            with self.subTest(rx):
+                f, _ = dispatch_world()
+                f.fail_next("GET", rx, 502, skip=1)
+                self.assertStatus(command(f), publish.LIVE)
+                self.assertEqual(len(self.patches(f)), 1)
+
+    def test_reread_failing_five_times_is_published_not_started(self):  # T27
+        f, r = dispatch_world()
+        f.fail_next("GET", r"/releases/\d+$", 502, times=5, skip=1)
+        res = command(f)
+        self.assertStatus(res, NOT_STARTED)
+        reason = self.assertWrapped(res.detail, N1_HEAD, N1_TAIL)
+        self.assertIn("502", reason)
+        self.assertEqual(self.dispatches(f), [])
+        self.assertEqual(len(self.gets(f, rf"/releases/{r.releases[0]['id']}$")), 6)
+        for rx in (r"/git/ref/tags/", r"/git/tags/"):   # the same for the tag check
+            with self.subTest(rx):
+                f, _ = dispatch_world()
+                f.fail_next("GET", rx, 502, times=5, skip=1)
+                res = command(f)
+                self.assertStatus(res, NOT_STARTED)
+                self.assertIn("502", self.assertWrapped(res.detail, N1_HEAD, N1_TAIL))
+                self.assertEqual(self.dispatches(f), [])
+                self.assertEqual(len(self.gets(f, rx)), 6)
+
+    def test_patch_without_answer_and_release_public_goes_on(self):  # T28
+        for how in (0, 502):   # no answer at all, and a 5xx after the publish took effect
+            with self.subTest(how=how):
+                f, _ = dispatch_world()
+                f.lose_answer("PATCH", r"/releases/\d+$", status=how)
+                res = command(f)
+                self.assertStatus(res, publish.LIVE)
+                self.assertEqual(len(self.patches(f)), 1)
+                self.assertEqual(len(self.dispatches(f)), 1)
+
+    def test_patch_without_answer_and_release_not_readable_as_public(self):  # T29
+        for how, seen in ((0, "draft"), (0, "HTTP 502"), (502, "draft"), (502, "HTTP 502")):
+            with self.subTest(how=how, seen=seen):
+                f, _ = dispatch_world()
+                if seen == "draft":
+                    f.fail_next("PATCH", r"/releases/\d+$", how)   # no effect
+                else:
+                    f.lose_answer("PATCH", r"/releases/\d+$", status=how)
+                    f.fail_next("GET", r"/releases/\d+$", 502, times=100, skip=1)
+                res = command(f)
+                self.assertStatus(res, publish.POSTCHECK_FAILED)
+                self.assertRegex(res.detail, (
+                    r"^the publish got no answer \(.+\) and the Release does not read as "
+                    rf"public \({seen}\): it is not known whether {re.escape(TAG)} is public\. "
+                    r"No deploy was started\. Re-run the FAILED jobs of this run: it reads "
+                    r"the Release and finishes or refuses\.$"))
+                self.assertEqual(len(self.patches(f)), 1)
+                self.assertEqual(self.dispatches(f), [])
+
+    def test_patch_refused_with_4xx_is_not_published(self):  # T29, a refused publish
+        for code in (403, 422):
+            with self.subTest(code=code):
+                f, r = dispatch_world()
+                f.fail_next("PATCH", r"/releases/\d+$", code)
+                res = command(f)
+                self.assertStatus(res, publish.NOT_PUBLISHED)
+                release = f"{CORE}/releases/{r.releases[0]['id']}"
+                self.assertEqual(res.detail, f"PATCH failed: PATCH {release}: HTTP {code} "
+                                             "(re-check the release state)")
+                self.assertEqual(self.dispatches(f), [])
+
+    def test_tag_moved_after_the_patch_starts_nothing(self):  # T30
+        f, r = dispatch_world()
+        r.after_patch = lambda repo, rel: repo.add_tag(TAG, "d" * 40)
+        res = command(f)
+        self.assertStatus(res, publish.POSTCHECK_FAILED)
+        self.assertTrue(res.detail.endswith(N2_TAIL), str(res))
+        self.assertIn(TAG, res.detail)
+        self.assertEqual(self.dispatches(f), [])
+
+    def test_client_refusal_during_dispatch_is_a_status_not_a_traceback(self):  # T31
+        f, _ = dispatch_world()
+        send = gh.Writer.request
+
+        def refuse(writer, method, path, body=None):
+            if path.endswith("/dispatches"):
+                raise gh.Refused(f"{method} {path}: refused by the test")
+            return send(writer, method, path, body)
+
+        with mock.patch.object(gh.Writer, "request", refuse):
+            res = command(f)
+        self.assertStatus(res, NOT_STARTED)
+        reason = self.assertWrapped(res.detail, N1_HEAD, N1_TAIL)
+        self.assertIn(f"POST {DISPATCHES}: refused by the test", reason)
+        self.assertEqual(self.dispatches(f), [])
+
+    def test_jobs_list_is_read_with_tolerance_and_every_page(self):  # T65
+        jobs_rx = r"/actions/runs/\d+/jobs"
+        with self.subTest("one 502, then the list"):
+            f, _ = dispatch_world()
+            f.fail_next("GET", jobs_rx, 502)
+            self.assertStatus(command(f), publish.LIVE)
+            # page 1 twice (the 502, then the list); how the reading ends is not fixed here
+            self.assertEqual(len(self.gets(f, jobs_rx + r"\?(.*&)?page=1(&|$)")), 2)
+        with self.subTest("the live job is on the second page"):
+            f, r = dispatch_world()
+            r.dispatch_jobs = ([job(f"matrix ({i})") for i in range(130)]
+                               + [job(f"live / live-commit {SHA_A}")])
+            self.assertStatus(command(f), publish.LIVE)
+            self.assertTrue(self.gets(f, jobs_rx + r"\?.*\bpage=2\b"), "page 2 was not read")
+        with self.subTest("five 502 in a row"):
+            f, _ = dispatch_world()
+            f.fail_next("GET", jobs_rx, 502, times=5)
+            res = command(f)
+            self.assertStatus(res, publish.DEPLOY_FAILED)
+            self.assertIn("HTTP 502", res.detail)
+            self.assertEqual(len(self.gets(f, jobs_rx)), 5)
+
+
+class DispatchRerunTests(DispatchCase):
+    """A second attempt of the root run: it never publishes; it may start a missing deploy."""
+
+    def test_rerun_public_release_without_a_run_starts_one(self):  # T32
+        f, r = rerun_world()
+        # a run from before the publish does not count
+        r.add_run(TAG, SHA_A, created_at="2026-11-01T00:00:00Z")
+        add_unrelated_runs(r)
+        res = command(f, attempt="2")
+        self.assertStatus(res, publish.LIVE)
+        self.assertEqual(f.writes(), [("POST", DISPATCHES, BODY)])
+
+    def test_rerun_takes_the_one_existing_run(self):  # T33
+        for label, script in (("still running", [("in_progress", None)] * 3 + OK[-1:]),
+                              ("finished under this title", OK[-1:])):
+            with self.subTest(label):
+                f, r = rerun_world()
+                add_unrelated_runs(r)
+                rid = r.add_run(TAG, SHA_A, script=script)
+                res = command(f, attempt="2")
+                self.assertStatus(res, publish.LIVE)
+                self.assertEqual(f.writes(), [])
+                self.assertTrue(self.gets(f, rf"/actions/runs/{rid}/jobs"))
+        with self.subTest("finished without the live-commit job"):
+            f, r = rerun_world()
+            rid = r.add_run(TAG, SHA_A, jobs=[job("deploy / deploy")])
+            res = command(f, attempt="2")
+            self.assertStatus(res, publish.DEPLOY_FAILED)
+            self.assertIn(f"run {rid} ended green but holds no successful job "
+                          f"'live-commit {SHA_A}'", res.detail)
+            self.assertEqual(f.writes(), [])
+
+    def test_rerun_with_several_runs_refuses(self):  # T34
+        for label, titles in (("two runs", (TAG, TAG)), ("one, another title", ("v0.131.0",))):
+            with self.subTest(label):
+                f, r = rerun_world()
+                ids = [r.add_run(t, SHA_A) for t in titles]
+                res = command(f, attempt="2")
+                self.assertStatus(res, publish.DEPLOY_FAILED)
+                listed = self.assertWrapped(
+                    res.detail,
+                    f"{len(ids)} runs of deploy.yml were started on main since {TAG} was "
+                    "published (",
+                    "); none was started now. Check them; start the deploy by hand only if "
+                    f"none is for {TAG}.")
+                self.assertEqual(sorted(map(int, re.findall(r"\d+", listed))), ids)
+                self.assertEqual(f.writes(), [])
+
+    def test_rerun_of_a_draft_is_refused_as_today(self):  # T35
+        f, _ = dispatch_world()
+        res = command(f, attempt="2")
+        self.assertEqual(res.rc, 2, str(res))
+        self.assertIn(RERUN_REFUSAL, res.err)
+        self.assertEqual(f.writes(), [])
+        # unlike release mode, the Release is read first: only a draft is refused like this
+        self.assertTrue(self.gets(f, rf"^{CORE}/releases"), "the Release was not read")
+
+    def test_rerun_with_a_moved_tag_starts_nothing(self):  # T36
+        f, r = rerun_world()
+        r.add_tag(TAG, "d" * 40)
+        res = command(f, attempt="2")
+        self.assertStatus(res, publish.POSTCHECK_FAILED)
+        self.assertTrue(res.detail.endswith(N2_TAIL), str(res))
+        self.assertIn(TAG, res.detail)
+        self.assertEqual(f.writes(), [])
+
+    def test_rerun_is_refused_when_a_higher_version_is_public(self):  # T37
+        with self.subTest("public"):
+            f, r = rerun_world()
+            r.add_release("v0.140.0")
+            res = command(f, attempt="2")
+            self.assertStatus(res, publish.DEPLOY_FAILED)
+            self.assertEqual(res.detail, f"release v0.140.0 of core is public and newer than "
+                                         f"{TAG}; starting {TAG} now would put an older "
+                                         "version live. Nothing was started.")
+            self.assertEqual(f.writes(), [])
+        with self.subTest("public, and lower as text"):
+            f, r = rerun_world()
+            r.add_release("v0.1000.0")   # newer than TAG as a version, below it as text
+            res = command(f, attempt="2")
+            self.assertStatus(res, publish.DEPLOY_FAILED)
+            self.assertIn("release v0.1000.0 of core is public and newer than", res.detail)
+            self.assertEqual(f.writes(), [])
+        with self.subTest("still a draft"):
+            f, r = rerun_world()
+            r.add_release("v0.140.0", draft=True)
+            res = command(f, attempt="2")
+            self.assertStatus(res, publish.LIVE)
+            self.assertEqual(f.writes(), [("POST", DISPATCHES, BODY)])
+
+
+class DispatchRerunReadTests(DispatchCase):
+    """A second attempt, or the re-read after the publish, when GitHub does not answer well."""
+
+    RELEASES = rf"^{CORE}/releases\?"
+    RUNS = r"/actions/workflows/deploy\.yml/runs\?"
+
+    def assert_not_confirmed(self, f, res):
+        self.assertStatus(res, publish.DEPLOY_FAILED)
+        reason = self.assertWrapped(res.detail, D2_HEAD, D2_TAIL)
+        self.assertIn("HTTP 502", reason)
+        self.assertEqual(f.writes(), [])
+        md = report.render("publish core", "failure", f"core: failure:{res.detail}")
+        self.assertNotIn("burned", md)
+
+    def test_rerun_tolerates_one_502_on_the_release_list(self):
+        for page, skip in ((1, 0), (2, 1)):
+            with self.subTest(page=page):
+                f, _ = rerun_world()
+                f.fail_next("GET", self.RELEASES, 502, skip=skip)
+                res = command(f, attempt="2")
+                self.assertStatus(res, publish.LIVE)
+                self.assertEqual(f.writes(), [("POST", DISPATCHES, BODY)])
+
+    def test_rerun_reads_that_keep_failing_do_not_deny_an_earlier_start(self):
+        for name, rx in (("release list", self.RELEASES), ("tag ref", r"/git/ref/tags/"),
+                         ("tag object", r"/git/tags/")):
+            with self.subTest(name):
+                f, _ = rerun_world()
+                f.fail_next("GET", rx, 502, times=5)
+                res = command(f, attempt="2")
+                self.assert_not_confirmed(f, res)
+                self.assertEqual(len(self.gets(f, rx)), 5)
+
+    def test_rerun_4xx_on_the_release_list_is_a_disagreement(self):
+        f, _ = rerun_world()
+        f.fail_next("GET", self.RELEASES, 403)
+        res = command(f, attempt="2")
+        self.assertStatus(res, publish.POSTCHECK_FAILED)
+        self.assertTrue(res.detail.endswith(N2_TAIL), str(res))
+        self.assertEqual(f.writes(), [])
+
+    def test_rerun_without_exactly_one_release_for_the_tag_starts_nothing(self):
+        for found in (0, 2):
+            with self.subTest(found=found):
+                f, r = rerun_world()
+                if found:
+                    r.add_release(TAG)
+                else:
+                    r.releases.pop(0)
+                res = command(f, attempt="2")
+                self.assertStatus(res, publish.POSTCHECK_FAILED)
+                self.assertEqual(res.detail, f"expected exactly one release tagged {TAG}, found "
+                                             f"{found}{N2_TAIL}")
+                self.assertEqual(f.writes(), [])
+
+    def test_rerun_with_an_unreadable_run_list_starts_nothing(self):
+        f, _ = rerun_world()
+        f.fail_next("GET", self.RUNS, 502, times=5)
+        res = command(f, attempt="2")
+        self.assert_not_confirmed(f, res)
+        self.assertEqual(len(self.gets(f, self.RUNS)), 5)
+
+    def test_4xx_on_the_reread_after_the_patch_is_a_disagreement(self):
+        for code in (403, 404):
+            with self.subTest(code=code):
+                f, r = dispatch_world()
+                f.fail_next("GET", r"/releases/\d+$", code, skip=1)
+                res = command(f)
+                self.assertStatus(res, publish.POSTCHECK_FAILED)
+                release = f"{CORE}/releases/{r.releases[0]['id']}"
+                self.assertEqual(res.detail, f"GET {release}: HTTP {code}{N2_TAIL}")
+                self.assertEqual(len(self.patches(f)), 1)
+                self.assertEqual(self.dispatches(f), [])
+
+
+class UnchangedGuardTests(unittest.TestCase):
+    """What dispatch mode must not change. Green before and after it is built."""
+
+    def test_release_mode_sends_what_it_sent_before(self):  # G1
+        f, r = dispatch_world()
+        r.deploy_script = OK
+        res = command(f, start=None)
+        self.assertEqual((res.rc, res.status), (0, publish.LIVE), str(res))
+        release = f"{CORE}/releases/{r.releases[0]['id']}"
+        tag = [("GET", f"{CORE}/git/ref/tags/{TAG}", None),
+               ("GET", f"{CORE}/git/tags/{r.refs[TAG]['sha']}", None)]
+        runs = ("GET", f"{CORE}/actions/workflows/deploy.yml/runs?event=release&per_page=30",
+                None)
+        self.assertEqual(f.requests, [
+            ("GET", f"{CORE}/releases?per_page=100&page=1", None),
+            ("GET", f"{CORE}/releases?per_page=100&page=2", None),
+            ("GET", release, None),
+            *tag,
+            ("PATCH", release, {"draft": False}),
+            ("GET", release, None),
+            *tag,
+            runs,
+            runs])
+
+    def test_time_budget_is_unchanged(self):  # G2
+        self.assertEqual(publish.DEPLOY_TIMEOUT_S, 2695)
+        self.assertEqual(publish.WORST_CASE_S, 3000)
+
+    def test_release_mode_rerun_is_refused_as_today(self):  # G3
+        f, _ = dispatch_world()
+        res = command(f, attempt="2", start=None)
+        self.assertEqual(res.rc, 2, str(res))
+        self.assertIn(RERUN_REFUSAL, res.err)
+        self.assertEqual(f.requests, [])
 
 
 if __name__ == "__main__":

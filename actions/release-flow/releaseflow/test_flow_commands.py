@@ -20,6 +20,7 @@ import gh  # noqa: E402
 import manifest  # noqa: E402
 import publish  # noqa: E402
 import release_flow  # noqa: E402
+import test_deploy_start as dstart  # noqa: E402  (fixtures only)
 from fake_github import (ALLOWED, CFG_DICT, FakeClock, FakeGitHub, SHA_A, SHA_B,  # noqa: E402
                          SHA_C, green_ci, plan_ci_filters)
 
@@ -478,6 +479,84 @@ class OrderSlotCapTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------- verdict
+
+# ---------------------------------------------------------------------------- deploy-start
+
+
+class DeployStartCommandTests(unittest.TestCase):
+    def test_command_builds_no_writer_and_needs_only_the_read_token(self):  # T49
+        cfg_d = dstart.dispatch_cfg("core")
+        for env in ({"RELEASE_FLOW_READ_TOKEN": "r"},
+                    {"RELEASE_FLOW_READ_TOKEN": "r", "RELEASE_FLOW_WRITE_TOKEN": "w"}):
+            f = dstart.world("core")
+            with mock.patch.object(gh, "Writer", side_effect=AssertionError("Writer built")):
+                rc, text = dstart.deploy_start(f, cfg_d, ("core",), env=env)
+            self.assertEqual(rc, 0, text)
+            self.assertEqual(f.writes(), [])
+        f = dstart.world("core")
+        rc, text = dstart.deploy_start(f, cfg_d, ("core",),
+                                       env={"RELEASE_FLOW_WRITE_TOKEN": "w"})
+        self.assertEqual(rc, 2, text)
+        self.assertIn("RELEASE_FLOW_READ_TOKEN", text)
+        self.assertEqual(f.requests, [])
+
+    def test_release_mode_gets_a_warning_and_never_a_failure(self):  # T50
+        f = FakeGitHub()
+        repos = ("core", "gateway", "web")
+        for repo in repos:
+            f.repo(repo).stage_draft(*dstart.VERSIONS[repo])
+        dstart.put(f, "core", dstart.release_doc({"release": {"types": ["published"]}}), SHA_A)
+        dstart.put(f, "gateway", dstart.release_doc("workflow_dispatch"), SHA_B)
+        # web: no file at its commit, so the read fails
+        rc, text = dstart.deploy_start(f, cfg_dict(), repos)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("examined 0 service(s) in dispatch mode", text)
+        self.assertEqual(
+            sorted((m, p) for m, p, _ in f.requests),
+            sorted(("GET", f"repos/consumer-a-org/{r}/contents/{dstart.DEPLOY}?ref="
+                           f"{dstart.VERSIONS[r][1]}") for r in repos))
+        self.assertIn(
+            "gateway: deploy.yml at bbbbbbbb does not start on the release event, but the "
+            "config still has the string form: the publish would wait about 45 minutes for a "
+            "run that never comes. Write the object form first.", text)
+        self.assertNotIn("core: deploy.yml at", text)
+        lines = [ln for ln in text.splitlines() if "could not check" in ln]
+        self.assertEqual(len(lines), 1, text)
+        self.assertIn("web", lines[0])
+
+
+class SecondAttemptTests(unittest.TestCase):
+    def publish(self, d, f, repo):
+        ver, sha = dstart.VERSIONS[repo]
+        clock = FakeClock()
+        return call(["publish", mfile(d, (repo, ver, sha)), "--repo", repo,
+                     "--config", write(d, "c.json", dstart.dispatch_cfg("core")),
+                     "--allowed", AL],
+                    env={"RELEASE_FLOW_WRITE_TOKEN": "w", "GITHUB_RUN_ATTEMPT": "2"},
+                    deps={"transport": f, "health_get": Health({"data": {"status": "UP"}}),
+                          "clock": clock, "sleep": clock.sleep})
+
+    def test_publish_on_a_second_attempt_routes_by_mode(self):  # T51
+        with tmpdir() as d:
+            f = FakeGitHub()
+            r = f.repo("core")
+            r.add_tag("v0.132.0", SHA_A)
+            r.add_release("v0.132.0")  # public, and no deploy run
+            rc, out, err = self.publish(d, f, "core")
+            self.assertEqual(rc, 0, out + err)
+            self.assertEqual(json.loads(out)["status"], publish.LIVE)
+            self.assertEqual(
+                [(m, p) for m, p, _ in f.writes()],
+                [("POST", "repos/consumer-a-org/core/actions/workflows/deploy.yml/dispatches")])
+        with tmpdir() as d:
+            f = FakeGitHub()
+            f.repo("gateway").stage_draft(*dstart.VERSIONS["gateway"])
+            rc, _, err = self.publish(d, f, "gateway")
+            self.assertEqual(rc, 2, err)
+            self.assertIn("refusing to publish: GITHUB_RUN_ATTEMPT is '2', not '1' (a re-run "
+                          "never publishes)", err)
+            self.assertEqual(f.requests, [])
+
 
 MANIFEST = "releases/2026-10-09-x.yaml"
 

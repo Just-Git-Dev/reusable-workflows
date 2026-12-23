@@ -1,0 +1,42 @@
+name: Release source
+description: >-
+  The first job of a deploy workflow that is started on the default branch with a release tag as an
+  input. Says which commit the run may check out, or refuses: a release (workflow_dispatch with tag
+  and commit) or a build of the default branch (push). Read-only, clones nothing. See
+  docs/release-source.md.
+
+# A composite action, not a documented snippet, on purpose: it is a security control that several
+# repos need in the same form, and a copy that drifts fails open. The logic is resolve.sh.
+
+inputs:
+  tag:
+    description: 'The release tag, vX.Y.Z. Empty on a push.'
+    required: false
+    default: ''
+  commit:
+    description: 'The 40-character lowercase commit the tag must resolve to. Empty on a push.'
+    required: false
+    default: ''
+
+outputs:
+  commit:
+    description: The commit to check out, build and deploy.
+    value: ${{ steps.resolve.outputs.commit }}
+  image_tag:
+    description: '`sha-` plus the first 12 characters of the commit.'
+    value: ${{ steps.resolve.outputs.image_tag }}
+  mode:
+    description: '`release` or `build`.'
+    value: ${{ steps.resolve.outputs.mode }}
+
+runs:
+  using: composite
+  steps:
+    - id: resolve
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+        COMMIT: ${{ inputs.commit }}
+        BRANCH: ${{ github.event.repository.default_branch }}
+      run: '"$GITHUB_ACTION_PATH/resolve.sh"'

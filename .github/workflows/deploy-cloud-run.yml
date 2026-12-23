@@ -249,6 +249,13 @@ on:
         type: boolean
         required: false
         default: false
+      require_existing_image:
+        description: >-
+          With reuse_existing_image: if image_tag is not in the registry, stop instead of building.
+          For a run that must never build, such as a release deploy.
+        type: boolean
+        required: false
+        default: false
       release_tag:
         description: >-
           A second tag, vX.Y.Z, for the same image (v8.2.0). Refused when it already names another
@@ -333,6 +340,7 @@ jobs:
           BUILD_ARGS: ${{ inputs.build_args }}
           REUSE_EXISTING: ${{ inputs.reuse_existing_image }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          REQUIRE_EXISTING: ${{ inputs.require_existing_image }}
           GH_ENVIRONMENT: ${{ inputs.github_environment }}
           ENVIRONMENT: ${{ inputs.environment }}
           ENFORCE_FORWARD_ONLY: ${{ inputs.enforce_forward_only }}
@@ -351,6 +359,10 @@ jobs:
               echo "::error::reuse_existing_image needs also_tag_latest: false: a reused image may be older than :latest" >&2
               exit 1
             fi
+          fi
+          if [ "$REQUIRE_EXISTING" = "true" ] && [ "$REUSE_EXISTING" != "true" ]; then
+            echo "::error::require_existing_image needs reuse_existing_image: true" >&2
+            exit 1
           fi
           if [ -n "$RELEASE_TAG" ]; then
             if [ "$REUSE_EXISTING" != "true" ]; then
@@ -565,6 +577,8 @@ jobs:
           IMAGE_TAG: ${{ steps.ref.outputs.tag }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           DRY_RUN: ${{ inputs.dry_run }}
+          REQUIRE_EXISTING: ${{ inputs.require_existing_image }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           BASE="${REGION}-docker.pkg.dev/${PROJECT}/${GAR_REPO}/${IMAGE_NAME}"
           ERR="${RUNNER_TEMP}/tag-read.err"
@@ -603,6 +617,11 @@ jobs:
             echo "::error::release_tag $RELEASE_TAG already exists on $REL_DIGEST, not on $IMAGE_TAG (${IMG_DIGEST:-absent}). A released tag is never moved. Nothing was written." >&2
             exit 1
           }
+          # With release_tag on another digest, the refusal below says more, so it stays in charge.
+          if [ "$REQUIRE_EXISTING" = "true" ] && [ -z "$IMG_DIGEST" ] && [ -z "$REL_DIGEST" ]; then
+            echo "::error::image_tag $IMAGE_TAG is not in the registry and require_existing_image is set. Nothing was built and nothing was written. If a push run of this commit exists and is less than 30 days old, re-run it. Otherwise put a new commit on ${DEFAULT_BRANCH}, for example a revert, let it build there, and release that." >&2
+            exit 1
+          fi
           REUSE=false
           ADD=false
           if [ -n "$IMG_DIGEST" ]; then
@@ -680,6 +699,8 @@ jobs:
           tags: ${{ steps.ref.outputs.tags }}
           provenance: ${{ inputs.provenance }}
           sbom: ${{ inputs.sbom }}
+          # The commit that was checked out, not github.sha: release-live-check reads it back.
+          labels: org.opencontainers.image.revision=${{ steps.commit.outputs.sha }}
           # Empty string ⇒ build-push-action's list input parses to no entries ⇒ no cache.
           cache-from: ${{ inputs.build_cache && 'type=gha' || '' }}
           cache-to: ${{ inputs.build_cache && 'type=gha,mode=max' || '' }}

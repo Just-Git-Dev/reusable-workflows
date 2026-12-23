@@ -67,7 +67,8 @@ def selected(globs, path):
     return hit
 
 
-def _load_yaml(text):
+def load_yaml(text):
+    """A workflow file, parsed; a bare `on:` stays the key "on". Raises TriggerError."""
     try:
         import yaml  # lazy: only a trigger read needs it, like spec-compat / ops-subset
     except ImportError as e:
@@ -87,7 +88,7 @@ def _push_filter(reader, base, wf, sha):
     status, data = reader.get(f"{base}/contents/{path}?ref={sha}")
     if not 200 <= status < 300 or not isinstance(data, dict) or "content" not in data:
         raise TriggerError(f"cannot read {path} at this commit (HTTP {status})")
-    doc = _load_yaml(base64.b64decode(data["content"]).decode("utf-8", "replace"))
+    doc = load_yaml(base64.b64decode(data["content"]).decode("utf-8", "replace"))
     on = doc.get("on") if isinstance(doc, dict) else None
     if isinstance(on, str):
         on = [on]

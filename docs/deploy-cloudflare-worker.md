@@ -155,6 +155,9 @@ jobs:
 `ref: ${{ inputs.tag }}` is empty on a tag push, which is exactly right — the workflow then
 falls back to the ref that triggered the run.
 
+**Started only on the base branch with a tag input** (no tag push), `ref: ${{ inputs.tag }}` is required:
+without it the workflow falls back to the branch name, and `require_semver_ref` refuses the run.
+
 With `github_environment` and only a `v*` rule, a manual run of this example from `main` is refused, because
 the rule reads the ref that started the run, not `ref`. See
 [Running in a GitHub Environment](#running-in-a-github-environment).

@@ -4,7 +4,8 @@ A shared **multi-repo release flow** for a project that releases several service
 root repo. The release is a reviewed file (a *release manifest*) merged into the root. The flow
 then checks everything it can, writes draft Releases, smoke-tests the result, and publishes the
 services one at a time, in order. Each publish triggers that service's own `Deploy` workflow,
-and the flow waits until the deploy is proven live.
+and the flow waits until the deploy is proven live. Since v8.7.0 a service may instead have the flow
+start its deploy on the base branch ([Dispatch mode](#dispatch-mode-publish-then-start-the-deploy-on-main-since-v870)).
 
 It is two things:
 
@@ -19,7 +20,7 @@ It is two things:
 | [`release-pr-check.yml`](../.github/workflows/release-pr-check.yml) | on the release PR: exactly one new manifest, nothing else changed, the manifest's shape is valid | nothing, no secret |
 | [`release-plan.yml`](../.github/workflows/release-plan.yml) | after merge: guard, plan, validate, CI-green, resolve, contract states, service gates | nothing (read-only tokens) |
 | [`release-drafts.yml`](../.github/workflows/release-drafts.yml) | one **draft** Release per listed service, for the tag that already exists | draft Releases only |
-| [`release-publish.yml`](../.github/workflows/release-publish.yml) | publish each draft in order, wait for its Deploy, prove it live, retry a failed deploy, then report | publish + re-run of its own failed Deploy |
+| [`release-publish.yml`](../.github/workflows/release-publish.yml) | publish each draft in order, wait for its Deploy (in dispatch mode: start it first), prove it live, retry a failed deploy, then report | publish + re-run of its own failed Deploy; in dispatch mode also the start of that Deploy |
 
 ```yaml
 - uses: Just-Git-Dev/reusable-workflows/actions/release-flow@v8.6.0
@@ -256,6 +257,10 @@ merge ──► plan ──► [caller: contracts, images…] ──► drafts �
      approved break must have a live-consumer check (R3); the list is the `breaking` output.
    - *service gates*: each listed service's own `release-gate` check on the tagged sha passed
      ([`check-release-gate`](check-release-gate.md)).
+   - *deploy start* (since v8.7.0, `release-flow deploy-start`): for each listed service in
+     dispatch mode, checks that its workflow files and repo are fit to be started by the flow (P1 to
+     P9); for each in release mode, at most the warning Q2W. See
+     [Dispatch mode](#dispatch-mode-publish-then-start-the-deploy-on-main-since-v870).
 3. **Drafts** (`release-drafts`): the first write. One draft Release per listed service, for the
    existing tag. It creates no tag and no ref. It refuses to run unless every upstream job
    succeeded.
@@ -265,6 +270,10 @@ merge ──► plan ──► [caller: contracts, images…] ──► drafts �
    up to twice, and proves the service live (see `kind`). The first failure stops every later
    service. A final job writes the report to the run summary and, for a real release, as a
    comment on the release PR.
+
+   That is release mode. In dispatch mode (since v8.7.0) the job publishes, starts the deploy
+   workflow on `base_branch`, follows that one run, and also requires its `live-commit` job
+   ([Dispatch mode](#dispatch-mode-publish-then-start-the-deploy-on-main-since-v870)).
 
    **Read errors while polling are retried; writes never are** (since v6.1.0). Publish polls
    in two places: the deploy-runs list while it waits for the deploy run, and (`download`
@@ -283,6 +292,10 @@ merge ──► plan ──► [caller: contracts, images…] ──► drafts �
    release after its api was already live; a re-run never publishes, so that one blip cost a
    whole release PR with bumped versions.
 
+   In dispatch mode (since v8.7.0) the same tolerance also covers the re-read and tag check after
+   the PATCH, the reads of the started run by its id (a 404 there counts as one more empty poll,
+   under the same limit of five) and its jobs list. The start of the deploy is a write: sent once.
+
 ### "Live" means a successful deploy, not a tag
 
 A service's live version comes from its deploy workflow's **successful** runs, newest started
@@ -296,17 +309,25 @@ Releases are not used: older repos carry stale ones.
 
 ## Safety properties (unchanged from the proven flow)
 
-- **Three writes, no more.** Every App write goes through one client whose allowlist is exactly:
-  create a Release with `draft: true`; `PATCH releases/{id}` with the body exactly
-  `{"draft": false}`; re-run the failed jobs of this release's own Deploy run. No tag, no ref,
-  no delete. A test pins the list.
+- **Four writes, no more** (three up to v8.6.0). Every App write goes through one client whose
+  allowlist is exactly: create a Release with `draft: true`; `PATCH releases/{id}` with the body
+  exactly `{"draft": false}`; re-run the failed jobs of this release's own Deploy run; and, since
+  v8.7.0 for dispatch mode, `POST actions/workflows/{file}/dispatches` with the body exactly
+  `{"ref": <base branch>, "inputs": {"tag": <vX.Y.Z>, "commit": <40 hex>}, "return_run_details": true}`,
+  for the slot's own repo, file and branch only (a `file` made only of digits is not accepted). It can carry nothing else, so it cannot start a
+  dry run or any other input. No tag, no ref, no delete. A test pins the list.
 - **Versions burn on failure.** Nothing deletes a tag or a draft. A retry is a new release PR
   with bumped versions.
 - **Tokens are minted per job**, read-only everywhere except drafts and publish, and only for
   the repos in `allowed` (publish: the one repo that job publishes). The App key lives in the
   caller's `environment` and is named only as the `private-key` of a mint step.
 - **Inputs reach shell only through `env:`**, never `${{ }}` inside `run:`.
-- **A re-run never publishes** (`GITHUB_RUN_ATTEMPT` must be `1`).
+- **A re-run never publishes.** In release mode a second attempt is refused
+  (`GITHUB_RUN_ATTEMPT` must be `1`). In dispatch mode (since v8.7.0) a re-run of the failed jobs
+  sends no publish, but may start the deploy of a public Release that has no deploy run, within 7
+  days; after that the deploy workflow is started by hand
+  ([how](#finishing-a-release-that-was-published-but-whose-deploy-did-not-start)). The plan stage
+  still refuses a second attempt.
 - **Only idempotent reads retry.** Publish re-tries a deploy-runs `GET` on a 5xx or network
   error, inside the existing deadline (Stage 4). No write is ever retried, so a retry cannot
   publish twice or re-run a deploy twice.
@@ -347,6 +368,236 @@ hash equals `RELEASE_FLOW_TREE`, a value also baked into the workflow file. A ca
 the workflow by commit SHA therefore runs exactly the CLI that was reviewed with it, even if a
 tag were moved. `scripts/stamp_version.py --check` (CI) fails when `RELEASE_FLOW_TREE` does not
 match `git rev-parse HEAD:actions/release-flow`; the release sweep updates it.
+
+## Dispatch mode: publish, then start the deploy on `main` (since v8.7.0)
+
+A production GitHub Environment can be set to allow the base branch only. A run that a published
+Release starts runs on the tag ref, so such an Environment refuses it, after the Release is already
+public. In dispatch mode `release-publish` publishes and then starts the service's deploy workflow
+on `base_branch` itself, with the tag and the commit, and follows exactly that run.
+
+**Release mode is unchanged.** A service whose `deploy_workflow` is a string behaves as it did:
+the publish starts the deploy, `release-publish` waits for the run of the release event, and a
+re-run never publishes. The one addition for such a service is the warning Q2W below.
+
+### The opt-in
+
+Per service, in `releases/services.json`:
+
+```json
+{"repo": "service-a", "kind": "image", "order": 1,
+ "deploy_workflow": {"file": "deploy.yml", "start": "dispatch"},
+ "image": "service-a/app", "health_url": "https://example.test/health"}
+```
+
+| form of `deploy_workflow` | meaning |
+|---|---|
+| a string, `"deploy.yml"` | release mode: the publish starts the deploy, `release-publish` waits for the run of the release event |
+| an object, `{"file": ..., "start": "dispatch"}` | `release-publish` starts `file` on `base_branch` with the inputs `tag` and `commit` |
+
+Keys of the object: `file` and `start` (both required; `start` has one value, `dispatch`; release
+mode is written as the string and has no second spelling), and optionally `commit`:
+`{"path": "<dotted path>"}` for an image service whose health response reports its commit. Any
+other key or value is refused (C1). The input names are fixed. `base_branch` must be the repo's
+default branch.
+
+**Only `image` services can use it** in this release. `pages` and `download` services are refused
+(C4). An image service that runs on GKE cannot use it either: the config cannot tell it from a
+Cloud Run service, so nothing refuses it early, and the live check fails only after its deploy. Keep
+the string form for it.
+
+**Order of adoption: bump all four pins, then change the key.** An older version refuses a
+`deploy_workflow` that is not a string, in every stage and in each publish slot before its token is
+minted, so with an old pin anywhere nothing is published. In one mix, new plan and drafts stages
+with an old publish stage, the drafts exist by then and those versions are spent. To go back to an
+older pin, write the string form first.
+
+What the service's deploy workflow must offer is in [release-source](release-source.md) and
+[release-live-check](release-live-check.md). In short: `workflow_dispatch` with the inputs `tag`
+and `commit`, no release trigger, a `run-name` in one of the two
+[title forms](#the-two-title-forms),
+`actions/release-source` in a first job, and `release-live-check.yml` called twice.
+
+#### The two title forms
+
+The run's title must come out as `deploy_run_name` with the release tag filled in. The plan renders
+`run-name` for that tag and compares, so it accepts only forms it can render:
+
+| form | example for `deploy_run_name: Deploy {tag}` |
+|---|---|
+| text around `${{ inputs.tag }}` | `Deploy ${{ inputs.tag }}` |
+| `${{ inputs.tag && format('<text {0}>', inputs.tag) \|\| <anything> }}` | `${{ inputs.tag && format('Deploy {0}', inputs.tag) \|\| 'Build main' }}` |
+
+The second form is for a file that also builds on push. Any other form, or another title, is P3.
+
+### What happens at publish
+
+| step | what | where | on failure |
+|---|---|---|---|
+| A | static checks of the workflow files and of the repo (P1 to P9) | plan stage, `release-flow deploy-start`, read token | plan fails, nothing written |
+| B | draft and tag checks, as in release mode; no run of the deploy workflow on the tag ref (P4) | publish, before the PATCH | `not published` |
+| C | `PATCH {"draft": false}`, once. If it gets no answer, the release is read to learn what happened | publish | table below |
+| D | the re-read and the tag check, with the five-try tolerance of the polling reads | publish | table below |
+| E | the start of the deploy, sent once, never re-sent | publish | `published-not-started` or `published-deploy-failed` |
+| F | read that run by its id until it is completed; check its event, branch and title | publish | `published-deploy-failed` |
+| G | failed jobs are re-run as in release mode, on that run id | publish | as in release mode |
+| H | the run holds a successful job `live-commit <manifest sha>`; the jobs list is read with the five-try tolerance, every page | publish | `published-deploy-failed` |
+| I | health as in release mode; with `commit.path`, the same response must carry the commit | publish | `published-deploy-failed` |
+
+The publish comes before the start, so `not published` keeps meaning that nothing happened.
+
+**Which run is followed.** On the first attempt, GitHub returns the run id in the answer to the dispatch
+(`return_run_details`), and that id is the only run read. A second run with the same title is never
+taken for it. A re-run of the release may instead take an existing run
+([Finishing a release](#finishing-a-release-that-was-published-but-whose-deploy-did-not-start)). The reads
+share the one deploy deadline of release mode.
+
+### What the live check proves, and what it does not
+
+`release-publish` has no cloud sign-in. The proof is made in the deploy run, where the sign-in is,
+by [`release-live-check.yml`](release-live-check.md) of this repo, and `release-publish` checks that
+it was made.
+
+| piece | proves | who is trusted |
+|---|---|---|
+| the `commit` input, sent in the call that returned the run id | the run was started for the manifest's commit | GitHub |
+| [`actions/release-source`](release-source.md) | the tag still resolves to that commit when the run starts | this repo's action |
+| the job `live-commit <sha>` in that run, green | at that moment the service ran, on all traffic, the digest of an image labelled with that commit | this repo's workflow, signed in |
+| the label on the image | the image was built from that commit | whoever built it: this repo's build, or the caller's own |
+
+**It does not prove intent.** The deploy workflow is the service repo's file. A writer who changes
+it on the base branch can leave the check out and add a job with the same name, or label an image
+falsely. The check turns an accident into a red release; it does not stop a deliberate change. It is
+also one moment in time: a later deploy by hand changes what is live. A commit at the health URL
+(`commit.path`) is the only proof that does not pass through the service repo's workflow.
+
+### Where a second deploy is looked for, and what is not seen
+
+The plan stage and the publish look for anything else that would deploy on the publish (P1, P4,
+P7). A call of another workflow file of the same repo is followed through any number of files. A
+trigger is read in the copy of the file that GitHub would use for it: the release event and a tag
+push run the file of the tagged commit; `workflow_run` runs the file of the default branch. A
+file that cannot be read or parsed fails the plan (P5).
+
+**Not seen by any check:**
+
+- a workflow that deploys by its own script, or starts the deploy workflow through the API;
+- a person who starts a deploy by hand during the release (do not);
+- a chain of calls that leaves the repo for a workflow of another repo and comes back;
+- a call of the same repo's workflow with an explicit ref (`<owner>/<repo>/...@main`) from a tagged
+  file, when the called file differs between the two;
+- a read of the source job's outputs in another spelling, such as `needs['source']`;
+- a `workflow_run` deploy that ran before the publish under a file that has since changed.
+
+**A warning for the opposite mistake (Q2W).** For every listed service in release mode the plan
+stage reads the deploy workflow at the tagged commit. If it does not start on the release event, the
+publish would wait for a run that never comes, so the plan prints Q2W. It never fails on this, and a
+read that fails prints "could not check".
+
+### Finishing a release that was published but whose deploy did not start
+
+In release mode a re-run is refused. **In dispatch mode a re-run never sends the publish. It may
+start the deploy of a Release that is already public and has no deploy run.** Two ways out:
+
+1. **"Re-run failed jobs"** on the release run, not "Re-run all jobs" (the plan stage refuses a
+   second attempt). It works for **7 days**, the time the staged manifest is kept.
+2. **Start the deploy workflow on the base branch by hand**, with the tag and the commit. This works
+   at any time. Do not do it if a newer version has been released since.
+
+What the re-run does for a service in dispatch mode:
+
+| check | if not |
+|---|---|
+| exactly one Release for the tag, and it is public | still a draft: the release-mode re-run refusal, word for word, exit 2 |
+| the tag is annotated and still resolves to the manifest's sha | `published-postcheck-failed`, text N2 |
+| no higher version of this service has a public Release | refusal RR2, nothing sent |
+| the `workflow_dispatch` runs of the deploy workflow on the base branch since the Release was published: none | the deploy is started once and followed |
+| ... exactly one, not yet completed or titled for this tag | it is taken and followed; nothing is sent |
+| ... more than one, or one completed under another title | refusal RR1, nothing sent |
+
+**The re-run finishes one service.** Later services of the same release are still drafts. "Re-run
+failed jobs" runs their slots too, each refuses, so **the release run stays red** although the
+finished service is live, and the report job writes a second comment on the release PR. The later
+services go into a new release PR, as after any failed release.
+
+### States after the publish
+
+The first slot that does not succeed stops every later slot, as in release mode.
+
+| what happened | status | text | way out |
+|---|---|---|---|
+| refused before the PATCH (P4) | `not published` | the refusal | fix the cause, new release PR |
+| the PATCH answered HTTP 4xx | `not published` | the release-mode text | fix the cause, new release PR; nothing is dispatched |
+| the PATCH got no answer (nothing at all, or an HTTP 5xx); the release reads as public | none: the code goes on as if the PATCH had answered | | |
+| the PATCH got no answer (nothing at all, or an HTTP 5xx); the release reads as a draft, or cannot be read | `published-postcheck-failed` | N3 | re-run the failed jobs: it reads the Release and finishes or refuses |
+| published; the re-read fails five times in a row | `published-not-started` | N1 | either way out ([above](#finishing-a-release-that-was-published-but-whose-deploy-did-not-start)) |
+| published; the tag or the release disagrees on the re-read | `published-postcheck-failed` | N2 | none; investigate |
+| published; the dispatch answered 4xx, or the client refused it | `published-not-started` | N1 with D1 | fix the cause, then either way out |
+| published; the dispatch outcome is unknown | `published-deploy-failed` | D2 | re-run the failed jobs: it takes the run if there is one and starts one if there is none |
+| a re-run; a read fails five times in a row | `published-deploy-failed` | D2 | re-run the failed jobs again: nothing was sent, and an earlier attempt may have started a deploy |
+| published; the job was cancelled or the runner died before the dispatch | no result for the slot; the Release is public | (the report says the slot has no result) | either way out |
+| published; the run is not what was asked | `published-deploy-failed` | D3 | investigate the service's workflow |
+| the run is green but holds no successful `live-commit` job for this commit | `published-deploy-failed` | D6 | the workflow is not wired to the live check, or deployed something else: fix it; the next plan reads this version as live, so say so in the incident note |
+
+When a detail names a way to finish (N1, D2 or N3), the release report tells you to follow it instead
+of asking for a new release PR; only services that are still drafts need one.
+
+There are five publish statuses: `published+live`, `published-deploy-failed`,
+`published-postcheck-failed`, `not published`, and `published-not-started`, which appears only in
+dispatch mode.
+
+### Refusals and status texts
+
+`<...>` parts are filled in. GitHub's own error text is never copied into a message. The ids are not
+consecutive. `<repo>` is the short name. `<ref>` in P5 is the branch name, or the first 8 characters of
+the commit. The values in D3 are not quoted. Lists of names or ids are joined with ", ".
+
+| id | where | exact text | status or exit |
+|---|---|---|---|
+| C1 | config | `service <repo>: deploy_workflow must be a file name or {file, start: dispatch[, commit: {path}]}, got <value>` (also when the object form's file name holds anything but letters, digits, `.`, `_` and `-`, or does not end in `.yml` or `.yaml`) | exit 2 |
+| C4 | config | `service <repo>: only an image service can use start dispatch in this release, not <kind>` | exit 2 |
+| W1 | write client | `POST <path>: dispatch body must be exactly {ref: <branch>, inputs: {tag: vX.Y.Z, commit: <40 hex>}, return_run_details: true}` | `Refused`, nothing sent |
+| W2 | write client | `POST <path>: HTTP <2xx> without a workflow_run_id` | error |
+| W3 | write client | `POST <path>: this client may dispatch only <file> on <branch> in <owner>/<repo>` | `Refused`, nothing sent |
+| P1 | plan | `<repo>: <file> at <sha8\|branch> still starts on <release\|workflow_run>; publishing would start a second deploy` | exit 1 |
+| P2 | plan | `<repo>: <file> on <branch> has no workflow_dispatch input '<tag\|commit>'`; `<repo>: <file> on <branch> requires the workflow_dispatch input '<name>'; release-publish sends only tag and commit` | exit 1 |
+| P3 | plan | `<repo>: <file> on <branch> does not build run-name from inputs.tag (the title must be "<deploy_run_name>")`: `run-name` is in neither of the [two title forms](#the-two-title-forms), or renders another title for the release tag | exit 1 |
+| P4 | plan, publish | `<repo>: run <id> of <file> already ran on the tag ref <tag> (event <event>); a repo in dispatch mode must not start its deploy from a tag` | exit 1; `not published` |
+| P5 | plan | `<repo>: cannot read <path> at <ref> (HTTP <n>)` or `<repo>: <path> at <ref> is not valid YAML` | exit 1 |
+| P6 | plan | `<repo>: <file> on <branch> does not run actions/release-source with inputs.tag and inputs.commit`; `<repo>: <file> on <branch>: job <job> can sign in but does not need job <source job>, directly or through other jobs` (a job can sign in with `id-token: write` at its own level, inherited from the workflow, or through `write-all`; "through other jobs" is enough only for a job that reads none of the source job's outputs); `<repo>: <file> on <branch>: job <job> reads needs.<source job>.outputs but does not list <source job> in its own needs` (GitHub fills `needs` only for direct needs); `<repo>: <file> on <branch>: job <source job> does not pass on the output <name> of actions/release-source, which job <job> reads` (`commit` and `mode` must be the outputs of the action's step; `image_tag` only has to be declared); `<repo>: <file> on <branch>: job <job> can sign in and would run even when <source job> refused` (its `if` holds `always()`, `failure()`, `cancelled()` or `success()` and does not also require `needs.<source job>.outputs.mode == 'release'` or `success()`; a condition with text outside one `${{ }}` requires nothing, because GitHub reads it as a string, which is always true); `<repo>: <file> on <branch>: job <source job> declares no output <name>, which job <job> reads`; `<repo>: <file> on <branch>: job <source job> can end green although actions/release-source refused` (`continue-on-error` on that job or on the action's step, or an `if` on the step); `<repo>: <file> on <branch>: release-live-check.yml must be called twice with inputs.commit: once without a service, and once with a service by a job that needs the first call, directly or through other jobs`; `<repo>: <file> on <branch> has a push trigger, and job <job> would run on a push: every job except <source job> and a call of deploy-cloud-run.yml with build_only: true needs if: needs.<source job>.outputs.mode == 'release'`; `<repo>: <file> on <branch> has a push trigger that can fire for a tag` (every push trigger without `branches`, or with `tags`) | exit 1 |
+| P7 | plan | `<repo>: <other file> at <sha8\|branch> starts on <event> and calls <file>; publishing would start a second deploy` (`<other file>` may call `<file>` directly or through other files of the repo) | exit 1 |
+| P8 | plan | `<repo>: base_branch <branch> is not the repo's default branch <default>; GitHub starts a workflow by hand only when its file is on the default branch` | exit 1 |
+| P9 | plan | `<repo>: <file> is <state>, not active` | exit 1 |
+| Q2W | plan, a warning | `<repo>: <file> at <sha8> does not start on the release event, but the config still has the string form: the publish would wait about 45 minutes for a run that never comes. Write the object form first.` | exit 0 |
+| N1 | publish | `the Release <tag> is public and no deploy was started: <reason>. To finish, within 7 days re-run the FAILED jobs of this run (not all jobs): the re-run sends no publish and starts <file> on <branch> only if no deploy run for <tag> exists. Or, at any time, start <file> on <branch> by hand with tag <tag> and commit <sha>, unless a newer version has been released since. If later services of this release are still drafts, the re-run ends red for them: they go into a new release PR.` | `published-not-started` |
+| N2 | publish, re-run | `<what disagreed>. No deploy was started, and a re-run will not start one while this holds.` | `published-postcheck-failed` |
+| N3 | publish | `the publish got no answer (<error>) and the Release does not read as public (<draft\|HTTP n>): it is not known whether <tag> is public. No deploy was started. Re-run the FAILED jobs of this run: it reads the Release and finishes or refuses.` | `published-postcheck-failed` |
+| D1 | publish | the reason inside N1: `POST <path>: HTTP <4xx>. <hint>`; hints: 403 "the token lacks Actions write on <repo>", 404 "<file> is not on <branch>, or the token cannot see <repo>", 422 "<file> on <branch> does not accept workflow_dispatch with the inputs 'tag' and 'commit', or is disabled"; any other 4xx (401, 429) has no hint and ends after the code, `POST <path>: HTTP 429` | `published-not-started` |
+| D2 | publish | `deploy start not confirmed: <reason>. A deploy run may have started. Nothing was re-sent. To finish, re-run the FAILED jobs of this run within 7 days: it takes the run if there is one and starts one if there is none. Later, look for a run titled "<title>" before starting one by hand.` | `published-deploy-failed` |
+| D3 | publish | `run <id> is not the deploy of <tag> from <branch>: event=<e>, branch=<b>, title=<t>` | `published-deploy-failed` |
+| D6 | publish | `run <id> ended green but holds no successful job 'live-commit <sha>' (found: <names or none>): the deploy run did not prove that the live revision runs the image of this commit` | `published-deploy-failed` |
+| D7 | publish, only with `commit.path` | `the service reports commit <value> at <url> after <n> tries; release <tag> is commit <sha>` | `published-deploy-failed` |
+| RR1 | re-run | `<n> run(s) of <file> were started on <branch> since <tag> was published (<ids>); none was started now. Check them; start the deploy by hand only if none is for <tag>.` | `published-deploy-failed` |
+| RR2 | re-run | `release <higher> of <repo> is public and newer than <tag>; starting <tag> now would put an older version live. Nothing was started.` | `published-deploy-failed` |
+| S1 | action, on a `workflow_dispatch` run | `tag '<x>' is not vX.Y.Z`; `commit '<x>' is not a 40-character sha` | exit 1 |
+| S2 | action | `this run is on '<ref>'; a release deploy starts from refs/heads/<branch>` | exit 1 |
+| S3 | action | `tag <tag> does not exist` | exit 1 |
+| S4 | action | `tag <tag> is not an annotated tag` | exit 1 |
+| S5 | action | `commit <sha> of tag <tag> is not on <branch>` | exit 1 |
+| S6 | action | `tag <tag> is commit <sha>, not the commit <input> this run was started for` | exit 1 |
+| S7 | action | `this run was started by '<event>'; a release deploy is started by workflow_dispatch, a build by a push to <branch>` | exit 1 |
+
+`<branch>` in S2, S5 and S7 is the repo's default branch (`github.event.repository.default_branch`).
+| L1 | live check, last call | `the revision <rev> that serves <service> runs <digest>; the image of commit <sha> is <digest2>`; `<service> does not serve all traffic from one revision` | job fails |
+| L2 | live check, both calls | `image <ref> carries revision '<value>', not commit <sha>`; `image <ref> carries no org.opencontainers.image.revision label` | job fails |
+| L3 | live check, both calls | `could not read <what> (<error>): not proven, so not live`; for a wrong `image_digest`, before any registry read, `could not read the image (image_digest '<x>' is not sha256:<64 hex>): not proven, so not live` | job fails |
+
+### Permissions
+
+No new permission. The slot's token already asks for `contents: write` and `actions: write` on its
+one repo; the start of the deploy and the reads of runs are covered by the second. The plan stage's
+read token needs what it already holds. Token mode is the same list as under
+[Credentials](#credentials). The live check signs in as the account the caller passes, read only.
 
 ## Rehearsal
 
@@ -424,7 +675,7 @@ Per service:
 |---|---|---|
 | `repo`, `order` | all | repo name (in `owner`) and its unique publish position |
 | `kind` | all | `image`, `pages` or `download` (below) |
-| `deploy_workflow` | all | file name of the workflow that deploys on `release: published` and sets `run-name` to `deploy_run_name` |
+| `deploy_workflow` | all | the workflow that deploys, which sets `run-name` to `deploy_run_name`. A file name: it deploys on `release: published`. Since v8.7.0 also an object, `{"file", "start": "dispatch"[, "commit": {"path"}]}` (`image` only): the flow starts it on `base_branch` ([Dispatch mode](#dispatch-mode-publish-then-start-the-deploy-on-main-since-v870)) |
 | `ci` | all | `[{workflow}]`; each workflow's push run at the listed sha must be green. The path filter is read from the workflow file (*ci-green* above). `paths_ignore` was **removed in v7.0.0**: an entry that declares it (any value, even `[]`) fails `config-check` with "drop paths_ignore; the workflow file's on.push.paths-ignore is read" |
 | `image` | `image` (required) | image path under `gar_registry` |
 | `health_url` | `image` (required) | unauthenticated GET after the deploy |
@@ -438,6 +689,9 @@ What **live** means per kind, after the publish:
 - `download`: the `Deploy <tag>` run succeeded, then the published Release carries **every**
   name in `assets` with state `uploaded` (6 tries, 10 s apart). A missing asset is
   `published-deploy-failed`: the Release is public, so the version is burned.
+
+In dispatch mode (`image` only) live also needs the `live-commit <sha>` job of the started run and,
+with `commit.path`, that commit in the health response.
 
 `image`-only keys on another kind, or `assets` on a non-`download` service, are config errors.
 
@@ -886,8 +1140,10 @@ If the project carries its own copy of these scripts (the origin of this package
 ## Where not to adopt it
 
 - A single-repo project: tag and deploy directly; there is no order or contract to protect.
-- A project whose deploys are not triggered by `release: published`, or do not set
-  `run-name: Deploy <tag>`: "live" cannot be proven, and publish would time out.
+- A project whose deploys are neither triggered by `release: published` (string form) nor able to
+  take `tag` and `commit` on `workflow_dispatch` (object form, `image` on Cloud Run only, since
+  v8.7.0), or do not set `run-name: Deploy <tag>`: "live" cannot be proven. In the string form
+  publish would time out.
 - A project that wants a failed release retried in place: this flow burns versions on purpose.
 
 ## CLI reference
@@ -905,7 +1161,8 @@ directory**. Every manifest-bearing command needs `--allowed`.
 | `order M`, `gate-services M` | publish order; the `check-release-gate` input | none |
 | `resolve M`, `contract-states M` | as in *Plan* | read |
 | `drafts M [--check-only]` | create drafts; `--check-only` runs every pre-check and writes nothing (no write token needed) | write (read with `--check-only`) |
-| `publish M --repo X` | publish one draft and prove it live; prints `{repo, status, detail}` | write |
+| `deploy-start M` | (since v8.7.0) the plan-stage checks of dispatch mode (P1 to P9) and the warning Q2W; prints how many services it examined | read |
+| `publish M --repo X` | publish one draft and prove it live (in dispatch mode, a second attempt may finish it); prints `{repo, status, detail}` | write |
 | `spec-compat BASELINE CANDIDATE [--pair "C -> P" --consumer-side live\|candidate]`, `ops-subset CONSUMER_COPY PROVIDER` | contract checks on OpenAPI files; with `--pair`, applies `RELEASE_BREAKING` (R4) and prints a paste-ready block on failure (R6) | none |
 | `breaking-shape --event-file F [--waiver-pairs S]` | R1 + R2 from a `pull_request` event payload (labels, body) | none |
 | `breaking-approval (--pr N \| --head-branch B) [--waiver-pairs S] [--labels-out F]` | R1 + R2 + R5 (real release, `--pr`) or R1 + R2 on the open PR of branch B (rehearsal); prints the approved list as JSON; `--labels-out` writes the PR's label names (JSON) from the same read | read |
@@ -921,8 +1178,10 @@ unexpected GitHub or network error.
 
 Publish statuses: `published+live`; `published-deploy-failed` (published, but the deploy or the
 live proof failed); `published-postcheck-failed` (published, then the re-read disagreed: the
-deploy may be live, investigate); `not published` (refused before the write; the draft is
-untouched).
+deploy may be live, investigate; in dispatch mode no deploy was started, and the status is also used
+when the publish got no answer and the Release does not read as public); `not published`
+(refused before the write; the draft is untouched); and, since v8.7.0 in dispatch mode only,
+`published-not-started` (the Release is public and no deploy was started).
 
 ## Testing
 
