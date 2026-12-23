@@ -1112,6 +1112,7 @@ CHECKOUT_READ_ALLOWED = {
     (_RF + "test_ci.py", "README.md"): _FIXTURE,
     (_RF + "test_ci.py", "docs/"): _FIXTURE,
     (_RF + "test_ci_verdict.py", "docs/"): _FIXTURE,
+    (_RF + "test_cli.py", "docs/"): "expected report text naming a doc; never opened",
     (_RF + "test_config_options.py", ".github/workflows"): _FIXTURE,
     (_RF + "test_config_options.py", "docs/"): _FIXTURE,
     (_RF + "test_deploy_start.py", ".github/workflows"): _FIXTURE,
