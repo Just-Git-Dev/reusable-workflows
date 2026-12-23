@@ -55,6 +55,6 @@ jobs:
 
   caller:
     needs: upload
-    uses: ./.github/workflows/probe-callee.yml
+    uses: ./.github/workflows/probe-callee.yml # zizmor: ignore[self-repository] throwaway trial, removed before the merge
     with:
       label: ${{ github.sha }}
