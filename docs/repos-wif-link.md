@@ -231,7 +231,10 @@ it ([the steps](repos-register.md#149-how-a-project-moves), step 5).
 - **Order** on one account: the add first, then the removals or their `drift` entries, then
   `unregistered-binding`.
 - **Mode.** The pair is planned in the mode of the repo that holds the `deploys` entry. In `report`
-  every write is a `drift`.
+  every write is a `drift`. With one register, a keyed repo in `report` never gets that far: its
+  Environment is `report` too ([row 4](repos-register.md#144-the-listed-environment-check)), so the
+  plan holds `environment-not-listed` and the run fails. Set the repo to `enforce` first; a
+  `report_only` run shows what it would write.
 
 The new plan entry (it counts as an action, so the repo gets no `in-sync`):
 

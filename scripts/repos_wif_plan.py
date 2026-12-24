@@ -7,12 +7,15 @@ Prints the docs/repos-register.md §8 action list to stdout (exit 0), or nothing
 `error: <repo|sa|register>: <reason>` line per error to stderr (exit 1). The NEVER list is enforced
 here by vocabulary: the only write verbs this planner can emit are `add-wif-binding` and
 `remove-wif-binding`, always with `roles/iam.workloadIdentityUser`; there is no verb for a key or a
-project-level grant. A removal is planned only for a test sign-in account `<d>-tester` the register
-derives (section 13), and only of its own replaced or retired subject line of this pool.
+project-level grant. A removal is planned for two things only: a test sign-in account `<d>-tester` the
+register derives (section 13), of its own replaced or retired subject line of this pool; and, with
+`--prune`, a paired deployer (section 14), of the other sign-in lines of its own repo once the wanted one
+is live.
 """
 
 import argparse
 import json
+import os
 import re
 import sys
 
@@ -80,6 +83,18 @@ def validate(reg, errors):
     return out
 
 
+def environments_register(path):
+    """(the register F9 reads, None) or (None, why). A bad file is an error, never "the repo is absent"."""
+    if not os.path.isfile(path):
+        return None, "the file does not exist"
+    try:
+        with open(path) as f:
+            env_reg = yaml.safe_load(f)
+    except (yaml.YAMLError, ValueError):
+        return None, "not valid YAML"
+    return (env_reg, None) if isinstance(env_reg, dict) else (None, "not a mapping")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--feature", required=True)
@@ -90,6 +105,10 @@ def main(argv=None):
     ap.add_argument("--owned", action="store_true",
                     help="print the second check before writing (owned.json) instead of the plan: `{}` without "
                          "the mode accounts: project-owned, else the links the register asks for")
+    ap.add_argument("--prune", action="store_true",
+                    help="allow the removal of a paired deployer's other sign-in lines of its own repo (section 14)")
+    ap.add_argument("--environments-register",
+                    help="the register F9 reads, for the check of a deployer's Environment (default: --register)")
     args = ap.parse_args(argv)
     if args.feature != FEATURE:
         print("error: register: unknown feature %r" % args.feature, file=sys.stderr)
@@ -115,6 +134,11 @@ def main(argv=None):
         return 1
     on = repos_plan.accounts_mode(reg)
     errors = []
+    env_reg = reg
+    if args.environments_register:
+        env_reg, why = environments_register(args.environments_register)
+        if why:
+            errors.append(("register", "environments_register_path %s: %s" % (args.environments_register, why)))
     repos = validate(reg, errors)
     number, pool = state.get("project_number"), state.get("pool")
     if not number or not pool:
@@ -159,6 +183,36 @@ def main(argv=None):
     def subject(t):
         return "%s%s/%s:environment:%s" % (prefix, org, t["sign_in_repo"], t["environment"])
 
+    def lines(s):
+        return [(b.get("role"), m) for b in (live.get(s, {}).get("policy") or {}).get("bindings") or []
+                for m in b.get("members") or []]
+
+    # the deployers with one Environment (section 14): a listed deployer whose service has the key, and a listed
+    # one without it that still holds a subject line of its own repo (the way back). Built from the registers and
+    # the live state only; it is also owned.json's `deployers`.
+    deployers, environments = {}, {}
+    for row in repos_derive.derive_deployers(reg):
+        s, name, env = row["name"], row["repo"], row["environment"]
+        if not row["linked"]:
+            continue
+        have = [m for role, m in lines(s) if role == ROLE]
+        own_prefix = "%s%s/%s:" % (prefix, org, name)
+        if env is None and not any(m.startswith(own_prefix) for m in have):
+            continue
+        sub = None if env is None else "%senvironment:%s" % (own_prefix, env)
+        fact = None if env is None else repos_derive.environment_fact(env_reg, org, name, env)
+        wanted = member(name) if env is None else sub if fact == "ok" else None
+        environments[s] = env
+        deployers[s] = {"repo": name, "subject": sub, "whole_repo": member(name), "own_prefix": own_prefix,
+                        "fact": fact, "wanted": wanted, "wanted_live": wanted in have,
+                        "marked": repos_protected.is_marked(live[s].get("description")) if on else None}
+    conditional = [s for s in deployers if live[s].get("conditional")]
+    for s in conditional:
+        print("error: %s: the policy carries an IAM condition; repos-wif-link cannot manage conditional "
+              "bindings, nothing was changed" % s, file=sys.stderr)
+    if conditional:
+        return 1
+
     # every register-listed link per SA: these are the "listed" bindings
     listed = {}
     for name, _mode, sas in repos:
@@ -173,12 +227,17 @@ def main(argv=None):
                 e = links.setdefault(s, {"marked": repos_protected.is_marked(live[s].get("description")),
                                          "members": []})
                 e["members"].append(member(name))
+        for s, d in deployers.items():
+            links[s]["members"] = [d["wanted"]] if d["wanted"] else []
         for t in testers:
             if (live.get(t["name"]) or {}).get("exists"):
                 links[t["name"]] = {"marked": repos_protected.is_marked(live[t["name"]].get("description")),
                                     "tester": True, "retired": t["retired"],
                                     "members": [] if t["retired"] else [subject(t)]}
-        print(json.dumps({"links": links} if on else {}))
+        out = {"links": links} if on else {}
+        if deployers:
+            out["deployers"] = deployers
+        print(json.dumps(out))
         return 0
 
     # marked `-tester` accounts that no entry derives (the key was removed): every line is reported, none removed
@@ -190,10 +249,6 @@ def main(argv=None):
                 and repos_protected.is_marked(a.get("description")):
             deployer = s[:-len("-tester")] + "-deployer"
             orphans.setdefault(next((n for n, ds in own.items() if deployer in ds), None), []).append(s)
-
-    def lines(s):
-        return [(b.get("role"), m) for b in (live.get(s, {}).get("policy") or {}).get("bindings") or []
-                for m in b.get("members") or []]
 
     def unregistered(repo, s, role, m):
         return act(repo, "unregistered-binding", {"service_account": s, "role": role, "member": m})
@@ -222,6 +277,34 @@ def main(argv=None):
                 mine.append(unregistered(t["declared_in"], s, role, m))
         return mine
 
+    def deployer_actions(s, mode):
+        d = deployers[s]
+        name, wanted = d["repo"], d["wanted"]
+
+        def change(verb, m, write):
+            details = {"service_account": s, "role": ROLE, "member": m}
+            if write:
+                return act(name, verb, details)
+            return act(name, "drift", dict(would=verb, **details))
+
+        mine, extra = [], []
+        if wanted is None:                                      # not `ok`: nothing is added, nothing removed
+            mine.append(act(name, "environment-not-listed",
+                            {"service_account": s, "environment": environments[s], "fact": d["fact"]}))
+        elif not d["wanted_live"]:
+            mine.append(change("add-wif-binding", wanted, mode == "enforce"))
+        for role, m in lines(s):
+            if role == ROLE and m == wanted:
+                continue
+            if role == ROLE and (m == d["whole_repo"] or m.startswith(d["own_prefix"])):
+                # a removal waits for a run that read the wanted line live: an add and a removal never share one
+                if wanted is not None:
+                    mine.append(change("remove-wif-binding", m,
+                                       args.prune and d["wanted_live"] and mode == "enforce"))
+            else:
+                extra.append(unregistered(name, s, role, m))
+        return mine + extra
+
     by_name = {name: (mode, sas) for name, mode, sas in repos}
     out, reported = [], set()
     for name in (own if on else [n for n, _m, _s in repos]):
@@ -230,6 +313,10 @@ def main(argv=None):
             mode = "report"
         mine = []
         for s in sas:
+            if s in deployers:
+                mine.extend(deployer_actions(s, mode))
+                reported.add(s)
+                continue
             bindings = (live[s].get("policy") or {}).get("bindings") or []
             have = {m for b in bindings if b.get("role") == ROLE for m in b.get("members") or []}
             if member(name) not in have:
