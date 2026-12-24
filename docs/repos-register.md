@@ -26,7 +26,7 @@ here. Nothing on this page is implemented until that page exists.
 11. [Branch protection — not supported yet](#11-branch-protection--not-supported-yet)
 12. [The opt-in mode `accounts: project-owned`](#12-the-opt-in-mode-accounts-project-owned) (added in v8.2.0)
 13. [Test sign-in accounts (`test_signin`)](#13-test-sign-in-accounts-test_signin) (added in v8.5.0)
-14. [One sign-in Environment for a deployer (`environment`, `main_only`)](#14-one-sign-in-environment-for-a-deployer-environment-main_only) (added in v8.8.0, not released yet)
+14. [One sign-in Environment for a deployer (`environment`, `main_only`)](#14-one-sign-in-environment-for-a-deployer-environment-main_only) (added in v8.8.0)
 
 Sections 1 to 11 describe the default layout. A register that sets `defaults.accounts: project-owned`
 follows section 12 wherever the two differ.
@@ -155,8 +155,7 @@ F1 validates against it; every planner validates the parts it reads before plann
       `env_secret` is optional and must be the boolean `true` when present (F8; the secret name
       `<cloud_run>-env` is derived, so a string such as `web-env` is refused). `test_signin` (added
       in v8.5.0, only in `accounts: project-owned`) is `{repo, environment}` with an optional
-      `retire: true` ([§13](#13-test-sign-in-accounts-test_signin)). `environment` (added in v8.8.0,
-      not released yet, both layouts) is a string with the same Environment-name pattern
+      `retire: true` ([§13](#13-test-sign-in-accounts-test_signin)). `environment` (added in v8.8.0, both layouts) is a string with the same Environment-name pattern
       ([§14](#14-one-sign-in-environment-for-a-deployer-environment-main_only)). `public` is optional
       and must be the boolean `true` when present (F7); a private service omits the key. A `cloud_run` name
       may appear under only one repo (a deployable belongs to exactly one repo; F1-F9 refuse a
@@ -164,7 +163,7 @@ F1 validates against it; every planner validates the parts it reads before plann
     - `environments` (array, optional; F9). Each entry is an object with required `name`
       (string, `^[A-Za-z0-9._-]{1,100}$`, unique within the repo) and at least one of `branches`
       (array of non-empty branch-name patterns) or `tags` (array of non-empty tag-name patterns);
-      anything else on the entry is ignored, except `main_only` (added in v8.8.0, not released yet:
+      anything else on the entry is ignored, except `main_only` (added in v8.8.0:
       a boolean, [§14.5](#145-main_only)). An entry with neither is an error. Required reviewers,
       wait timers and secrets are deliberately not keys (reviewers return HTTP 422 on a free
       private repo; secrets belong to `distribute-env-secrets` and the owner). The same `name` may
@@ -430,8 +429,7 @@ environment that matches is `in-sync`, and an environment on the repo that the r
 list is `unmanaged-environment` (report only, in both modes). **F9 never** deletes an environment
 ([§5](#5-the-never-list) item 11), writes a secret or variable into one, sets required reviewers
 or wait timers, or touches a repo that is not in the register. It runs from the project repo
-against the project's service repos; a service repo never calls it. Added in v8.8.0 (not released
-yet): an entry with `main_only: true` may hold the default branch only, and F9's validator refuses
+against the project's service repos; a service repo never calls it. Added in v8.8.0: an entry with `main_only: true` may hold the default branch only, and F9's validator refuses
 any other pattern on it ([§14.5](#145-main_only)).
 
 ### Environment bring-up order
@@ -973,7 +971,7 @@ rule the `service_accounts` lines come first, then the repos in register order. 
 `service_accounts` breaks rule 17, and also rule 8 when no entry derives it.
 
 Rules 3 to 19 are judged only in the mode. Rules E1 to E4, for the `environment` key (added in
-v8.8.0, not released yet), are judged in both layouts, and `writers` extends rule 2 and adds rule 20:
+v8.8.0), are judged in both layouts, and `writers` extends rule 2 and adds rule 20:
 [§14.2](#142-validator-rules). Every broken rule is listed, not only the first: in the
 table's order, and within one rule in register order. Four details:
 
@@ -1481,7 +1479,7 @@ Numbered for the builders. "Off" cases run on the existing fixtures and expect t
 
 ## 13. Test sign-in accounts (`test_signin`)
 
-> **Added in v8.5.0** (not released yet). Only in the mode of [§12](#12-the-opt-in-mode-accounts-project-owned).
+> **Added in v8.5.0**. Only in the mode of [§12](#12-the-opt-in-mode-accounts-project-owned).
 > Nothing here has been run against a real project.
 
 A test job often has to read the running service's configuration, for example to sign in to a
@@ -1639,7 +1637,7 @@ holds the exact texts.
 
 ## 14. One sign-in Environment for a deployer (`environment`, `main_only`)
 
-> **Added in v8.8.0** (not released yet). It works in both layouts, with and without
+> **Added in v8.8.0**. It works in both layouts, with and without
 > `accounts: project-owned`. Nothing here has been run against a real project. A register that sets
 > none of these keys is planned exactly as before, with one exception that
 > [§14.11](#1411-a-register-that-sets-no-key) names.

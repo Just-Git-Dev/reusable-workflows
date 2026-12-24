@@ -658,7 +658,7 @@ name that nothing else has, and create the Environment first, with its rule.
 
 ### The sign-in subject is printed, and can be required
 
-> **Added in v8.8.0** (not released yet).
+> **Added in v8.8.0**.
 
 Google compares one claim of the job's token, `sub`, with the sign-in line on the deploy account.
 When that line names one Environment ([repos-register.md §14](repos-register.md#14-one-sign-in-environment-for-a-deployer-environment-main_only)),
