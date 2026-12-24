@@ -26,6 +26,7 @@ here. Nothing on this page is implemented until that page exists.
 11. [Branch protection — not supported yet](#11-branch-protection--not-supported-yet)
 12. [The opt-in mode `accounts: project-owned`](#12-the-opt-in-mode-accounts-project-owned) (added in v8.2.0)
 13. [Test sign-in accounts (`test_signin`)](#13-test-sign-in-accounts-test_signin) (added in v8.5.0)
+14. [One sign-in Environment for a deployer (`environment`, `main_only`)](#14-one-sign-in-environment-for-a-deployer-environment-main_only) (added in v8.8.0, not released yet)
 
 Sections 1 to 11 describe the default layout. A register that sets `defaults.accounts: project-owned`
 follows section 12 wherever the two differ.
@@ -101,6 +102,9 @@ repos:
 | `repos[].deploys[].also_deployed_by` | F7, env-up | added in v8.2.0, only in `accounts: project-owned`: shared deploy accounts that may also act as `<d>-run` |
 | `repos[].deploys[].invokers` | F7, env-up | added in v8.2.0, only in `accounts: project-owned`: service accounts that may call this service |
 | `repos[].deploys[].test_signin` | F1, F5, F6, F7 (validation), F8, env-up | added in v8.5.0, only in `accounts: project-owned`: derives the account `<d>-tester` ([§13](#13-test-sign-in-accounts-test_signin)) |
+| `defaults.environment`, `repos[].deploys[].environment` | F1, F5, F6, F7, F8 (validation), env-up | added in v8.8.0 (not released yet), in both layouts: the one GitHub Environment whose jobs may sign in as `<d>-deployer` ([§14](#14-one-sign-in-environment-for-a-deployer-environment-main_only)) |
+| `repos[].environments[].main_only` | F9, F5, env-up | added in v8.8.0 (not released yet), in both layouts: `true` = this Environment allows the default branch only ([§14.5](#145-main_only)) |
+| `repos[].writers` | F9 in a `report_only` run; F1, F5, F6, F7, F8 (validation only) | added in v8.8.0 (not released yet), only in `accounts: project-owned`: the people and teams who may push to the repo, compared with GitHub ([§14.2](#142-validator-rules)) |
 | `repos[].environments` | F9 environments | GitHub deployment environments of this repo and their branch/tag policy ([§6](#6-features-f1-f9-each-works-alone)); no secrets, no reviewers |
 | `repos[].kind` | nobody yet | inventory only |
 
@@ -123,7 +127,9 @@ F1 validates against it; every planner validates the parts it reads before plann
 - **`defaults`** — optional keys `mode`, `visibility`, `default_branch`, `settings`, same types
   as on a repo. Added in v8.2.0: `accounts` (const `project-owned`; absent = today's layout). It has
   no per-repo form. Its rules, and the two `deploys` keys that need it (`also_deployed_by`,
-  `invokers`), are in [§12.2](#122-keys-and-validator-rules).
+  `invokers`), are in [§12.2](#122-keys-and-validator-rules). Added in v8.8.0 (not released yet):
+  `environment` (string, the Environment-name pattern of rule 12), allowed in both layouts
+  ([§14](#14-one-sign-in-environment-for-a-deployer-environment-main_only)).
 - **`repos[]`** — object; required: `name` (string, `^[A-Za-z0-9._-]{1,100}$`, unique across the
   array). Optional:
   - `kind` (string), `description` (string, ≤ 350 chars)
@@ -149,14 +155,17 @@ F1 validates against it; every planner validates the parts it reads before plann
       `env_secret` is optional and must be the boolean `true` when present (F8; the secret name
       `<cloud_run>-env` is derived, so a string such as `web-env` is refused). `test_signin` (added
       in v8.5.0, only in `accounts: project-owned`) is `{repo, environment}` with an optional
-      `retire: true` ([§13](#13-test-sign-in-accounts-test_signin)). `public` is optional
+      `retire: true` ([§13](#13-test-sign-in-accounts-test_signin)). `environment` (added in v8.8.0,
+      not released yet, both layouts) is a string with the same Environment-name pattern
+      ([§14](#14-one-sign-in-environment-for-a-deployer-environment-main_only)). `public` is optional
       and must be the boolean `true` when present (F7); a private service omits the key. A `cloud_run` name
       may appear under only one repo (a deployable belongs to exactly one repo; F1-F9 refuse a
       register that lists it twice);
     - `environments` (array, optional; F9). Each entry is an object with required `name`
       (string, `^[A-Za-z0-9._-]{1,100}$`, unique within the repo) and at least one of `branches`
       (array of non-empty branch-name patterns) or `tags` (array of non-empty tag-name patterns);
-      anything else on the entry is ignored. An entry with neither is an error. Required reviewers,
+      anything else on the entry is ignored, except `main_only` (added in v8.8.0, not released yet:
+      a boolean, [§14.5](#145-main_only)). An entry with neither is an error. Required reviewers,
       wait timers and secrets are deliberately not keys (reviewers return HTTP 422 on a free
       private repo; secrets belong to `distribute-env-secrets` and the owner). The same `name` may
       appear under different repos;
@@ -213,10 +222,13 @@ No feature, in any mode, ever:
    service, one Artifact Registry repository, one `<d>-env` secret; project-level grants are the
    access-provisioning owner's, done by a human config change);
 8. removes or changes a binding it did not add — F5 **adds**
-   `roles/iam.workloadIdentityUser` principalSets and never removes one. The one exception (added in
+   `roles/iam.workloadIdentityUser` principalSets and never removes one. The first exception (added in
    v8.5.0) is the sign-in line of a test sign-in account, `<d>-tester`: F5 removes a retired or
    replaced line, and F8 removes a retired tester's reader line without `prune`
-   ([§13](#13-test-sign-in-accounts-test_signin));
+   ([§13](#13-test-sign-in-accounts-test_signin)). The second exception (added in v8.8.0, not
+   released yet): in a run with `prune: true`, F5 removes a paired deployer's whole-repo line or old
+   subject line of its own repo, once the wanted line is live
+   ([§14](#14-one-sign-in-environment-for-a-deployer-environment-main_only));
 9. **writes the policy of, or creates or edits, a service account that is not the project's own.**
    One writer per service-account policy (owner ruling 21): the NAME says who writes it. A
    `^[a-z][a-z0-9-]*-deployer$` account is the project's (F5 links it, F6 creates and updates it);
@@ -324,6 +336,9 @@ with no plan at all (not a partial one), in report and enforce mode alike: `gith
 gives `error: <repo>: github-releaser is not a project SA: ask JGD (wif_repos) ...`, and another
 repo's deployer gives `... is not a deployer of a deployable of <repo> ...`. Linking a repo to a
 shared access-provisioning CI identity is that side's `wif_repos`, not this register's.
+**Added in v8.8.0 (not released yet):** when the service has an `environment`, F5 wants one subject
+line for that Environment instead of the whole-repo line, and removes the whole-repo line only in a
+run with `prune: true` ([§14](#14-one-sign-in-environment-for-a-deployer-environment-main_only)).
 
 **F6 — the project's own service accounts.** Creates each listed SA that does not exist, with its
 required description. Never deletes one, never creates a key, never grants it a project-level
@@ -415,7 +430,9 @@ environment that matches is `in-sync`, and an environment on the repo that the r
 list is `unmanaged-environment` (report only, in both modes). **F9 never** deletes an environment
 ([§5](#5-the-never-list) item 11), writes a secret or variable into one, sets required reviewers
 or wait timers, or touches a repo that is not in the register. It runs from the project repo
-against the project's service repos; a service repo never calls it.
+against the project's service repos; a service repo never calls it. Added in v8.8.0 (not released
+yet): an entry with `main_only: true` may hold the default branch only, and F9's validator refuses
+any other pattern on it ([§14.5](#145-main_only)).
 
 ### Environment bring-up order
 
@@ -648,6 +665,9 @@ partial plan:** one error refuses the whole run.
 | `unsupported` | `{"key": string, "reason": string}` — something this org, plan or feature cannot honour: branch protection, (F3) `key: "secret_scanning"` when the live repo does not return its `security_and_analysis` status (cannot-verify), or (F7) `key: "gke"`, a `deploys` entry the feature does not act on |
 | `retired-account` | `{"service_account": string, "description": string}` (the short name; the live description, marker included), the shape of `unregistered-account`. F6, added in v8.5.0: a marked `<d>-tester` whose entry says `retire: true` and whose account still exists ([§13](#13-test-sign-in-accounts-test_signin)). Reported in both modes, never changed or deleted. It is a run warning and never fails a run, a `report_only` run included ([§12.8](#128-report_only-and-the-weekly-run)) |
 | `unregistered-binding` | `{"service_account": string, "role": string, "member": string}` — F5: a binding on a registered SA that the register does not list; reported, never removed |
+| `unlisted-writer` | `{"writer": string, "kind": "person" or "team", "permission": string}` — F9 in a `report_only` run, added in v8.8.0 (not released yet): a person or team that can push to a repo and is not in its `writers` ([repos-environments](repos-environments.md#what-it-finds-in-writers)) |
+| `listed-writer-missing` | `{"writer": string, "kind": "person" or "team"}` — F9 in a `report_only` run, added in v8.8.0 (not released yet): an item of `writers` that cannot push |
+| `environment-not-listed` | `{"service_account": string, "environment": string, "fact": string}` — F5, added in v8.8.0 (not released yet): a deployer whose sign-in Environment is not listed with a rule; `fact` is one of the seven failing outcomes of [§14.4](#144-the-listed-environment-check). Nothing is written on that account and the run fails, a `report_only` run included |
 | `needs-jgd` | `{"resource_type": "iam.serviceAccount", "resource": string, "role": "roles/iam.serviceAccountUser", "member": string, "needs": string}` — F7: a line on the runtime SA `<d>-run`'s policy that the access-provisioning side must declare (`deployed_by: <d>-deployer`, or `act_as: repo-admin` while a service is still to be created); reported in both modes, never written. F8 uses the same verb for a missing runtime SA, with `{"resource_type": "iam.serviceAccount", "resource": "<d>-run@<project>...", "needs": "service account <d>-run"}` (no `role`/`member`) |
 | `unmanaged-environment` | `{"environment": string}` — F9: an environment exists on a registered repo and the register does not list it; reported in both modes, never changed or deleted |
 | `unregistered-account` | `{"service_account": string, "description": string}` (the short name; the live description, marker included) — F6, added in v8.2.0, only in `accounts: project-owned`: a live account carries the marker and the register does not list it; reported in both modes, never changed or deleted |
@@ -662,7 +682,7 @@ partial plan:** one error refuses the whole run.
 | `settings` | `update-repo` | `{"field": string, "from": any, "to": any}` — one action per differing field |
 | `variables` | `set-variable` | `{"name": string, "from": string\|null, "to": string}` — `from: null` = create |
 | `wif-link` | `add-wif-binding` | `{"service_account": string, "role": "roles/iam.workloadIdentityUser", "member": string}` |
-| `wif-link` | `remove-wif-binding` | same fields; added in v8.5.0, only for a test sign-in account's own sign-in line ([§13](#13-test-sign-in-accounts-test_signin)) |
+| `wif-link` | `remove-wif-binding` | same fields; added in v8.5.0, only for a test sign-in account's own sign-in line ([§13](#13-test-sign-in-accounts-test_signin)). Added in v8.8.0 (not released yet): also for a paired deployer's whole-repo line or other subject line of its own repo, only with `prune: true` ([§14](#14-one-sign-in-environment-for-a-deployer-environment-main_only)) |
 | `service-accounts` | `create-service-account` | `{"name": string, "display_name": string, "description": string}` |
 | `service-accounts` | `update-service-account` | `{"name": string, "field": "description"\|"display_name", "from": string, "to": string}` |
 | `deploy-scope` | `create-service` | `{"service": string, "region": string, "runtime_service_account": string (derived `<service>-run`), "image": "placeholder"}` |
@@ -949,7 +969,9 @@ and the repo name for a line under that repo's `gcp.service_accounts`:
 rule the `service_accounts` lines come first, then the repos in register order. A `<d>-tester` under
 `service_accounts` breaks rule 17, and also rule 8 when no entry derives it.
 
-Rules 3 to 19 are judged only in the mode. Every broken rule is listed, not only the first: in the
+Rules 3 to 19 are judged only in the mode. Rules E1 to E4, for the `environment` key (added in
+v8.8.0, not released yet), are judged in both layouts, and `writers` extends rule 2 and adds rule 20:
+[§14.2](#142-validator-rules). Every broken rule is listed, not only the first: in the
 table's order, and within one rule in register order. Four details:
 
 - **Rule 1 broken:** rule 2 is not judged then, so a mistyped value gives one line, not one per key.
@@ -1301,7 +1323,7 @@ line.
 | Exit code | When |
 |---|---|
 | `0` | nothing in the next row |
-| `1`, after the summary | at least one `drift`, in any layout; or, in the mode, one `unregistered-binding` (F5, F7) or `unregistered-account` (F6). F8's extra readers are `drift` already |
+| `1`, after the summary | at least one `drift`, in any layout; or, in the mode, one `unregistered-binding` (F5, F7) or `unregistered-account` (F6). F8's extra readers are `drift` already. Added in v8.8.0 (not released yet), F5 only: one `environment-not-listed`, in any layout and in a normal run too; or, without the mode, one `unregistered-binding` on an account of the `deployers` map ([§14.8](#148-the-weekly-run)) |
 | `1`, no plan | the register is refused, an account is missing or not marked, a policy carries a condition (as in a normal run), or the account list cannot be trusted |
 
 The error is `::error::report_only: <D> difference(s), <X> extra`. **D** counts plan entries with the verb
@@ -1321,6 +1343,8 @@ it is today's line with its last full stop replaced by
 `Examined **2** repo(s); **5** plan entr(ies); report_only: **1** difference(s), **0** extra.` F6's line is
 in [repos-service-accounts.md](repos-service-accounts.md#report_only). Without the mode, F5's `unregistered-binding` is listed and warned about as
 today and does not fail the run, and neither does `needs-jgd`: the access side still checks those.
+The one exception, added in v8.8.0 (not released yet), is an extra line on a deployer that has an
+`environment` key ([§14.8](#148-the-weekly-run)).
 
 It fails where a normal run only warns, because nobody reads the summary of a green weekly run.
 
@@ -1379,6 +1403,12 @@ each job waits for one. What this run does not see:
   hand, or keep the entry until the secret and the service are gone.
 - A service that runs as another account than `<d>-run`. F7 reads and writes the policy of `<d>-run`
   and of the service, not which account the service runs as, so `report_only` stays green.
+
+**Added in v8.8.0 (not released yet): a deployer with an `environment` key.** F5's weekly run is
+also red on `environment-not-listed`, in any layout, and, without the mode, on an
+`unregistered-binding` on an account of the `deployers` map. A register with no key fails and passes
+as before, except as [§14.11](#1411-a-register-that-sets-no-key) names. A project with two registers also passes `environments_register_path` to the `wif-link`
+job. The rules: [§14.8](#148-the-weekly-run).
 
 ### 12.9 Test cases
 
@@ -1603,3 +1633,622 @@ holds the exact texts.
 | The file of F8's Plan step | `testers.json`: `{"testers": {"<d>": "live"\|"retired"}}` | [F8](repos-secrets.md#test-sign-in-accounts) |
 | F8's "two-principal" text | unchanged for a service without a live tester; "three-principal" only for a service with one | [F8](repos-secrets.md#test-sign-in-accounts) |
 | A failed read of an Environment, and a sign-in repository in `report` | `CANNOT-VERIFY`; and the verdict fails unless that repository is in `enforce` in the register F9 read | [env-up](env-up.md#the-sign-in-environment-check) |
+
+## 14. One sign-in Environment for a deployer (`environment`, `main_only`)
+
+> **Added in v8.8.0** (not released yet). It works in both layouts, with and without
+> `accounts: project-owned`. Nothing here has been run against a real project. A register that sets
+> none of these keys is planned exactly as before, with one exception that
+> [§14.11](#1411-a-register-that-sets-no-key) names.
+
+Without the key, `<d>-deployer` accepts a sign-in from the whole repository: every branch and every
+pull-request job can deploy and read `<d>-env`. With the key it accepts a sign-in from one GitHub
+Environment of that repository and from nowhere else. Google then checks the repository and the
+Environment. GitHub checks the branch, through the Environment's own rule. So the Environment must
+exist, with a rule, before the wide sign-in line is removed. The checks of this section prove that
+first.
+
+Example: `payments-api-deployer` signs in only from Environment `stage` of `Example-Org/payments-api`.
+A job on a feature branch that names no Environment is refused by Google. A job on a feature branch
+that names `stage` is refused by GitHub, because `stage` allows `main` only.
+
+### 14.1 The keys
+
+```yaml
+defaults:
+  mode: enforce
+  environment: stage              # every cloud_run service signs in from Environment "stage" of its own repo
+
+repos:
+  - name: payments-api
+    gcp: {service_accounts: [payments-api-deployer]}
+    environments:
+      - {name: stage, branches: [main], tags: ['v*']}
+      - {name: prod,  branches: [main], main_only: true}
+    deploys:
+      - cloud_run: payments-api
+        region: europe-west1
+  - name: ledger-worker
+    gcp: {service_accounts: [ledger-worker-deployer]}
+    environments:
+      - {name: prod, branches: [main], main_only: true}
+    deploys:
+      - cloud_run: ledger-worker
+        region: europe-west1
+      - cloud_run: ledger-worker      # the same service in a second region
+        region: europe-west4
+        environment: prod             # counts for the whole service, so for both entries
+```
+
+| Key | Type | Allowed | Effect |
+|---|---|---|---|
+| `defaults.environment` | the name of a GitHub Environment | both layouts | the sign-in Environment of every `cloud_run` service that has no value of its own |
+| `deploys[].environment` | the name of a GitHub Environment | on a `cloud_run` entry, both layouts | the sign-in Environment of that service |
+| `environments[].main_only` | boolean | on an Environment's entry, both layouts | `true`: the rule may hold the repo's default branch and nothing else ([§14.5](#145-main_only)). `false` is the same as no key |
+| `repos[].writers` | list of people and teams | only with `accounts: project-owned` | who may push to that repo. A `report_only` run of F9 compares it with GitHub ([§14.2](#142-validator-rules)) |
+
+**One value per service.** A service listed twice (two regions) has one deployer, so it has one
+Environment. The value is the one on any entry of the service, else `defaults.environment`, else
+none. In the example `payments-api` resolves to `stage` (the default) and `ledger-worker` to `prod`
+(the key on its second entry). A key on one entry never gives two Environments for one account.
+
+**Which repository.** It is always an Environment of the repo whose `deploys` holds the entry. The
+key holds a name only, never a repo.
+
+**What it binds.** Only a deployer that a repo lists in `gcp.service_accounts`. Those are the
+accounts F5 links ([§6](#6-features-f1-f9-each-works-alone)). A service with a key whose deployer no
+repo lists is counted by env-up's verdict as "key without a link" and nothing is written for it.
+
+**New requirement: the Environment is listed.** A deployer's Environment must be listed under
+`environments` of that repo, with a rule, for a repo in `enforce`, in the register F9 reads. A
+hand-made Environment is not enough. F5 and the verdict check it
+([§14.4](#144-the-listed-environment-check)).
+
+**Not the same key as** `test_signin.environment` ([§13](#13-test-sign-in-accounts-test_signin)),
+which sits inside the `test_signin` object and names an Environment of another repository.
+
+**One service must stay out.** `defaults.environment` covers every `cloud_run` service, an entry can
+only replace it with another name, and no value means "none". A project in which one service cannot
+move yet sets the key on each other entry and leaves `defaults.environment` out.
+
+**A register that already holds the key.** Until v8.8.0 an `environment` under `defaults` or on a
+`deploys` entry was an unknown key and was ignored ([§2](#2-the-register--reposyaml)). From v8.8.0 it
+has this meaning. Search the registers for it before the pin moves
+([§14.9](#149-how-a-project-moves), step 0).
+
+### 14.2 Validator rules
+
+Rules E1 to E4 live in `repos_plan.validate_accounts_mode` with rules 1 to 19
+([§12.2](#122-keys-and-validator-rules)), and have the same form: `error: <who>: <text>`, every
+broken rule listed, exit `1`, no plan. Unlike rules 3 to 19 they are judged **in both layouts**:
+they run before that function returns for a register without the mode. Their lines come after rule
+2's and before rule 3's, in the order E1, E4, E2, E3, and within one rule in register order. F1, F5,
+F6, F7 and F8 call the function, so a bad name stops all of them.
+
+| Id | Refused | `<who>` | Text after `error: <who>: ` |
+|---|---|---|---|
+| E1 | `environment` (under `defaults` or on an entry) that is not a string matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`. The whole string must match; `null` is refused too | `register` for `defaults`, else the repo | `<where>.environment holds <json>: want the name of a GitHub Environment`. `<where>` is `defaults` or `deploys[i]`; `<json>` is the value as JSON |
+| E2 | two entries for one `cloud_run` name that carry different `environment` values. Equal values pass. The key on one entry only passes | the repo | `deploys[i].environment holds <a>, but deploys[j] says <b> for the same service <d>: <d>-deployer signs in from one Environment`. `j` is the first entry of the service that carries the key, `i` a later one; both values are printed without quotes |
+| E3 | the subject `repo:<org>/<repo>:environment:<env>` of a service's resolved Environment is over 127 bytes in UTF-8 | the repo | rule 16's text: `the sign-in subject is <n> bytes, Google allows 127: shorten the Environment name` |
+| E4 | `environment` on a `deploys` entry that has no `cloud_run` | the repo | `deploys[i].environment belongs to a cloud_run entry` |
+
+Examples:
+
+- E1: `defaults: {environment: "my stage"}` gives
+  `error: register: defaults.environment holds "my stage": want the name of a GitHub Environment`.
+- E2: entry 0 says `stage` and entry 1 says `prod` for the service `ledger-worker`:
+  `error: ledger-worker: deploys[1].environment holds prod, but deploys[0] says stage for the same service ledger-worker: ledger-worker-deployer signs in from one Environment`.
+- E3: a subject of exactly 127 bytes passes; one more character in the Environment name gives
+  `error: payments-api: the sign-in subject is 128 bytes, Google allows 127: shorten the Environment name`.
+- E4: `{gke: {...}, environment: stage}` gives
+  `error: ledger-worker: deploys[0].environment belongs to a cloud_run entry`.
+
+Details:
+
+- One mistake gives one line: a name that E1 refuses is not looked at again by E2 and E3.
+- E3 is judged once per service, for the resolved value, whether or not a repo links the deployer.
+  Rule 16 itself still covers testers only.
+- On an entry without `cloud_run`, E1 and E4 both run; E2 and E3 need `<d>` and are skipped.
+- Of the new keys, a register without the mode may set `environment` and `main_only`
+  ([§14.5](#145-main_only)). `writers` needs the mode. The guard test names every key that stays
+  refused, and `main_only` is not one of them.
+
+**`writers`** is a key on a repo's entry, meant for the root repo: the people and teams who may
+push to it. It is allowed only in the mode.
+
+| # | Refused | Text after `error: <repo>: ` |
+|---|---|---|
+| 2 (extended) | `writers` on a repo while the mode is off | `writers needs defaults.accounts: project-owned` |
+| 20 | in the mode, `writers` that is not a list of unique items, each a person or a team. A person is a GitHub login (`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`). A team is `<org>/<team-slug>` with the register's own `org` and a slug matching `^[a-z0-9][a-z0-9._-]{0,99}$`. Two items that differ only in letter case are a repeat. An empty list passes | `writers holds <json>: want a list of unique GitHub logins and <org>/<team-slug> teams`, with `<json>` as in rule 4: the first bad item, the repeated item, or the whole value when it is not a list |
+
+Example: a register without `defaults.accounts` that says `writers: [alice]` under the repo
+`project` gives `error: project: writers needs defaults.accounts: project-owned`.
+
+Rule 2 reads its keys on `deploys` entries only, so `writers` needs a second, repo-level list of
+keys there. As for the other keys, rule 2 is not judged when rule 1 is broken. In a project with two
+registers ([env-up](env-up.md#design-decisions) D3) the key belongs in the register F9 reads, which
+must then carry `defaults.accounts: project-owned` itself. That such a file, with no `deploys` and
+no `service_accounts`, passes rules 1 to 19 follows from the rules as written; no test has shown it.
+
+Examples for rule 20: `writers: [alice, Example-Org/platform]` passes. `writers: [alice, Alice]`
+gives `error: project: writers holds "Alice": want a list of unique GitHub logins and <org>/<team-slug> teams`.
+`writers: [Other-Org/platform]` is refused the same way, because the team is not of this `org`.
+
+**Who reads `writers`.** A `report_only` run of F9, and no other run: it compares the list with
+the people and teams that can push in GitHub, and an extra or a missing writer fails it
+([repos-environments](repos-environments.md#what-it-finds-in-writers)). In every other run the key
+is only checked for shape.
+
+### 14.3 Pairs
+
+`repos_derive.derive_deployers(reg)` is a pure function. It is **not** gated on the mode
+(`derive()`, for testers, still returns `[]` without it). It gives one row per `cloud_run` service,
+in register order:
+
+```json
+{"name": "payments-api-deployer", "service": "payments-api", "repo": "payments-api",
+ "environment": "stage", "linked": true, "mode": "enforce"}
+```
+
+- `repo`: the repo whose `deploys` holds the service. A service has exactly one.
+- `environment`: the resolved value of [§14.1](#141-the-keys), or `null`.
+- `linked`: `true` when that repo lists `<d>-deployer` in `gcp.service_accounts`.
+- `mode`: that repo's `mode`, else `defaults.mode`, else `report`.
+
+A row is **keyed** when `environment` is not `null`. A **pair** is a row that is keyed and linked:
+one account, one repo, one Environment. Call the function on a register that `validate_core` and
+`validate_accounts_mode` accept; it judges nothing itself.
+
+### 14.4 The listed-Environment check
+
+A job that names an Environment which does not exist makes GitHub create it with no rule. A subject
+line for such an Environment would open the deployer to every branch again while every run stays
+green. So a pair counts only when its Environment is listed, with a rule, for a repo in `enforce`.
+
+One function decides it for every reader:
+`repos_derive.environment_fact(env_reg, org, repo, env)`. `env_reg` is the register F9 reads; `org`
+is the `org` of the register that holds the `deploys`. It returns exactly one of eight names. The
+first row that applies wins:
+
+| # | Outcome | When | F5 | Verdict V6 | F9 itself |
+|---|---|---|---|---|---|
+| 1 | `other-org` | `env_reg`'s `org` is not `org` | `environment-not-listed` | fails | not concerned: it acts on its own org |
+| 2 | `repo-absent` | `env_reg` holds no repo of that name | `environment-not-listed` | fails | does not examine the repo |
+| 3 | `not-listed` | the repo has no `environments` entry of that name (an entry that is only the name, as a plain string, counts as listed and falls to row 6) | `environment-not-listed` | fails | reports the live Environment, if any, as `unmanaged-environment` |
+| 4 | `report` | the repo does not resolve to `enforce` in `env_reg` | `environment-not-listed` | fails | lists the actions and writes no rule |
+| 5 | `tag-rule` | the entry carries `main_only: true` and its rule holds a tag, or a branch that is not the default one ([§14.5](#145-main_only)) | `environment-not-listed` | fails | its validator refuses the register: exit `1`, no plan |
+| 6 | `no-rule` | `repos_env_plan.validate_repo` refuses that repo's `environments` list. This covers `branches: []`, an entry with no rule key, and an entry that is a plain string. Also, decided by the function itself: a `main_only` in that list that is not a boolean, or another entry of that repo that breaks `main_only` | `environment-not-listed` | fails | its validator refuses the register: exit `1`, no plan |
+| 7 | `match-all` | a name under `branches` or `tags` is made only of `*`, `?` and `/` | `environment-not-listed` | fails | accepts it and writes the rule |
+| 8 | `ok` | none of the above | plans the subject line | goes on to read the deployer's policy | writes the rule in `enforce` |
+
+Examples, for the pair (`payments-api`, `stage`): the register F9 reads has `org: Other-Org` gives
+`other-org`; it lists `payments-api` with `prod` only gives `not-listed`; it lists `stage` but
+`payments-api` is in `report` gives `report`; `{name: stage, branches: []}` gives `no-rule`;
+`{name: stage, branches: ['*']}` gives `match-all`; `{name: stage, branches: [main]}` in `enforce`
+gives `ok`.
+
+- **`tag-rule` is judged before `no-rule`, and from the entry itself.** For row 5 the function
+  builds the `(pattern, type)` pairs from the entry's own `branches` and `tags`, in that order, and
+  never from `validate_repo`'s return value. Reason: from this version F9's validator refuses a rule
+  that breaks `main_only` and then returns nothing, so pairs taken from it would turn every such
+  entry into `no-rule` on the day the validator changes.
+- **A `main_only` that is not a boolean is `no-rule`**, for the entry that holds it and for every
+  other Environment of that repo. The function decides this itself, and it also runs
+  `main_only_breaks` over the other entries of the repo: an entry beside the wanted one that breaks
+  the key gives `no-rule` for the wanted one. So its answers are the same before and after F9's
+  validator learns the key.
+- **`no-rule` looks at the whole list of that one repo**, as F9's validator does: a broken entry
+  beside the wanted one means F9 wrote nothing for that repo. Another repo's mistake changes nothing.
+- **The name `tag-rule` also covers a second branch** under `main_only`.
+- **Every outcome but `ok` is handled the same way by F5**: no sign-in line is added, none is
+  removed, the whole-repo line is never added again, and the plan holds one
+  `environment-not-listed` entry that names the outcome
+  ([F5](repos-wif-link.md#a-deployers-one-environment)). That entry fails the run, a `report_only`
+  run included.
+- **The verdict judges the register's entry for every pair**, a pair of the calling repo included.
+  For such a pair it reads the live rule in addition.
+- **The verdict's texts** are in [env-up](env-up.md#the-deployers-environment-check).
+  `actions/env-up/register_facts.py` only wraps this function, so F5 and the verdict cannot disagree.
+- **F9 does not call the function.** It runs its own validator on the register and compares the
+  rule with GitHub. The last column says what it does in the same situation.
+
+### 14.5 `main_only`
+
+An Environment whose account can deploy to production, or read a production secret, allows the
+default branch only. The project says which Environment that is, with one key on its entry:
+
+```yaml
+    environments:
+      - {name: prod, branches: [main], main_only: true}
+```
+
+- **The key** is a boolean on the Environment's entry, in the register F9 reads. It is F9's key, not
+  an accounts key, so it is accepted with and without the mode. Absent and `false` mean the same.
+- **With it**, the rule may hold exactly one pattern: the repo's default branch, as a branch. Every
+  tag pattern and every other branch pattern breaks it. The comparison is of the text, not of what a
+  pattern matches: `mai*` is not `main`.
+- **Without it**, a tag rule is allowed, counted and reported, and every run stays green. So a
+  project that has not moved its release path is never red for it.
+
+**One function, three readers.** `repos_derive.main_only_breaks(reg, repo, rule)` is pure. `reg` is
+the register that holds the Environment's entry, `repo` that repo's entry, and `rule` a list of
+`(pattern, type)` pairs with `type` `branch` or `tag`, the form `validate_repo` returns. It returns
+the pairs the key does not allow, in the rule's order; an empty list means the rule keeps to
+`main_only`. F9's validator, `environment_fact` (so F5, and the verdict through its wrapper) and the
+verdict's judgement of a live rule all call it, and so does F9's `report_only` run for a live rule.
+None of them holds a second copy of the rule.
+
+**The signature of `validate_repo`, fixed for both builders.** Before this release it is
+`validate_repo(repo, errors)`, with one caller. After it:
+
+```python
+def validate_repo(repo, errors, reg=None):
+    """Return [(env_name, [(pattern, type), ...])] for a repo with `environments:`, or None."""
+```
+
+- `reg` is the register that holds `repo`. It is used for one thing, the default branch's name.
+  `None` is read as a register with no `defaults`: the repo's own `default_branch`, else `main`.
+- The return value and every existing error text are unchanged.
+- **It is built in two changes.** The first one adds `environment_fact` (the register and derive
+  files, with their tests). It also adds `reg=None` to this signature and changes nothing else in
+  `scripts/repos_env_plan.py`, so the one present caller keeps working. From then on
+  `environment_fact` calls `validate_repo(repo, errors, reg=env_reg)`.
+- The second change is F9's: the function now judges `main_only`, and its own caller hands it
+  `reg`. Neither change renames or reorders the parameters.
+
+**The default branch's name is read in one place.** Inside that function it is
+`repos_plan.effective(reg, repo, "default_branch") or "main"`: the repo's `default_branch`, else
+`defaults.default_branch`, else `main`. No reader asks GitHub for it. Example: with
+`default_branch: trunk` on the repo, `branches: [trunk]` keeps to the key and `branches: [trunk, main]`
+breaks it, because `main` is then just another branch. F3 reports a `default_branch` that differs
+from GitHub's ([§6](#6-features-f1-f9-each-works-alone)).
+
+| Reader | With `main_only: true` and a rule that breaks it | Without the key, a rule with a tag |
+|---|---|---|
+| F9's validator (`repos_env_plan.validate_repo`, with the signature above) | refuses the register: `error: <repo>: environment <name>: main_only allows only the default branch <default>: remove the <kind> rule <pattern>`, one line per pattern, `<kind>` `branch` or `tag` | accepts it |
+| `environment_fact`, so F5 | `tag-rule`: `environment-not-listed`, the run fails, a `report_only` run included | `ok` |
+| verdict V6 | fails, on the register's entry and, for a pair of the calling repo, on the live rule | counts the pair under T in its count line, exit `0` |
+
+A `main_only` value that is not a boolean is refused by F9's validator:
+`error: <repo>: environment <name>: main_only must be true or false`. That is the text of a direct
+planner call. In F9's workflow, and in F1, the schema check runs first, and the schema types the key
+as a boolean, so a person sees the schema's line instead, in F1's form
+(`error: <repo>: repos.<i>.environments.<j>.main_only: 'yes' is not of type 'boolean'`).
+
+Example: `{name: prod, branches: [main], tags: ['v*'], main_only: true}` under `payments-api` gives
+`error: payments-api: environment prod: main_only allows only the default branch main: remove the tag rule v*`.
+
+**When to set it.** After the service repo's release path has moved, in this order: the deploy
+workflow runs from the default branch and takes the tag as an input; every job that signs in names
+the Environment; the release account's whole-repo sign-in line is swapped for its Environment line;
+and only then the tag pattern leaves the Environment's rule. Setting the key first stops releases.
+Until then say it plainly to the team: with a tag rule, every writer who can push a tag can sign in.
+
+### 14.6 The shared case table
+
+One file drives the tests of all readers: `tests/fixtures-main-only/cases.json`.
+
+```json
+{"version": 1,
+ "cases": [
+   {"id": "main-and-tag",
+    "default_branch": null,
+    "entry": {"name": "prod", "branches": ["main"], "tags": ["v*"], "main_only": true},
+    "live": null,
+    "expect": {"f9": "refuse", "f9_live": null, "fact": "tag-rule", "v6": "fail", "tag_counted": false}}
+ ]}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | unique in the file |
+| `default_branch` | the repo's `default_branch` key, or `null` when the register sets none (the name is then `main`) |
+| `entry` | the Environment's entry, as written under `environments` |
+| `live` | `null`, or the rule GitHub holds: a list of `{"name", "type"}` with `type` `branch` or `tag` |
+| `expect.f9` | `accept` or `refuse`: F9's validator on a register with this entry |
+| `expect.fact` | the outcome of `environment_fact` for a repo in `enforce`. F5's answer follows from it: `ok` = the subject line is planned and there is no `environment-not-listed`; anything else = one `environment-not-listed` with that outcome and no `add-wif-binding` |
+| `expect.v6` | `pass` or `fail`: verdict V6 for a pair whose deployer already holds only its subject line. With `live: null` the pair is another repository and the register's entry decides. With a list it is the calling repo: the register's entry is judged first, then the live rule, which the stub answers with that list |
+| `expect.tag_counted` | `true` when a passing V6 counts the pair under T |
+| `expect.f9_live` | `null` when `live` is `null`. Else `pass` or `fail`: a `report_only` run of F9 on a repo whose live Environment holds that rule. `live-clean` is `pass`; `live-tag-under-clean-entry` is `fail`, as a widened rule that breaks `main_only`; `entry-tag-live-clean` is `fail`, because the register is refused before any read |
+
+The cases, at least these:
+
+| `id` | `default_branch` | `entry`, beside its name | `live` | F9 | fact | V6 | T |
+|---|---|---|---|---|---|---|---|
+| `main-alone` | none | `branches: [main]`, `main_only: true` | none | accept | `ok` | pass | no |
+| `main-and-tag` | none | `branches: [main]`, `tags: ['v*']`, `main_only: true` | none | refuse | `tag-rule` | fail | no |
+| `tag-alone` | none | `tags: ['v*']`, `main_only: true` | none | refuse | `tag-rule` | fail | no |
+| `second-branch` | none | `branches: [main, 'release/*']`, `main_only: true` | none | refuse | `tag-rule` | fail | no |
+| `default-not-main-alone` | `trunk` | `branches: [trunk]`, `main_only: true` | none | accept | `ok` | pass | no |
+| `default-not-main-beside-main` | `trunk` | `branches: [trunk, main]`, `main_only: true` | none | refuse | `tag-rule` | fail | no |
+| `tag-without-the-key` | none | `branches: [main]`, `tags: ['v*']` | none | accept | `ok` | pass | yes |
+| `key-false-with-tag` | none | `branches: [main]`, `tags: ['v*']`, `main_only: false` | none | accept | `ok` | pass | yes |
+| `key-with-empty-branches` | none | `branches: []`, `main_only: true` | none | refuse | `no-rule` | fail | no |
+| `live-clean` | none | `branches: [main]`, `main_only: true` | `main` (branch) | accept | `ok` | pass | no |
+| `live-tag-under-clean-entry` | none | `branches: [main]`, `main_only: true` | `main` (branch), `v*` (tag) | accept | `ok` | fail | no |
+| `entry-tag-live-clean` | none | `branches: [main]`, `tags: ['v*']`, `main_only: true` | `main` (branch) | refuse | `tag-rule` | fail | no |
+
+Rules for the tests:
+
+- The file is written once, with the tests of `repos_plan` and `repos_derive`. The other test files
+  read it and never edit it. A new case is added to the file, never to one reader's test.
+- Four test files load it, each for its own column: `main_only_case_table_fact_column`
+  (`tests/run_repos_derive_tests.py`), `main_only_case_table_f5_column`
+  (`tests/run_repos_wif_plan_tests.py`), `main_only_case_table_validator_column`
+  (`tests/run_repos_env_plan_tests.py`; it asserts `f9` and `f9_live`) and `main_only_case_table_v6_column`
+  (`tests/run_env_up_tests.py`, the live rule included).
+- **Each of them asserts how many cases it examined**, and that this number equals the number of
+  cases in the file. A test that skips a case it cannot build fails. Example: with the 12 cases above,
+  each of the four prints and asserts "12 of 12".
+- No test holds an expected answer of its own for these cases. If a reader and the table disagree,
+  the table or the code is wrong, and that is decided before the test is changed.
+
+### 14.7 What each feature does
+
+| Feature | What changes | Page |
+|---|---|---|
+| F1, F6, F7, F8 | they run rules E1 to E4 (and 2 and 20 for `writers`) and nothing else | [§14.2](#142-validator-rules) |
+| F5 | for a pair it wants the one subject line instead of the whole-repo line; it removes a line only with the new input `prune`; its second check before a write gains the `deployers` map; a new input names the register F9 reads | [repos-wif-link](repos-wif-link.md#a-deployers-one-environment) |
+| F9 | its validator knows `main_only`; the new input `report_only` reads the live rules, writes nothing, fails on a difference and compares `writers` with GitHub | [repos-environments](repos-environments.md#main_only), [its `report_only`](repos-environments.md#report_only) |
+| env-up | it hands F5 the register F9 reads; the verdict examines every deployer pair and prints one count line | [env-up](env-up.md#the-deployers-environment-check) |
+| `deploy-cloud-run` | it prints the token's subject before it signs in; the new input `require_environment_subject` makes another subject a failure | [deploy-cloud-run](deploy-cloud-run.md#the-sign-in-subject-is-printed-and-can-be-required) |
+
+**F5 never removes a line by itself.** Setting the key adds the subject line and reports the
+whole-repo line as a difference. The wide line goes only in a run that a person starts with
+`prune: true`, in `enforce`, and only when the subject line was already live when that run read the
+policy. So an add and a removal never share a run, and env-up, which never passes `prune`, never
+removes one.
+
+### 14.8 The weekly run
+
+The weekly `report_only` run of F5 ([§12.8](#128-report_only-and-the-weekly-run)) is:
+
+| Result | When |
+|---|---|
+| red | a `drift`, as before. For a pair that includes the whole-repo line and every other subject line of its own repo that waits for the prune |
+| red | an `environment-not-listed`: a pair whose Environment is not `ok` |
+| red, new for a register without the mode | an `unregistered-binding` on an account that is in the `deployers` map: nobody else looks at a paired deployer's policy |
+| green | a register that sets no key, as before ([§14.11](#1411-a-register-that-sets-no-key) names the one exception) |
+
+So the weekly run is red from the day the key is set until the prune has run. That is on purpose: it
+shows a deployer that is still open. Not changed here: without the mode, an extra line on a deployer
+that has **no** key is listed and warned about and does not fail the run, as before.
+
+A project with two registers passes `environments_register_path` to the weekly F5 job, as it passes
+`register_path`.
+
+F9's `report_only` run is not part of the documented weekly caller. A project that wants the
+Environment rules and `writers` read every week adds that job itself
+([repos-environments](repos-environments.md#report_only)).
+
+### 14.9 How a project moves
+
+Each step is safe to run twice. The project's own session does them, in this order.
+
+0. **Before the pin moves.** Search every register for an `environment` key under `defaults` or on a
+   `deploys` entry: it gains a meaning. Read each linked deployer's policy for a subject line of its
+   own repo: such a line is treated as a leftover ([§14.11](#1411-a-register-that-sets-no-key)). Then,
+   in one change, move the `env-up` caller, the weekly caller and every direct caller of F5 to F9 to
+   the same new version. Check: the verdict's count line shows O equal to the number of linked
+   deployers, and nothing else changed.
+1. **List the Environment** with `branches` under the service repo, in `enforce`, in the register F9
+   reads. Run env-up. Check: a second run shows F9 `in-sync`. This comes before any job names the
+   Environment: a job that names one which does not exist makes GitHub create it with no rule.
+2. **Jobs.** Find every workflow that signs in as `<d>-deployer`: the deploy, and also the rollback,
+   the promotion, a config update, and the project's own workflows. Every job of them names the
+   Environment. Pull-request jobs drop the cloud sign-in: a dry run that needs a cloud identity runs
+   on the default branch. Turn on `require_environment_subject` in the deploy call.
+   - **Some shared workflows cannot run in a caller's Environment**, and a job that calls a
+     reusable workflow cannot set one itself. Of the 29 workflows of this repo that sign in to
+     Google (53 files examined), six have no job Environment. Five of them sign in without a key,
+     as a deployer does: `rollback-service`, `promote-image`, `cloud-run-update`,
+     `manage-config-secrets` and `deploy-gke-service`. The sixth, `deploy-cluster-keyed`, signs in
+     with a stored key, which no sign-in line limits. The pages of the first two say so and name the
+     way out: `deploy-cloud-run`, with `image` for a rollback.
+   - **If a workflow that signs in as the deployer cannot run in the Environment**, move that use to
+     one that can, or do not set the key for that service yet. After the prune such a workflow is
+     refused at sign-in, and a rollback is the worst moment to find that out.
+   - Check: a green run of each of them from the Environment, and a deploy log that shows
+     `sign-in subject: repo:<org>/<repo>:environment:<env>`. **Another form: stop, and leave that
+     service without the key.**
+3. **Set the key** by a register PR and run env-up. If one service must stay out, set the key on
+   each other entry and do not use `defaults.environment`: the default covers every service and no
+   value opts one out. Check: one `add-wif-binding ...:environment:<env>` per deployer; from the next
+   run only `drift{would: remove-wif-binding}`; the count line shows P equal to the number of pairs.
+   The weekly run is red from here until step 5.
+4. **The gate.** For each service repo, one green run from the Environment of **every** workflow
+   found in step 2, not only the deploy. The deploy's printed subject is equal, character for
+   character, to `deployers.<account>.subject` in F5's summary, after the `/subject/` part. Write
+   down the runs of each repo. A green env-up run does not prove this.
+5. **The prune.** First one F5 run without `prune`: read the lines it reports as
+   `drift{would: remove-wif-binding}`. Those, and no others, will go. Then one direct F5 run on the
+   default branch with `prune: true`, and with `environments_register_path` when the project has two
+   registers. Do not start two such runs at once. Check: one `remove-wif-binding` per reported line;
+   a second run is `in-sync` for the repo, which is the proof that nothing else is on the account;
+   the count line of the next env-up shows L equal to the number of pairs.
+   - **A pair that stays under A** holds a sign-in line that F5 does not take for this repo's:
+     another repository's line, a line for the whole pool, or this repo's own line in another form
+     (a subject with owner and repository ids). F5 lists it as `unregistered-binding` and never
+     removes it, so the second run is not `in-sync` and the weekly run stays red.
+   - **A person removes it, and first finds out who signs in with it.** No workflow of this repo
+     does. Look in the first run of this step, before the prune: the line is listed there already.
+     A line that another system's config wrote is removed in that config, or it comes back. A line
+     made by hand is removed by hand, by whoever may change that account's policy, for example
+     `gcloud iam service-accounts remove-iam-policy-binding <email> --role roles/iam.workloadIdentityUser --member '<member>'`.
+   - **Warning.** This repo's own line in the id form may be the repo's only working sign-in. If
+     the deploy of step 2 printed a subject in that form, the service must not have the key: go
+     back, and leave that line alone.
+6. **After.** The next deploy is green. A job outside the Environment is refused at sign-in. The
+   weekly run is green.
+
+**The way back.** Remove the key by a register PR, on the same version. F5 in `enforce` adds the
+whole-repo line again. A second run with `prune: true` removes the subject line. The weekly run is
+red between the two. Before step 5 nothing needs undoing: both lines are live, which is wider, not
+broken.
+
+**Locked out.** If a repo cannot sign in after the prune, the same two runs repair it. They sign in
+as the admin identity from the root repo, not as the deployer.
+
+**Never pin back while a key is set.** An older version ignores the key
+([§2](#2-the-register--reposyaml)) and adds the whole-repo line again without a finding. Go back by
+removing the key first.
+
+**`main_only`** comes last and on its own time ([§14.5](#145-main_only)). No Environment needs it
+before the release path has moved.
+
+### 14.10 Limits
+
+- **The token's subject form is not verified.** F5 writes `repo:<org>/<repo>:environment:<env>`.
+  GitHub says repositories created after 2026-07-15 use a subject that holds owner and repository
+  ids ([§13.6](#136-limits)). For such a repository the prune would lock the repo out. Step 4 is the
+  proof, per repo. A repo with another form must not set the key.
+- **No value opts one service out of `defaults.environment`.** A project in which one service
+  cannot move sets the key per entry.
+- **Only the deploy workflow prints the subject and can require it.** Every other workflow that
+  signs in as the deployer must be found and run by the project (steps 2 and 4).
+- **F5 touches only lines of the pair's own repo.** A sign-in line of another repository on the
+  same account is reported and never removed, with or without `prune`.
+- **Two prune runs at once are not guarded.** The F5 workflow has no concurrency group. Two runs
+  started within seconds on different versions of the register (key set, key removed) could each
+  remove the line the other wants. Start one, wait for it.
+- **F5 cannot read GitHub.** It trusts the register for what is live. It judges the register's rule
+  itself, so an entry with no rule or a rule open to every ref is refused in a direct run too. An
+  Environment that is listed but missing, or wider than listed, is seen by F9: in `enforce` it is
+  repaired the next time F9 runs, and a `report_only` run of F9 fails on it.
+- **Google checks the repository and the Environment, GitHub the branch.** Whoever can push to a
+  branch the rule allows can sign in. With a tag rule that is every writer who can push a tag, from
+  any commit. `main_only` ends that for one Environment.
+- **The default branch's name comes from the register**, not from GitHub
+  ([§14.5](#145-main_only)).
+- **For a pair of another repository the verdict reads the register, not GitHub.** It does not see a
+  tag rule that a person adds by hand later. F9 in `enforce` removes such a rule the next time it
+  runs.
+- **"Limited" in the verdict's count line speaks of this pool and the sign-in role.** A line of
+  another pool, or another role on the account, is not part of it. F5 reports those as
+  `unregistered-binding`, and the repo is `in-sync` only without them.
+- **Nobody checks an Environment that no pair uses, unless the project schedules it.** F5 and the
+  verdict look at an Environment only through a deployer pair or a test sign-in pair. A `main_only`
+  Environment that only another account uses, for example a release account that the access side
+  links, is read by F9 alone: at an env-up run, or in a `report_only` run. No scheduled run reads it
+  unless the project schedules that workflow with `report_only` itself.
+- **The verdict's identity reads the deployer's policy.** It is the identity F5 already reads that
+  policy with. That the read is allowed is taken from that, not measured on its own.
+- **No second writer.** Outside the mode the access side names a deployer only in a `deployed_by`
+  line on `<d>-run` and writes nothing on the deployer's own policy. What it does with a config that
+  later declares `<d>-deployer` itself is not verified.
+
+### 14.11 A register that sets no key
+
+Nothing changes, in either layout, for a register that sets no key **and** whose linked deployers
+hold no subject line of their own repo:
+
+- F5's plan is the same, byte for byte, and so is `owned.json`: `{}` without the mode, today's
+  `links` in it. No `deployers` key appears.
+- No line is removed, with or without `prune`.
+- Without the mode F5 refuses no policy for an IAM condition, as before.
+- The weekly run fails and passes as before, and prints the same numbers.
+- F9's validator accepts every register it accepted. Its `report_only` input is off by default, and
+  env-up does not pass it.
+- The verdict exits as before and writes no annotation. Its log and its summary gain one line, the
+  count line, in which every linked deployer is "open".
+- `deploy-cloud-run` gains one log line, `sign-in subject: ...`. `require_environment_subject` is
+  off by default.
+
+**The one exception.** A linked deployer with no key whose live policy already holds a subject line
+of its own repo (`.../subject/repo:<org>/<repo>:...`), for example one that a person added by hand.
+Before this version F5 reported that line as `unregistered-binding`, which does not fail the weekly
+run without the mode. From this version F5 reads it as the leftover of a removed key
+([the way back](#149-how-a-project-moves)): the account is in the `deployers` map, the line is
+`drift{would: remove-wif-binding}`, the weekly run is red, and a policy of that account with an IAM
+condition stops F5. The line is still removed only by a run with `prune: true`. Step 0 says to look
+for such a line before the pin moves. A sign-in line of **another** repository changes nothing: it
+stays `unregistered-binding`.
+
+### 14.12 Tests, by unit
+
+Written before the code, each failing first. Names are the contract.
+
+**`tests/run_repos_plan_tests.py`, `tests/run_repos_derive_tests.py`**
+
+- `environment_key_accepted_outside_the_mode`
+- `other_new_keys_still_refused_outside_the_mode`: names each key, `writers` included
+- `environment_rules_run_before_the_early_return`: a bad name fails F1 and F5 without the mode
+- `environment_pattern_rule`, `two_entries_one_service_different_environment_refused`: E1 and E2, each
+  in both layouts
+- `key_on_one_entry_beats_the_default_for_the_whole_service`: one row per service (it replaces the
+  earlier working name `entry_environment_wins_over_default`)
+- `deployer_subject_over_127_bytes_refused`: passes at 127, fails at 128
+- `deployer_pairs_derived_outside_the_mode`: rows exist while `derive()` is `[]`
+- `environment_fact_states`: outcomes 1 to 4 and 6 to 8, with `branches: []`, no rule key and a
+  string entry
+- `environment_fact_reports_a_tag_rule_on_a_main_only_entry`: outcome 5
+- `main_only_case_table_fact_column`
+
+**`tests/run_repos_wif_plan_tests.py`**
+
+- `deployer_subject_member_planned`, `deployer_subject_member_planned_outside_the_mode`
+- `whole_repo_line_kept_without_prune`, `whole_repo_line_removed_with_prune`
+- `apply_refuses_removal_of_a_line_from_another_pool`
+- `apply_refuses_an_own_prefix_that_is_not_the_repos`: a map whose `own_prefix` is the bare pool
+  prefix, ends in `<org>/`, or names another repo than the map's `repo` is refused, nothing applied
+- `apply_fails_when_the_wanted_line_is_gone_after_the_last_removal`: the read after the last
+  removal shows no wanted line, or fails: the step's text, exit `1`
+- `prune_never_removes_a_line_of_another_repo`: a subject line and a whole-repo line of another repo
+  on a paired account stay `unregistered-binding` with `prune: true`, the apply step refuses a plan
+  that removes one, and such a line on an account with no key does not put it into the map
+- `subject_line_not_planned_for_an_unlisted_environment`, `prune_plans_nothing_for_an_unlisted_environment`
+- `owned_check_covers_deployers_outside_the_mode`: `deployers` present, `links` absent
+- `no_environment_key_same_plan_as_today`: plan and `owned.json` byte-identical, on fixtures whose
+  deployers hold no subject line of their own repo; another repo's subject line stays
+  `unregistered-binding` and is never removed
+- `prune_waits_for_a_live_subject_line`: no add and removal in one plan
+- `environment_changed`, `key_removed_subject_line_pruned`
+- `apply_refuses_a_whole_repo_add_on_a_paired_deployer`, `apply_refuses_removal_when_prune_input_is_false`,
+  `apply_refuses_deployer_removal_without_owned_deployers`
+- `direct_run_refuses_an_environment_with_no_rule`
+- `report_only_fails_on_environment_not_listed`, `report_only_fails_on_an_extra_line_of_a_paired_deployer`:
+  both without the mode
+- `conditional_policy_refused_on_a_paired_deployer_outside_the_mode`
+- `f5_fails_on_a_tag_rule_of_a_main_only_environment`: in normal and `report_only` runs
+- `main_only_case_table_f5_column`
+- F5's step tests also live in `tests/run_repos_mode_step_tests.py` (the fetch, plan and last
+  steps) and `tests/run_repos_apply_step_tests.py` (the apply step). Both belong to the sign-in
+  feature's change, with the file above. The first runs the last step with no `owned.json`: a missing
+  file counts as no map. New there: a refused or partial second read before a removal removes
+  nothing, and a broken `environments_register_path` gives its text and no plan
+
+**`tests/run_repos_env_plan_tests.py`**
+
+- `main_only_refuses_tags_and_every_branch_but_the_default`
+- `main_only_key_accepted_outside_the_mode`
+- `main_only_case_table_validator_column`: the columns `f9` and `f9_live`
+- `f9_report_only_writes_nothing_and_fails_on_a_widened_rule`: an `enforce` register, a live tag rule
+  that is not listed: no write call in the log, no write token, exit `1`, `widened: true`, both summary
+  lines. In sync: exit `0`. A narrower rule: exit `1` with W at 0
+- `f9_report_only_reports_an_unlisted_writer`: against a fake API, one extra person, one extra team,
+  one missing person and one missing team; a member of a listed team and a read-only collaborator
+  give no finding
+- `f9_report_only_fails_on_a_refused_writers_read`: a 403 or a 404 on either read, and a failing
+  second page: the "could not be read" text, exit `1`, no plan, and no "0 unlisted" line anywhere
+- `f9_report_only_compares_nothing_without_a_writers_key`: no call to either endpoint, the "nothing
+  was compared" line, exit `0` when the rules are in sync
+- `writers_item_form` (in `tests/run_repos_plan_tests.py`): rule 20, a login, a team, a team of
+  another org, a repeat by letter case, an empty list
+
+**`tests/run_env_up_tests.py`**
+
+- `v6_covers_every_deployer_pair`, `v6_deployer_pairs_examined_outside_the_mode`
+- `v6_deployer_environment_not_listed_fails`, `v6_deployer_environment_without_a_rule_fails`,
+  `v6_deployer_repo_in_report_mode_fails`
+- `v6_open_deployer_is_counted_not_failed`: exit `0`, no annotation
+- `v6_whole_repo_line_live_counts_as_waiting`: not "limited"
+- `v6_key_without_a_link_is_counted`
+- `v6_another_sign_in_line_has_its_own_count`: a line of another repo in this pool counts under A,
+  never under P or L; D is the sum of its parts; the count line is in the job summary too
+- `v6_tag_rule_counted_not_failed`, `v6_tag_rule_fails_when_main_only`
+- `main_only_case_table_v6_column`
+
+**The step tests of `deploy-cloud-run.yml`**
+
+- `subject_line_printed_claim_only`
+- `require_environment_subject_fails_on_another_form`
