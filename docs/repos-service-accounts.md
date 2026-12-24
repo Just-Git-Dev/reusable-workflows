@@ -94,7 +94,7 @@ F5 and F7 stop the same way.
 
 ## Test sign-in accounts
 
-> Added in v8.5.0 (not released yet). The kind, its key and its rules:
+> Added in v8.5.0. The kind, its key and its rules:
 > [repos-register.md §13](repos-register.md#13-test-sign-in-accounts-test_signin).
 
 A `cloud_run: <d>` entry with `test_signin` makes F6 plan `<d>-tester` beside the listed accounts.

@@ -92,7 +92,7 @@ a person removes such a line.
 
 ## Test sign-in accounts
 
-> Added in v8.5.0 (not released yet), only in the mode. The kind, its key and its rules:
+> Added in v8.5.0, only in the mode. The kind, its key and its rules:
 > [repos-register.md §13](repos-register.md#13-test-sign-in-accounts-test_signin).
 
 An entry with `test_signin` (it needs `env_secret: true`) adds a third wanted principal to

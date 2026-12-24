@@ -132,7 +132,7 @@ input) and another lists the deploy wiring of one environment (`deploys`, `servi
 - the [sign-in Environment check](#the-sign-in-environment-check) takes its pairs from
   `deploy_register_path` and looks up a pair of another repository in `register_path`;
 - A4 validates both files;
-- added in v8.8.0 (not released yet): the [deployer's Environment check](#the-deployers-environment-check)
+- added in v8.8.0: the [deployer's Environment check](#the-deployers-environment-check)
   takes its rows from `deploy_register_path` and looks up each Environment in `register_path`, and
   F5 is handed `register_path` as its `environments_register_path`.
 
@@ -468,7 +468,7 @@ verdict needs `SA` (the `service_account` input) in its step `env:` for V2. Call
 
 ### The sign-in Environment check
 
-> Added in v8.5.0 (not released yet), only in the mode. See
+> Added in v8.5.0, only in the mode. See
 > [repos-register.md §13](repos-register.md#13-test-sign-in-accounts-test_signin).
 
 A test sign-in is tied to one repository and one GitHub Environment. Google checks those two;
@@ -545,7 +545,7 @@ may be unread, so V6 is `CANNOT-VERIFY`.
 
 ### The deployer's Environment check
 
-> Added in v8.8.0 (not released yet), in both layouts. The key, the pairs, the eight outcomes and
+> Added in v8.8.0, in both layouts. The key, the pairs, the eight outcomes and
 > `main_only`: [repos-register.md §14](repos-register.md#14-one-sign-in-environment-for-a-deployer-environment-main_only).
 
 A deployer whose service has an `environment` key signs in from one GitHub Environment. The verdict

@@ -35,14 +35,14 @@ repos:
 
 `name` is required and unique within the repo. GitHub ignores letter case in Environment names, so
 `prod` and `Prod` are one Environment: a list that holds both is refused (since v8.8.0). At least one of `branches` and `tags` is required;
-each is a list of non-empty patterns. Added in v8.8.0 (not released yet): the optional boolean
+each is a list of non-empty patterns. Added in v8.8.0: the optional boolean
 [`main_only`](#main_only). Required reviewers, wait timers, secrets and variables are
 not keys. A repo with no `environments:` is not examined by F9, and an environment the register
 does not list is reported, never changed ([The NEVER list](#the-never-list)).
 
 ## `main_only`
 
-> Added in v8.8.0 (not released yet). Accepted with and without `accounts: project-owned`. The full
+> Added in v8.8.0. Accepted with and without `accounts: project-owned`. The full
 > rule, its other readers and the shared test table:
 > [repos-register.md §14.5](repos-register.md#145-main_only) and
 > [§14.6](repos-register.md#146-the-shared-case-table).
@@ -135,7 +135,7 @@ exactly as it is; retiring it is a decision for a human, after checking what it 
 
 ## `report_only`
 
-> Added in v8.8.0 (not released yet). Unset or `false` = the behaviour above, unchanged.
+> Added in v8.8.0. Unset or `false` = the behaviour above, unchanged.
 
 A run with `report_only: true` reads the live Environments, writes nothing and fails on a finding.
 It is the run that sees an Environment rule a person widened by hand, and the run that compares
@@ -277,7 +277,7 @@ run, which is the project's decision.
 |---|---|---|---|
 | `register` | input | `repos.yaml` | path of the register |
 | `environment` | input | `repo-admin` | the project repo's environment the job runs in; `main` only |
-| `report_only` | input | `false` | added in v8.8.0 (not released yet): boolean; `true` reads only, compares `writers`, and fails on a finding ([above](#report_only)) |
+| `report_only` | input | `false` | added in v8.8.0: boolean; `true` reads only, compares `writers`, and fails on a finding ([above](#report_only)) |
 | `client_id` | input (opt) | — | Client ID of the GitHub App that creates the environments (not the numeric App ID) |
 | `app_key` | secret (opt) | — | the App private key, passed by name |
 | `github-token` | secret (opt) | — | a caller token, instead of the App |
