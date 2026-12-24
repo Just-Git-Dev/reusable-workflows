@@ -263,6 +263,7 @@ jobs:
           WIF_OUTCOME: ${{ steps.sa.outcome }}
           DM_WIF_OUTCOME: ${{ steps.dm.outcome }}
           DM_TOKEN: ${{ steps.dm.outputs.access_token }}
+          WORKLOAD_IDENTITY_PROVIDER: ${{ inputs.workload_identity_provider }}
           POOL: ${{ inputs.pool }}
           PROJECT_NUMBER: ${{ inputs.project_number }}
           DOMAIN_MAPPINGS: ${{ inputs.domain_mappings }}

@@ -129,10 +129,12 @@ GH_ENV = {
     "TS_SITEKEY_REPO": "ui", "TS_SITEKEY_VAR": "STAGE_SITE_KEY", "TS_ACCOUNT": "acct1",
     "REGISTER": "repos.yaml", "REPOS_SRC": str(ROOT),
 }
+PROVIDER = "projects/123456789012/locations/global/workloadIdentityPools/github/providers/github"
 GCP_ENV = {
     "PROJECT_ID": "proj", "SA": SA, "DM_SA": DM, "ENV_NAME": "stage", "REGISTER": "repos.yaml",
     "WIF_OUTCOME": "success", "DM_WIF_OUTCOME": "success", "DM_TOKEN": "DM-TOKEN",
     "POOL": "github", "PROJECT_NUMBER": "123456789012", "DOMAIN_MAPPINGS": MAPPINGS,
+    "WORKLOAD_IDENTITY_PROVIDER": PROVIDER,
     "DNS_RESOLVER": "1.1.1.1", "CLIENT_ID": "Iv1.abc", "APP_KEY": "k", "CRED_GITHUB_TOKEN": "",
     "TS_NAME": "login-stage", "CF_TURNSTILE_TOKEN": "t", "TS_ACCOUNT": "acct1",
 }
@@ -328,10 +330,21 @@ def doctor_cases():
     check("8 B6 real gcloud 'Cannot find service' wording is missing, not CANNOT-VERIFY",
           r["rc"] == 0 and "CANNOT-VERIFY" not in r["out"] + r["err"], r["out"] + r["err"])
     fails("2/8 B6 real wording, policy lacks SA", gcp([real_nf_svc, lacking]), "B6", "act_as: repo-admin")
-    fails("2 B7", gcp([{"m": "workload-identity-pools describe", "rc": 1, "err": "NOT_FOUND"}]), "B7", "`wif`")
-    r = gcp([{"m": "workload-identity-pools describe", "rc": 1, "err": "PERMISSION_DENIED"}])
-    check("9 B7 PERMISSION_DENIED warns and exits 0",
-          r["rc"] == 0 and "CANNOT-VERIFY pool" in r["out"] + r["err"] and not errors(r), r["out"] + r["err"])
+    fails("2 B7 wrong pool name", gcp(env={"POOL": "other-pool"}), "B7",
+          "input `pool` is `other-pool` but the sign-in provider is in pool `github`")
+    fails("2 B7 wrong project number", gcp(env={"PROJECT_NUMBER": "999999999999"}), "B7",
+          "input `project_number` is `999999999999` but the sign-in provider is in project `123456789012`")
+    for label, path in (("no provider", PROVIDER.split("/providers/")[0]),
+                        ("project id, not number", PROVIDER.replace("123456789012", "proj")),
+                        ("full resource URL", "//iam.googleapis.com/" + PROVIDER),
+                        ("extra segment", PROVIDER + "/x"),
+                        ("other location", PROVIDER.replace("/global/", "/eu/")),
+                        ("empty", "")):
+        fails("9 B7 provider path " + label, gcp(env={"WORKLOAD_IDENTITY_PROVIDER": path}), "B7",
+              f"`workload_identity_provider` is `{path}`, not `projects/<number>/")
+    r = gcp()
+    check("9 B7 a matching provider path passes and asks Google for no pool",
+          r["rc"] == 0 and "ok   B7" in r["out"] and "workload-identity-pools" not in r["log"], r["out"] + r["log"])
     fails("2 B8 login", gcp(env={"DM_WIF_OUTCOME": "failure"}), "B8", "domainMapper")
     fails("2 B8 permissions", gcp_dm_perm(), "B8", "domainMapper")
     fails("2 B9", gcp([{"m": "authorizeddomains", "out": '{"domains":[{"id":"other.dev"}]}'}]), "B9", "Search Console")
@@ -350,7 +363,7 @@ def doctor_cases():
              {"m": "-t CNAME", "out": "other.example.net.\n"}])
     errs = errors(r)
     check("3 B5 and B10 missing -> B5 only", len(errs) == 1 and "B5 " in errs[0], errs)
-    check("3 no check after B5 was called", "workload-identity-pools" not in r["log"] and "dig" not in r["log"], r["log"])
+    check("3 no check after B5 ran", "ok   B7" not in r["out"] and "dig" not in r["log"], r["out"] + r["log"])
     r = gcp(env={"DOMAIN_MAPPINGS": "", "DM_SA": ""})
     check("11 no mappings: B8-B10 skipped and listed, B8-B10 never called",
           r["rc"] == 0 and "skipped" in r["out"] and all(x in r["out"] for x in ("B8", "B9", "B10"))
@@ -638,6 +651,9 @@ def structure_cases():
           and jobs["verdict"]["if"] == "${{ %s }}" % base,
           {j: jobs[j].get("if") for j in ("domain-mappings", "turnstile", "verdict")})
     vstep = next(s for s in jobs["verdict"]["steps"] if s.get("name", "").startswith("Verdict"))
+    dstep = next(s for s in jobs["doctor-gcp"]["steps"] if s.get("name", "").startswith("Doctor"))
+    check("9 B7 the doctor-gcp step gets the provider path of the sign-in through env:",
+          dstep["env"].get("WORKLOAD_IDENTITY_PROVIDER") == "${{ inputs.workload_identity_provider }}", dstep["env"])
     check("18b verdict step gets F9_CHANGES from the f9 output through env:",
           vstep["env"].get("F9_CHANGES") == "${{ needs.f9-environments.outputs.changes }}", vstep["env"])
     check("19 no cloudflare.com and no DNS secret",

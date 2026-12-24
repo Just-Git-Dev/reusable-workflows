@@ -2,8 +2,9 @@
 
 ## Index
 
-220 entries total — 86 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+221 entries total — 87 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-24` — [env-up B7 compares the inputs with the sign-in provider path instead of asking Google for the pool (RCA, patch)](#2026-12-24--env-up-b7-compares-the-inputs-with-the-sign-in-provider-path-instead-of-asking-google-for-the-pool-rca-patch)
 - `2026-12-23` — [release-publish can start the deploy on main itself, and a re-run may finish it (dispatch mode, minor)](#2026-12-23--release-publish-can-start-the-deploy-on-main-itself-and-a-re-run-may-finish-it-dispatch-mode-minor)
 - `2026-12-22` — [The alerts, dashboard, metrics and backup workflows get the optional environment input (minor)](#2026-12-22--the-alerts-dashboard-metrics-and-backup-workflows-get-the-optional-environment-input-minor)
 - `2026-12-22` — [Test sign-in accounts: a standard kind in the register (phase 1, minor)](#2026-12-22--test-sign-in-accounts-a-standard-kind-in-the-register-phase-1-minor)
@@ -224,6 +225,16 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-24 — env-up B7 compares the inputs with the sign-in provider path instead of asking Google for the pool (RCA, patch)
+
+- **Symptom.** Every env-up run warned `CANNOT-VERIFY pool` at B7 and then printed `ok   B7`. A caller whose `pool` input named the wrong pool would sign in through the right one, pass the doctor, and F5 would write the sign-in lines for the wrong pool.
+- **Root cause.** B7 asked Google to describe the pool named by the input. Every pool permission is hard-denied to every role, so the answer was always `PERMISSION_DENIED`, which B7 turned into a warning. The pool name and the sign-in provider path are two inputs, and nothing compared them.
+- **Why it was not caught.** The test "9 B7" expected the denial to warn and exit 0, so the permanent state counted as a pass. The stubbed pool answered for any name, and no case gave the two inputs different values.
+- **Fix.** B7 makes no call to Google. The provider path must be `projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`, and its number and pool must equal `project_number` and `pool`; else the run stops and names both values. The `doctor-gcp` step now gets `workload_identity_provider` through `env:`. Owner's answer N4, B2 (2026-12-23).
+- **Prevention.** Tests for a wrong pool name, a wrong project number, a path of another shape, a matching path with no pool call, and the step's `env:`.
+- **Rejected.** Keeping the warning, dropping the check (nothing would catch the wrong name), and allowing a pool read as an exemption from the hard deny. No role gets a new permission.
+- **Semver.** Patch: no input changes. A caller whose two inputs disagree with the provider path now stops where it passed before.
 
 ## 2026-12-23 — release-publish can start the deploy on main itself, and a re-run may finish it (dispatch mode, minor)
 
