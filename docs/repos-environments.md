@@ -65,7 +65,7 @@ repos:
 | `main_only: true`, the rule holds the default branch and nothing else | accepts |
 | `main_only: true`, the rule holds a tag pattern or another branch pattern | refuses the register, exit `1`, no plan, one line per pattern: `error: <repo>: environment <name>: main_only allows only the default branch <default>: remove the <kind> rule <pattern>` (`<kind>` is `branch` or `tag`) |
 | `main_only: false`, or no key | as before: any `branches` and `tags` |
-| `main_only` that is not a boolean | refuses: `error: <repo>: environment <name>: main_only must be true or false` |
+| `main_only` that is not a boolean | refuses: `error: <repo>: environment <name>: main_only must be true or false`. In this workflow the register check runs first, so a person sees the schema's line for the same mistake ([repos-register.md §14.5](repos-register.md#145-main_only)) |
 
 Example: `{name: prod, branches: [main, 'release/*'], main_only: true}` under `svc-a` gives
 `error: svc-a: environment prod: main_only allows only the default branch main: remove the branch rule release/*`.
@@ -156,8 +156,8 @@ list. In a `report_only` run the planner adds `"widened": true` to the details o
 
 | Live state of a listed Environment | Plan entry | Widened |
 |---|---|---|
-| it does not exist (a job that names it would create it with no rule) | `drift{would: create-environment}` | yes |
-| custom branch policies are off, so it has no named rule at all | `drift{would: add-branch-policy}` for each listed pattern | yes |
+| it does not exist (a job that names it would create it with no rule) | `drift{would: create-environment}`, then one `drift{would: add-branch-policy}` per listed pattern | the first entry yes, the others no |
+| custom branch policies are off, so it has no named rule at all | one `drift{would: add-branch-policy}` per listed pattern | the first entry yes, the others no |
 | a live pattern that the register does not list | `drift{would: remove-branch-policy}` | yes |
 | a listed pattern is missing, the other patterns are as listed | `drift{would: add-branch-policy}` | no: the live rule is narrower |
 | everything as listed | `in-sync` | |
@@ -165,6 +165,10 @@ list. In a `report_only` run the planner adds `"widened": true` to the details o
 Example: the register lists `{name: prod, branches: [main]}` and someone adds the tag rule `v*` in
 GitHub's settings. The run plans `drift{would: remove-branch-policy, name: v*, type: tag, widened: true}`
 and fails.
+
+So **W** counts each such Environment once for a missing or an open rule, and once per pattern that
+is not listed. Example: `{name: prod, branches: [main]}` is listed and the Environment does not exist:
+two entries, D is 2 and W is 1.
 
 **A `main_only` Environment.** A register entry that breaks the key is refused before any read, as
 in every run ([above](#main_only)). A **live** rule that breaks it, a tag or a second branch, is

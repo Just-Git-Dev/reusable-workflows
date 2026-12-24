@@ -568,9 +568,8 @@ disagree. The Environment is looked up in the register F9 read (`register_path`)
 
 For a pair, in this order, failing on the first gap with `::error::V6 <found>. Fix: <fix>`:
 
-**1. The Environment.** For a pair of the calling repo the four live checks of
-[the table above](#the-sign-in-environment-check) run, with `<d>-deployer` where it says
-`<d>-tester`. For a pair of another repository the outcome of `environment_fact` decides:
+**1. The register's entry, for every pair.** The outcome of `environment_fact` decides, for a pair
+of the calling repo as for any other:
 
 | Outcome | Found | Fix |
 |---|---|---|
@@ -578,14 +577,17 @@ For a pair, in this order, failing on the first gap with `::error::V6 <found>. F
 | `repo-absent`, `not-listed` | the "is not in" text | the same |
 | `report` | the "is in report there" text | the same |
 | `tag-rule` | ``<repo>: Environment <env> is main_only in <register>, but lists the <kind> rule `<name>`: only the default branch <default> may sign in as <d>-deployer`` | `remove <name> under <kinds> of <env> of <repo> in <register>, then re-run env-up` |
-| `no-rule` | `<repo>: Environment <env> is listed in <register> with no branch or tag rule: any branch could sign in as <d>-deployer` | `add branches to <env> under environments of <repo> in <register>, then re-run env-up` |
+| `no-rule` | `<repo>: the environments list of <repo> is refused in <register>: <first error>: no rule of it can be trusted, and any branch could sign in as <d>-deployer` | `correct environments of <repo> in <register>, then re-run env-up` |
 | `match-all` | the "names no" text, ending `could sign in as <d>-deployer` | the same |
 | `ok` | nothing: go on | |
 
-`<name>` is the first pattern that breaks the key, in the entry's order.
+`<name>` is the first pattern that breaks the key, in the entry's order. `<first error>` is the
+first line F9's validator gives for that repo, without its `error: <repo>: ` start; it may be about
+another Environment of the same repo.
 
-**2. `main_only` on the live rule, for a pair of the calling repo.** When the entry of that
-Environment in the register F9 read carries `main_only: true`, the live rule that step 1 read is
+**2. The live rule, for a pair of the calling repo, in addition.** The four live checks of
+[the table above](#the-sign-in-environment-check) run, with `<d>-deployer` where it says
+`<d>-tester`. Then, when the entry of that Environment carries `main_only: true`, the live rule is
 judged by the same function as the register's (`repos_derive.main_only_breaks`, through
 `register_facts.py`; the shell holds no copy of the rule). A live tag rule, or a live rule for
 another branch, fails:
@@ -597,42 +599,50 @@ For a pair of another repository the verdict cannot read the live rule, as for a
 of the same run has already removed every pattern the register does not list.
 
 **3. The deployer's policy.** One read,
-`gcloud iam service-accounts get-iam-policy <d>-deployer@P... --format=json`, as `SA`. "A sign-in
-line of this pool" is a line with `roles/iam.workloadIdentityUser` whose member lies under
-`.../projects/<number>/locations/global/workloadIdentityPools/<pool>/`.
+`gcloud iam service-accounts get-iam-policy <d>-deployer@P... --format=json`, as `SA`. Only the
+lines with `roles/iam.workloadIdentityUser` whose member lies under
+`.../projects/<number>/locations/global/workloadIdentityPools/<pool>/` are judged: the sign-in
+lines of this pool. "Its own repo" is the pair's repo, as in
+[F5](repos-wif-link.md#what-f5-plans-for-a-pair).
 
-| The policy holds | Result |
+| The sign-in lines of this pool | Result |
 |---|---|
-| the pair's subject line, and no other sign-in line of this pool | **L**, limited |
-| the pair's subject line, and another sign-in line of this pool (the whole-repo line, an old subject) | **P**, waiting for the prune. Exit `0` |
 | no subject line of the pair | fails. Found: `<d>-deployer has no sign-in line for Environment <env> of <org>/<repo>`. Fix: `F5 did not write it: read the f5 job log, then re-run env-up` |
+| the subject line, and a line of its own repo that a prune removes (its whole-repo line, an old subject line) | **P**, waiting for the prune. Exit `0` |
+| the subject line, no such line, but another sign-in line of this pool (a line of another repo, or of the whole pool) | **A**, with another sign-in line. Exit `0`. No prune removes it; F5 reports it as `unregistered-binding` |
+| the subject line and nothing else | **L**, limited |
 | the read fails | `CANNOT-VERIFY` ("the policy of `<d>-deployer`"). Fix: `read the f5 job log, then re-run env-up` |
+
+**"Limited" speaks of this pool and the sign-in role, and of nothing else.** A line of another
+pool, or another role on the account, is not read into it. F5 reports those, and a repo is
+`in-sync` in F5 only without them. So the proof after a prune is F5's `in-sync` together with L.
 
 **A tag rule without `main_only` is counted, not failed.** A pair that passes, whose Environment
 admits a tag and whose entry has no `main_only: true`, also counts under **T**. For the calling repo
 that is a live tag rule; for another repository it is a `tags` list on the register's entry.
 
 **The count line.** Always printed, in both layouts, after the test sign-in count line (when there
-is one) and before the closing line:
+is one) and before the closing line. It goes to the log and, as one line, to the job summary:
 
-`verdict: D deployer(s): L limited, P waiting for the prune, O open, U key without a link, T with a tag rule`
+`verdict: D deployer(s): L limited, P waiting for the prune, A with another sign-in line, O open, U key without a link, T with a tag rule`
 
 with numbers for the letters, for example
-`verdict: 3 deployer(s): 1 limited, 1 waiting for the prune, 1 open, 0 key without a link, 1 with a tag rule`.
+`verdict: 4 deployer(s): 1 limited, 1 waiting for the prune, 1 with another sign-in line, 1 open, 0 key without a link, 1 with a tag rule`.
 
-- **D** is L + P + O + U. A service with no key whose deployer no repo lists is not in it.
-- **T** is counted beside the others: a pair under T is also under L or P.
+- **D** is L + P + A + O + U. A service with no key whose deployer no repo lists is not in it.
+- **P goes to 0 after the prune.** A line that no prune removes is under A, never under P.
+- **T** is counted beside the others: a pair under T is also under L, P or A.
 - The line is printed with `D` at 0 too. It holds neither "V6" nor "test sign-in".
-- It is a log line only: no annotation, no summary line, no change of the exit code.
+- It is never an annotation and never changes the exit code.
 
 | The verdict is | When |
 |---|---|
-| green | every pair passes steps 1 to 3. Open deployers (O), pairs that wait for the prune (P), keys without a link (U) and tag rules without `main_only` (T) are counted and never fail it |
-| red | a pair's Environment is not `ok`; a `main_only` Environment has a tag rule or a second branch, in the register or, for the calling repo, live; a pair's subject line is missing; or a read fails (`CANNOT-VERIFY`) |
+| green | every pair passes steps 1 to 3. Open deployers (O), pairs that wait for the prune (P), pairs with another sign-in line (A), keys without a link (U) and tag rules without `main_only` (T) are counted and never fail it |
+| red | a pair's Environment is not `ok` in the register; for the calling repo, a live check fails; a `main_only` Environment has a tag rule or a second branch, in the register or, for the calling repo, live; a pair's subject line is missing; or a read fails (`CANNOT-VERIFY`) |
 
-There is no annotation for O, P and U because the project clears each of them by its own steps
+There is no annotation for O, P, A and U because the project clears each of them by its own steps
 ([repos-register.md §14.9](repos-register.md#149-how-a-project-moves)), and a project that sets no
-key must not get a warning for it. Such a project sees one new log line, with every linked deployer
+key must not get a warning for it. Such a project sees one new line, with every linked deployer
 under O.
 
 - **env-up hands F5 the register F9 reads**: its F5 call passes

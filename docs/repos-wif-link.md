@@ -183,7 +183,8 @@ The step logs `add-wif-binding <account> <- <member>` for an addition and
 > Environment and the steps for a project are in
 > [repos-register.md §14](repos-register.md#14-one-sign-in-environment-for-a-deployer-environment-main_only).
 > A register with no `environment` key gives the same plan and the same `owned.json` as before, byte
-> for byte.
+> for byte, unless a deployer already holds a subject line of its own repo
+> ([§14.11](repos-register.md#1411-a-register-that-sets-no-key)).
 
 A **pair** is a `cloud_run` service that has an `environment` (its own, else `defaults.environment`)
 and whose deployer a repo lists in `gcp.service_accounts`. For a pair F5 wants **exactly one**
@@ -200,17 +201,19 @@ Example: with `defaults.environment: stage`, `payments-api-deployer` gets the li
 
 ### What F5 plans for a pair
 
-"A line of this pool" below is one of two things on the deployer's policy, with the sign-in role:
-the whole-repo line of the pair's own repo, or any line that starts with this pool's subject prefix
-(`principal://.../workloadIdentityPools/<pool>/subject/repo:`).
+"A line of its own repo" below is one of two things on the deployer's policy, with the sign-in
+role: the whole-repo line of the pair's own repo, or a subject line of that repo, which starts with
+`principal://.../workloadIdentityPools/<pool>/subject/repo:<org>/<repo>:`. F5 adds, reports and
+removes only such lines. A sign-in line of any other repository on the same account is never
+removed: it is an extra line, reported as `unregistered-binding`.
 
 | State | Plan |
 |---|---|
 | the Environment is not `ok` ([the eight outcomes](repos-register.md#144-the-listed-environment-check)) | one `environment-not-listed`. Nothing is added and nothing is removed on that account, with or without `prune`. A missing whole-repo line is **not** added again |
-| `ok`, the subject line is missing | `add-wif-binding` for the subject (in `report`: `drift{would: add-wif-binding}`). Every other line of this pool is `drift{would: remove-wif-binding}`, also with `prune: true` |
-| `ok`, the subject line is live, another line of this pool is live | each such line is `drift{would: remove-wif-binding}`. With `prune: true`, the repo in `enforce` and no `report_only`: `remove-wif-binding` |
-| `ok`, the subject line is the only line of this pool | `in-sync` |
-| any other line (another role, another pool, another repo's whole-repo line, a person) | `unregistered-binding`: reported, never removed |
+| `ok`, the subject line is missing | `add-wif-binding` for the subject (in `report`: `drift{would: add-wif-binding}`). Every other line of its own repo is `drift{would: remove-wif-binding}`, also with `prune: true` |
+| `ok`, the subject line is live, another line of its own repo is live | each such line is `drift{would: remove-wif-binding}`. With `prune: true`, the repo in `enforce` and no `report_only`: `remove-wif-binding` |
+| `ok`, the subject line is the only line on the account | `in-sync` |
+| any other line (another role, another pool, a whole-repo line or a subject line of another repo, a person) | `unregistered-binding`: reported, never removed |
 
 - **An add and a removal never share a run.** A removal is planned only when the wanted line was
   already live in the state this run read. The run that adds the subject line reports the old line;
@@ -218,10 +221,10 @@ the whole-repo line of the pair's own repo, or any line that starts with this po
 - **A changed Environment** is the same: the new subject line is added, the old one is
   `drift{would: remove-wif-binding}` until a run with `prune: true`.
 - **The key is removed (the way back).** A linked deployer with no key whose policy still holds a
-  subject line of this pool is treated as a pair whose wanted line is the whole-repo line. F5 adds
-  that line through its usual path when it is missing. Each subject line of this pool is
+  subject line of its own repo is treated as a pair whose wanted line is the whole-repo line. F5 adds
+  that line through its usual path when it is missing. Each subject line of its own repo is
   `drift{would: remove-wif-binding}`, and `remove-wif-binding` with `prune: true` once the whole-repo
-  line is live.
+  line is live. A subject line of another repo does not make the account such a pair.
 - **Order** on one account: the add first, then the removals or their `drift` entries, then
   `unregistered-binding`.
 - **Mode.** The pair is planned in the mode of the repo that holds the `deploys` entry. In `report`
@@ -253,13 +256,21 @@ skipped in a `report_only` run and the weekly step counted `drift` and extra lin
 
 | Input | Default | Meaning |
 |---|---|---|
-| `prune` | `false` | boolean. `true` lets this run remove a paired deployer's other lines of this pool. The planner takes `--prune`. It changes nothing for a tester, whose replaced line is removed without it, and nothing for an account that is not in the `deployers` map |
+| `prune` | `false` | boolean. `true` lets this run remove a paired deployer's other lines of its own repo. The planner takes `--prune`. It changes nothing for a tester, whose replaced line is removed without it, and nothing for an account that is not in the `deployers` map |
 | `environments_register_path` | `''` (= `register_path`) | the register F9 reads, in the caller repo. F5 reads the `environments` lists from it, and nothing else. A project with one register leaves it empty |
 
 `prune: true` is a person's run: one direct call on the default branch, after the proof of the
 subject ([the steps](repos-register.md#149-how-a-project-moves), steps 4 and 5).
 [env-up](env-up.md) never passes it, as it never passes F8's `prune`, and hands F5 its own
 `register_path` as `environments_register_path`. With `report_only: true` the input has no effect.
+
+**A bad `environments_register_path` stops the run.** The value gets the check `register_path`
+has today, before the checkout: anything but a plain relative path is
+`::error::environments_register_path '<value>' is not a plain relative path`, exit `1`. When the input
+is set, the file must exist, parse as YAML and be a mapping. Else the planner prints
+`error: register: environments_register_path <path>: <reason>`, with `<reason>` one of
+`the file does not exist`, `not valid YAML` or `not a mapping`, and exits `1` with no plan. It is never
+read as "the repo is absent".
 
 ### The `deployers` map of `owned.json`
 
@@ -272,6 +283,7 @@ and the live state, never from the plan:
     "repo": "payments-api",
     "subject": "principal://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/subject/repo:Example-Org/payments-api:environment:stage",
     "whole_repo": "principalSet://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/attribute.repository/Example-Org/payments-api",
+    "own_prefix": "principal://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/subject/repo:Example-Org/payments-api:",
     "fact": "ok",
     "wanted": "principal://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/subject/repo:Example-Org/payments-api:environment:stage",
     "wanted_live": true,
@@ -283,6 +295,7 @@ and the live state, never from the plan:
 | `repo` | the repo that lists the deployer |
 | `subject` | the subject line of the pair; `null` for an account with no key |
 | `whole_repo` | the whole-repo line of `repo` |
+| `own_prefix` | what every subject line of `repo` starts with: this pool's subject prefix, then `<org>/<repo>:` |
 | `fact` | the outcome of the Environment check; `null` for an account with no key |
 | `wanted` | `subject` when `fact` is `ok`; `whole_repo` for an account with no key; `null` for a keyed account whose `fact` is not `ok` |
 | `wanted_live` | `true` when the state this run read holds `wanted` with the sign-in role; `false` when `wanted` is `null` |
@@ -292,8 +305,9 @@ and the live state, never from the plan:
 `wanted_live`, so a person can compare the subject with the one a deploy prints.
 
 **Which accounts are in it.** A deployer that a repo lists and whose service has a key. And a
-listed deployer with no key whose live policy holds a subject line of this pool, so that the way
-back can be cleaned. No other account.
+listed deployer with no key whose live policy holds a subject line of its own repo, so that the way
+back can be cleaned. No other account: a sign-in line of another repo never puts an account into
+the map.
 
 **The shape of the file.**
 
@@ -301,9 +315,10 @@ back can be cleaned. No other account.
 - Without the mode, at least one: `{"deployers": {...}}`, and **no** `links` key. The Apply step
   reads `has("links")` to switch on the marker check and the wait for a new account, and both stay
   off without the mode.
-- In the mode, at least one: `links` as before, plus `deployers`. For an account of the map,
-  `links.<account>.members` holds its `wanted` line (an empty list when `wanted` is `null`), so
-  today's check of every planned link still holds.
+- In the mode, at least one: `links` as before, plus `deployers`. In `links`, the `members` of such
+  an account is its `wanted` line, or an empty list when it has none. The older check of `links` then
+  accepts exactly the add that the new check accepts.
+- A missing `owned.json`, or one with no `deployers` key, counts as no map.
 
 ### The second check before a write, for a deployer of the map
 
@@ -318,19 +333,22 @@ The Apply step checks the whole plan before the first write. For an account in `
    - `wanted_live` is `true`;
    - the role is `roles/iam.workloadIdentityUser`;
    - the member is not `wanted`;
-   - the member equals `whole_repo` and starts with this pool's `.../attribute.repository/` prefix,
-     or it starts with this pool's subject prefix. The step builds both prefixes from its own
-     `project_number` and `pool` inputs, never from the plan or the file;
+   - the member is a line of the account's own repo: it equals `whole_repo`, or it starts with
+     `own_prefix`. Both values must themselves start with this pool's prefixes, which the step builds
+     from its own `project_number` and `pool` inputs and never takes from the plan;
    - in the mode, `marked` is `true`.
 
    Else
-   `::error::refusing <n> removal(s) of a deployer's sign-in line: a removal needs prune: true, the wanted line live, and a line of this pool that is not the wanted one; nothing applied`.
+   `::error::refusing <n> removal(s) of a deployer's sign-in line: a removal needs prune: true, the wanted line live, and a line of its own repo that is not the wanted one; nothing applied`.
    Example: the same plan with `prune: false` on the workflow is refused, whatever the plan says.
 3. **A removal on any other account** is judged as before: only a test sign-in account's own line
    passes. So a plan that removes a deployer's line while `owned.json` has no `deployers` is refused
    with the tester's text.
 4. **Just before each removal the policy is read again.** If `wanted` is no longer there, the step
    stops: `::error::<email>: the wanted sign-in line is no longer live; nothing more is removed`.
+   A read that is refused, or an answer without an `etag`, is not "still there". The step stops
+   before the removal:
+   `::error::<email>: the policy could not be read again before a removal (<text>); nothing more is removed`.
 
 The log lines are the ones a tester has: `add-wif-binding <account> <- <member>` and
 `remove-wif-binding <account>: <member>`.
@@ -351,8 +369,8 @@ An account that is not in the map is planned as before, condition or not.
 A `report_only` run fails on `drift` as before, so it is red while a pair's old line waits for the
 prune. It also fails, in the step above, on `environment-not-listed`. And without the mode it now
 fails on an `unregistered-binding` on an account of the `deployers` map: outside the mode nobody
-else reads a deployer's own policy. In the text `report_only: <D> difference(s), <X> extra`, **X**
-without the mode counts only those entries; in the mode it counts every extra line, as before. An
+else reads a deployer's own policy. The text `report_only: <D> difference(s), <X> extra` and the summary line keep their meaning: **X**
+counts every extra line, in both layouts. Only what fails the run changes. An
 extra line on a deployer with no key is listed and warned about and does not fail the run without
 the mode, as before.
 
@@ -366,6 +384,14 @@ the mode, as before.
   with another form must not set the key.
 - **F5 cannot read GitHub.** It trusts the register for what is live, and judges the register's
   rule itself.
+- **Other workflows that sign in as the deployer are the project's to find.** A rollback, a
+  promotion or a config update that signs in as the same account from outside the Environment is
+  refused once the whole-repo line is gone
+  ([the steps](repos-register.md#149-how-a-project-moves), step 2).
+- **No value opts one service out of `defaults.environment`.** A project in which one service
+  cannot move sets the key per entry.
+- **Two prune runs at once are not guarded.** The workflow has no concurrency group. Start one run
+  and wait for it.
 - **Never pin back while a key is set.** An older version ignores the key and adds the whole-repo
   line again, without a finding.
 

@@ -696,11 +696,18 @@ Default `false` = the line is printed and nothing else changes.
 
 **How it is used.** Before a project lets F5 remove a deployer's whole-repo sign-in line, one green
 deploy per service repo must print a subject equal to the line F5 wrote
-([the steps](repos-register.md#149-how-a-project-moves), steps 1 and 4). Whether every repository's
+([the steps](repos-register.md#149-how-a-project-moves), steps 2 and 4). Whether every repository's
 token has this form is **not verified**: GitHub says repositories created after 2026-07-15 use a
-subject that holds ids. A repository that prints another form must not get the key.
+subject that holds ids. A repository that prints another form must not get the key; a project with such a repository sets
+the key per entry and not in `defaults.environment`, which no value opts out of.
 
-**A project with its own deploy workflow** pastes the same step before its sign-in:
+**Only this workflow prints and checks it.** A rollback, a promotion or a config update that signs
+in as the same account must run in the Environment too, and `rollback-service`, `promote-image` and
+`cloud-run-update` cannot. The project finds every such workflow before the prune (step 2).
+
+**A project with its own deploy workflow** pastes this step before its sign-in. In this pasted
+form a read that fails ends the job, where the shared workflow only warns: that is what a project
+wants while it proves the subject.
 
 ```yaml
       - name: Print the sign-in subject
