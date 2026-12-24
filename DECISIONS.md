@@ -2,8 +2,10 @@
 
 ## Index
 
-223 entries total — 89 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+225 entries total — 91 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-25` — [One Environment per deployer and main_only: built (minor, v8.8.0)](#2026-12-25--one-environment-per-deployer-and-main_only-built-minor-v880)
+- `2026-12-25` — [env-up's verdict could skip the rest of its list after a read (RCA, patch)](#2026-12-25--env-ups-verdict-could-skip-the-rest-of-its-list-after-a-read-rca-patch)
 - `2026-12-25` — [CI version checks read the output before grep -q (RCA, exit 141)](#2026-12-25--ci-version-checks-read-the-output-before-grep--q-rca-exit-141)
 - `2026-12-24` — [A deployer signs in only from one Environment, and main_only (spec, documents only)](#2026-12-24--a-deployer-signs-in-only-from-one-environment-and-main_only-spec-documents-only)
 - `2026-12-24` — [env-up B7 compares the inputs with the sign-in provider path instead of asking Google for the pool (RCA, patch)](#2026-12-24--env-up-b7-compares-the-inputs-with-the-sign-in-provider-path-instead-of-asking-google-for-the-pool-rca-patch)
@@ -227,6 +229,28 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-25 — One Environment per deployer and main_only: built (minor, v8.8.0)
+
+The code for the spec entry of 2026-12-24 below. Not released yet.
+
+- **What.** The register keys, F5 (`prune`, `environments_register_path`), F9 (`main_only`, `report_only`, `writers`), env-up's V6 for deployers with its count line, and `require_environment_subject` on deploy-cloud-run. A register that sets none of the keys gets the plan it got before.
+- **One case table.** `tests/fixtures-main-only/cases.json` (12 cases) drives the shared function, F5, F9 and V6, so the readers cannot drift apart unseen.
+- **Settled while building.** The planner's flag is `--environments-register`. Around a removal, a wanted line that carries an IAM condition does not count as present. F9's state holds only the writers who can push. In a `report_only` run F9 counts the listed Environments only. V6 validates the deploy register only when it holds an `environment` key: a register without one is counted, not judged.
+- **Release order.** env-up hands its inner F5 call an input that v8.7.0 does not know, so the inner pins and `WORKFLOW_SOURCE_SHA` must move in the release itself.
+- **Not measured.** The App permission for the two `writers` reads, and the verdict's read of a deployer's policy. Both fail closed.
+
+## 2026-12-25 — env-up's verdict could skip the rest of its list after a read (RCA, patch)
+
+**Symptom.** None seen in a run. Found in review of the new deployer check: with two deployers and a CLI that reads its stdin, the verdict printed "1 deployer(s): 1 limited" and passed.
+
+**Root cause.** The checks loop over a list on their stdin, and `probe` and `probe_sa` in `actions/env-up/lib.sh` started `gcloud` and `gh` with that same stdin. A CLI that reads it takes the remaining rows, and the loop ends early with success. The released loop over test sign-in pairs has the same shape. Whether the real CLIs read it on these calls was not measured.
+
+**Why it wasn't caught.** The stub of the tests never read its stdin.
+
+**Fix.** Both helpers run the command with `</dev/null`.
+
+**Prevention.** `v6_a_read_never_eats_the_list` in `tests/run_env_up_tests.py`: the stub reads its stdin, for `gcloud` and for `gh`. Red before the fix, both cases.
 
 ## 2026-12-25 — CI version checks read the output before grep -q (RCA, exit 141)
 

@@ -610,7 +610,8 @@ of the same run has already removed every pattern the register does not list.
 `gcloud iam service-accounts get-iam-policy <d>-deployer@P... --format=json`, as `SA`. Only the
 lines with `roles/iam.workloadIdentityUser` whose member lies under
 `.../projects/<number>/locations/global/workloadIdentityPools/<pool>/` are judged: the sign-in
-lines of this pool. "Its own repo" is the pair's repo, as in
+lines of this pool. A line with an IAM condition is counted like any other here: F5 refuses such a
+policy, so the run is red before the verdict. "Its own repo" is the pair's repo, as in
 [F5](repos-wif-link.md#what-f5-plans-for-a-pair).
 
 | The sign-in lines of this pool | Result |

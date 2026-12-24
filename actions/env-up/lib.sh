@@ -40,7 +40,8 @@ probe() {
   local o e
   o="$(mktemp)"; e="$(mktemp)"
   PROBE_RC=0; PROBE_SA=""
-  "$@" >"$o" 2>"$e" || PROBE_RC=$?
+  # no stdin: a caller loops over a list on its stdin, and a CLI that reads it would eat the rest unseen
+  "$@" </dev/null >"$o" 2>"$e" || PROBE_RC=$?
   PROBE_OUT="$(cat "$o")"; PROBE_ERR="$(cat "$e")"
   rm -f "$o" "$e"
 }
@@ -53,7 +54,7 @@ probe_sa() {
   local project="$1" email="$2" o e rc=0
   shift 2
   o="$(mktemp)"; e="$(mktemp)"
-  python3 -I "$HERE/../../scripts/repos_wait.py" read-account --project "$project" --email "$email" -- "$@" >"$o" 2>"$e" || rc=$?
+  python3 -I "$HERE/../../scripts/repos_wait.py" read-account --project "$project" --email "$email" -- "$@" </dev/null >"$o" 2>"$e" || rc=$?
   PROBE_RC=0
   [ "$rc" -eq 0 ] || PROBE_RC=1
   PROBE_SA=stop

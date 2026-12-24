@@ -318,6 +318,7 @@ jobs:
       project_number: ${{ inputs.project_number }}
       pool: ${{ inputs.pool }}
       register_path: ${{ inputs.deploy_register_path || inputs.register_path }}
+      environments_register_path: ${{ inputs.register_path }}
       environment: ${{ inputs.environment }}
 
   f7-deploy-scope:
@@ -439,6 +440,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PROJECT_ID: ${{ inputs.project_id }}
           SA: ${{ inputs.service_account }}
+          PROJECT_NUMBER: ${{ inputs.project_number }}
+          POOL: ${{ inputs.pool }}
           REGISTER: ${{ inputs.register_path }}
           DEPLOY_REGISTER: ${{ inputs.deploy_register_path }}
           ENV_NAME: ${{ inputs.env }}

@@ -1805,7 +1805,8 @@ in register order:
 
 A row is **keyed** when `environment` is not `null`. A **pair** is a row that is keyed and linked:
 one account, one repo, one Environment. Call the function on a register that `validate_core` and
-`validate_accounts_mode` accept; it judges nothing itself.
+`validate_accounts_mode` accept; it judges nothing itself. The verdict runs those two only on a
+register that holds an `environment` key; without one the rows are counted and nothing is judged.
 
 ### 14.4 The listed-Environment check
 
