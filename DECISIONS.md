@@ -2,8 +2,9 @@
 
 ## Index
 
-222 entries total — 88 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+223 entries total — 89 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-25` — [CI version checks read the output before grep -q (RCA, exit 141)](#2026-12-25--ci-version-checks-read-the-output-before-grep--q-rca-exit-141)
 - `2026-12-24` — [A deployer signs in only from one Environment, and main_only (spec, documents only)](#2026-12-24--a-deployer-signs-in-only-from-one-environment-and-main_only-spec-documents-only)
 - `2026-12-24` — [env-up B7 compares the inputs with the sign-in provider path instead of asking Google for the pool (RCA, patch)](#2026-12-24--env-up-b7-compares-the-inputs-with-the-sign-in-provider-path-instead-of-asking-google-for-the-pool-rca-patch)
 - `2026-12-23` — [release-publish can start the deploy on main itself, and a re-run may finish it (dispatch mode, minor)](#2026-12-23--release-publish-can-start-the-deploy-on-main-itself-and-a-re-run-may-finish-it-dispatch-mode-minor)
@@ -226,6 +227,18 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-25 — CI version checks read the output before grep -q (RCA, exit 141)
+
+**Symptom.** Run 51643064134 on `main`, after a change to documents only: the job `roll-k8s-workload live (kind)` failed in 4 seconds, in the step `install pinned kubectl`, with exit 141. `all green` was red.
+
+**Root cause.** `kubectl version --client | grep -q "v..."`. `grep -q` stops reading at the first match. When the tool is still printing its next line it gets SIGPIPE, and `pipefail` turns that into exit 141. Pure timing: the 24 runs before it did not hit it.
+
+**Why it wasn't caught.** The download and its checksum were fine, and the line passes almost always. No check looked for the shape.
+
+**Fix.** All 9 version checks of `ci.yml` read the whole output first: `grep -q ... <<<"$(tool version)"`. Redirecting `grep` to `/dev/null` is no fix: GNU grep then stops early too.
+
+**Prevention.** `test_no_version_check_pipes_the_tool_into_grep_q` in `tests/run_ci_make_tests.py`, red before the fix. It also fails when it finds fewer than 9 such checks. Not covered: `dig +short ... | head -1` in `actions/` has the same shape and is a `TODO.md` item.
 
 ## 2026-12-24 — A deployer signs in only from one Environment, and main_only (spec, documents only)
 

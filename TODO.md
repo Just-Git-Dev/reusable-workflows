@@ -21,6 +21,9 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 
 ## Ready — release and stamp gates
 
+- [ ] **`dig +short ... | head -1` can fail by timing alone** (exit 141 under pipefail when several records come
+      back; same shape as DECISIONS 2026-12-25 "version checks"): `actions/env-up/doctor-gcp.sh`,
+      `actions/cloud-run-domain-mapping/check.sh`. Read the output first. Not seen in a run. Size S.
 - [ ] **Audit the remaining gates for the same two shapes** — comparands that are all derived, and
       scopes that are assumed rather than computed. `validate-alerts` is done
       (`plans/validate-alerts-audit-2026-09-15.md`: both shapes not found). Remaining:
