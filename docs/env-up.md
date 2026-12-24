@@ -131,7 +131,10 @@ input) and another lists the deploy wiring of one environment (`deploys`, `servi
   `deploy_register_path`;
 - the [sign-in Environment check](#the-sign-in-environment-check) takes its pairs from
   `deploy_register_path` and looks up a pair of another repository in `register_path`;
-- A4 validates both files.
+- A4 validates both files;
+- added in v8.8.0 (not released yet): the [deployer's Environment check](#the-deployers-environment-check)
+  takes its rows from `deploy_register_path` and looks up each Environment in `register_path`, and
+  F5 is handed `register_path` as its `environments_register_path`.
 
 When it is empty (the default), every reader uses `register_path`, exactly as before. A caller with
 one register changes nothing. Neither file is merged into the other: a third, merged file would
@@ -537,6 +540,110 @@ may be unread, so V6 is `CANNOT-VERIFY`.
   with `test_signin`, `<d> <repo> <environment> <live|retired> <listed 1|0> <mode>`. `listed` and
   `mode` are judged in the environment register; `mode` is `-` when that register does not hold
   `<repo>`.
+
+<a id="the-deployers-environment-check"></a>
+
+### The deployer's Environment check
+
+> Added in v8.8.0 (not released yet), in both layouts. The key, the pairs, the eight outcomes and
+> `main_only`: [repos-register.md §14](repos-register.md#14-one-sign-in-environment-for-a-deployer-environment-main_only).
+
+A deployer whose service has an `environment` key signs in from one GitHub Environment. The verdict
+checks that Environment, and then reads the deployer's own policy to say how far the project has
+moved. This is part of V6. It runs after the test sign-in pairs and before the closing line. Unlike
+those, it is **not** limited to the mode.
+
+**The rows** come from one read-only command,
+`register_facts.py deployer-signin <deploy-register> <environment-register>`: one line per
+`cloud_run` service of the deploy register, in register order. It only wraps
+`repos_derive.derive_deployers` and `repos_derive.environment_fact`, so F5 and the verdict cannot
+disagree. The Environment is looked up in the register F9 read (`register_path`).
+
+| Row | What V6 does | Counted as |
+|---|---|---|
+| a repo lists the deployer, no key | reads nothing | **O**, open |
+| a key, but no repo lists the deployer | reads nothing | **U**, key without a link |
+| no key and not listed | reads nothing | not counted |
+| a key and listed: a pair | the three steps below | **L** or **P**, or the run fails |
+
+For a pair, in this order, failing on the first gap with `::error::V6 <found>. Fix: <fix>`:
+
+**1. The Environment.** For a pair of the calling repo the four live checks of
+[the table above](#the-sign-in-environment-check) run, with `<d>-deployer` where it says
+`<d>-tester`. For a pair of another repository the outcome of `environment_fact` decides:
+
+| Outcome | Found | Fix |
+|---|---|---|
+| `other-org` | the "is for the org" text of the table above | the same |
+| `repo-absent`, `not-listed` | the "is not in" text | the same |
+| `report` | the "is in report there" text | the same |
+| `tag-rule` | ``<repo>: Environment <env> is main_only in <register>, but lists the <kind> rule `<name>`: only the default branch <default> may sign in as <d>-deployer`` | `remove <name> under <kinds> of <env> of <repo> in <register>, then re-run env-up` |
+| `no-rule` | `<repo>: Environment <env> is listed in <register> with no branch or tag rule: any branch could sign in as <d>-deployer` | `add branches to <env> under environments of <repo> in <register>, then re-run env-up` |
+| `match-all` | the "names no" text, ending `could sign in as <d>-deployer` | the same |
+| `ok` | nothing: go on | |
+
+`<name>` is the first pattern that breaks the key, in the entry's order.
+
+**2. `main_only` on the live rule, for a pair of the calling repo.** When the entry of that
+Environment in the register F9 read carries `main_only: true`, the live rule that step 1 read is
+judged by the same function as the register's (`repos_derive.main_only_breaks`, through
+`register_facts.py`; the shell holds no copy of the rule). A live tag rule, or a live rule for
+another branch, fails:
+
+- found: ``<repo>: Environment <env> is main_only in <register>, but its live rule holds the <kind> rule `<name>`: only the default branch <default> may sign in as <d>-deployer``
+- fix: `remove the <kind> rule <name> from Environment <env> of <org>/<repo>, then re-run env-up`
+
+For a pair of another repository the verdict cannot read the live rule, as for a tester. There F9
+of the same run has already removed every pattern the register does not list.
+
+**3. The deployer's policy.** One read,
+`gcloud iam service-accounts get-iam-policy <d>-deployer@P... --format=json`, as `SA`. "A sign-in
+line of this pool" is a line with `roles/iam.workloadIdentityUser` whose member lies under
+`.../projects/<number>/locations/global/workloadIdentityPools/<pool>/`.
+
+| The policy holds | Result |
+|---|---|
+| the pair's subject line, and no other sign-in line of this pool | **L**, limited |
+| the pair's subject line, and another sign-in line of this pool (the whole-repo line, an old subject) | **P**, waiting for the prune. Exit `0` |
+| no subject line of the pair | fails. Found: `<d>-deployer has no sign-in line for Environment <env> of <org>/<repo>`. Fix: `F5 did not write it: read the f5 job log, then re-run env-up` |
+| the read fails | `CANNOT-VERIFY` ("the policy of `<d>-deployer`"). Fix: `read the f5 job log, then re-run env-up` |
+
+**A tag rule without `main_only` is counted, not failed.** A pair that passes, whose Environment
+admits a tag and whose entry has no `main_only: true`, also counts under **T**. For the calling repo
+that is a live tag rule; for another repository it is a `tags` list on the register's entry.
+
+**The count line.** Always printed, in both layouts, after the test sign-in count line (when there
+is one) and before the closing line:
+
+`verdict: D deployer(s): L limited, P waiting for the prune, O open, U key without a link, T with a tag rule`
+
+with numbers for the letters, for example
+`verdict: 3 deployer(s): 1 limited, 1 waiting for the prune, 1 open, 0 key without a link, 1 with a tag rule`.
+
+- **D** is L + P + O + U. A service with no key whose deployer no repo lists is not in it.
+- **T** is counted beside the others: a pair under T is also under L or P.
+- The line is printed with `D` at 0 too. It holds neither "V6" nor "test sign-in".
+- It is a log line only: no annotation, no summary line, no change of the exit code.
+
+| The verdict is | When |
+|---|---|
+| green | every pair passes steps 1 to 3. Open deployers (O), pairs that wait for the prune (P), keys without a link (U) and tag rules without `main_only` (T) are counted and never fail it |
+| red | a pair's Environment is not `ok`; a `main_only` Environment has a tag rule or a second branch, in the register or, for the calling repo, live; a pair's subject line is missing; or a read fails (`CANNOT-VERIFY`) |
+
+There is no annotation for O, P and U because the project clears each of them by its own steps
+([repos-register.md §14.9](repos-register.md#149-how-a-project-moves)), and a project that sets no
+key must not get a warning for it. Such a project sees one new log line, with every linked deployer
+under O.
+
+- **env-up hands F5 the register F9 reads**: its F5 call passes
+  `environments_register_path: ${{ inputs.register_path }}`. It never passes `prune`.
+- **The verdict needs the project number and the pool** in its step `env:`, to tell this pool's
+  lines apart.
+- **Not measured:** that `SA` may read a deployer's policy from the verdict job. It is the identity
+  the F5 job reads the same policy with, in the same run, so a refusal here would be new.
+- **A green verdict does not prove the token's subject.** That takes one deploy from the
+  Environment ([deploy-cloud-run](deploy-cloud-run.md#the-sign-in-subject-is-printed-and-can-be-required)).
+- The tests are named in [repos-register.md §14.12](repos-register.md#1412-tests-by-unit).
 
 V5 is the check on F9's `changes` output (D3). The summary ends with what the runbook does next: the owner's hand steps (the sign-in client, whose
 id goes into Environment `<env>` as a variable; third-party secret values into Environment

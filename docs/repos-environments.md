@@ -34,9 +34,62 @@ repos:
 ```
 
 `name` is required and unique within the repo. At least one of `branches` and `tags` is required;
-each is a list of non-empty patterns. Required reviewers, wait timers, secrets and variables are
+each is a list of non-empty patterns. Added in v8.8.0 (not released yet): the optional boolean
+[`main_only`](#main_only). Required reviewers, wait timers, secrets and variables are
 not keys. A repo with no `environments:` is not examined by F9, and an environment the register
 does not list is reported, never changed ([The NEVER list](#the-never-list)).
+
+## `main_only`
+
+> Added in v8.8.0 (not released yet). Accepted with and without `accounts: project-owned`. The full
+> rule, its other readers and the shared test table:
+> [repos-register.md §14.5](repos-register.md#145-main_only) and
+> [§14.6](repos-register.md#146-the-shared-case-table).
+
+**What a tag rule lets in.** A tag can point at any commit, and a tag push runs the workflow file of
+that commit. So with a rule such as `tags: ['v*']`, every writer of the repo who can push a tag can
+run a job in the Environment, from a commit of their own. This is how GitHub describes tag pushes;
+it was not tested here. An Environment whose account can deploy to production, or read a production
+secret, should therefore allow the default branch only. One key says so:
+
+```yaml
+repos:
+  - name: svc-a
+    environments:
+      - {name: prod,  branches: [main], main_only: true}
+      - {name: stage, branches: [main], tags: ['v*']}     # no key: the tag rule stays allowed
+```
+
+| Entry | F9's validator |
+|---|---|
+| `main_only: true`, the rule holds the default branch and nothing else | accepts |
+| `main_only: true`, the rule holds a tag pattern or another branch pattern | refuses the register, exit `1`, no plan, one line per pattern: `error: <repo>: environment <name>: main_only allows only the default branch <default>: remove the <kind> rule <pattern>` (`<kind>` is `branch` or `tag`) |
+| `main_only: false`, or no key | as before: any `branches` and `tags` |
+| `main_only` that is not a boolean | refuses: `error: <repo>: environment <name>: main_only must be true or false` |
+
+Example: `{name: prod, branches: [main, 'release/*'], main_only: true}` under `svc-a` gives
+`error: svc-a: environment prod: main_only allows only the default branch main: remove the branch rule release/*`.
+
+- **The default branch's name comes from this register**: the repo's `default_branch`, else
+  `defaults.default_branch`, else `main`. F9 does not ask GitHub for it. One shared function,
+  `repos_derive.main_only_breaks`, holds the rule and that lookup; the validator calls it and gets
+  the register for it. The pattern is compared as text: `mai*` is not `main`.
+- **What F9 does with the live Environment does not change.** A live pattern that the register does
+  not list is `remove-branch-policy` in `enforce` and a `drift` in `report`, as before. So a tag rule
+  that a person adds by hand to a `main_only` Environment is removed by the next `enforce` run, like
+  any other pattern that is not listed.
+- **Two more readers.** [F5](repos-wif-link.md#a-deployers-one-environment) and
+  [env-up's verdict](env-up.md#the-deployers-environment-check) read the same key for a deployer's
+  sign-in Environment, and fail on a rule that breaks it.
+- **When to set it:** after the repo's release path runs from the default branch
+  ([repos-register.md §14.5](repos-register.md#145-main_only)). Set earlier, it stops releases by tag.
+
+**Limit: an Environment that no sign-in pair uses.** F5 and the verdict look at an Environment only
+when a deployer or a test sign-in account of the register signs in from it. A `main_only`
+Environment that only another account uses is covered by F9 alone: its register entry by the
+validator above, its live rule when env-up runs F9. No scheduled run reads it, because this workflow
+has no `report_only` input. A tag rule added by hand to such an Environment is therefore seen, and in
+`enforce` removed, at the next env-up run, not before.
 
 ## What it does, per repo and environment
 
