@@ -912,12 +912,12 @@ def main_only_case_table_f5_column():
     for c in cases:
         extra = {"default_branch": c["default_branch"]} if c["default_branch"] else {}
         env, fact = c["entry"]["name"], c["expect"]["fact"]
-        reg = kreg(env=env, envs=[c["entry"]], **extra)
+        reg = kreg(env=env, envs=[c["entry"], *c.get("beside", [])], **extra)
         want = [add(K, D, subject(K, env))] if fact == "ok" else [nl(fact, env=env)]
         expect("%s: %s" % (n, c["id"]), reg, kst(), want)
         examined += 1
     print("%s: examined %d of %d cases" % (n, examined, len(cases)))
-    check(n + ": every case examined", examined == len(cases) and examined == 12, (examined, len(cases)))
+    check(n + ": every case examined", examined == len(cases) and examined == 14, (examined, len(cases)))
 
 
 def apply_refuses_removal_of_a_line_from_another_pool():

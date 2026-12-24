@@ -1607,7 +1607,7 @@ def main_only_case_table_v6_column():
         kw = {} if c["default_branch"] is None else {"default_branch": c["default_branch"]}
         env = c["entry"]["name"]
         r = dverdict({"api": [subject_line(env=env)]},
-                     pairs_register(pair_repo(env=env, environments=[c["entry"]], **kw)),
+                     pairs_register(pair_repo(env=env, environments=[c["entry"], *c.get("beside", [])], **kw)),
                      live=c["live"], live_env=env)
         examined += 1
         if c["expect"]["v6"] == "pass":
@@ -1619,7 +1619,7 @@ def main_only_case_table_v6_column():
             wrong.append((c["id"], r["rc"], errors(r), r["out"][-200:], r["err"][-200:]))
     print(f"main_only_case_table_v6_column: examined {examined} of {len(cases)} cases")
     check(f"main_only_case_table_v6_column: examined {examined} of {len(cases)}",
-          examined == len(cases) == 12 and not wrong, wrong)
+          examined == len(cases) == 14 and not wrong, wrong)
 
 
 def deployer_structure_cases():

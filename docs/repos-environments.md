@@ -33,7 +33,8 @@ repos:
       - {name: stage-seed, branches: [main]}
 ```
 
-`name` is required and unique within the repo. At least one of `branches` and `tags` is required;
+`name` is required and unique within the repo. GitHub ignores letter case in Environment names, so
+`prod` and `Prod` are one Environment: a list that holds both is refused (since v8.8.0). At least one of `branches` and `tags` is required;
 each is a list of non-empty patterns. Added in v8.8.0 (not released yet): the optional boolean
 [`main_only`](#main_only). Required reviewers, wait timers, secrets and variables are
 not keys. A repo with no `environments:` is not examined by F9, and an environment the register

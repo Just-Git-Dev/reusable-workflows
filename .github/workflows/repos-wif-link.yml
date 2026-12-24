@@ -422,6 +422,10 @@ jobs:
             if jq -e --arg m "$2" 'any(.bindings[]?; .role == "roles/iam.workloadIdentityUser" and (has("condition") | not)
                 and any(.members[]?; . == $m))' <<<"$pol" >/dev/null; then held=yes; fi
           }
+          # Built before the loop: a failure inside `< <(...)` is lost, and the step would write nothing and stay green.
+          list=$(jq -c '[.[] | select(.action=="add-wif-binding" or .action=="remove-wif-binding")] as $w
+              | range($w | length) as $i | $w[$i] + {last: ([$w[$i + 1:][] | select(.action == "remove-wif-binding"
+                  and .details.service_account == $w[$i].details.service_account)] | length == 0)}' plan.json)
           # fd 3, not a pipe: gcloud would otherwise eat the loop's stdin.
           while read -r a <&3; do
             sa=$(jq -r .details.service_account <<<"$a")
@@ -464,9 +468,7 @@ jobs:
               [ -z "$text" ] || { echo "::error::${email}: the policy could not be read after the last removal (${text})"; exit 1; }
               [ "$held" = "yes" ] || { echo "::error::${email}: the wanted sign-in line is not live after the last removal; a run in enforce adds it again"; exit 1; }
             fi
-          done 3< <(jq -c '[.[] | select(.action=="add-wif-binding" or .action=="remove-wif-binding")] as $w
-              | range($w | length) as $i | $w[$i] + {last: ([$w[$i + 1:][] | select(.action == "remove-wif-binding"
-                  and .details.service_account == $w[$i].details.service_account)] | length == 0)}' plan.json)
+          done 3<<<"$list"
 
       - name: Fail on a finding (report_only)
         if: ${{ inputs.report_only }}

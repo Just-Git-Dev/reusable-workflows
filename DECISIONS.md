@@ -235,8 +235,9 @@
 The code for the spec entry of 2026-12-24 below. Not released yet.
 
 - **What.** The register keys, F5 (`prune`, `environments_register_path`), F9 (`main_only`, `report_only`, `writers`), env-up's V6 for deployers with its count line, and `require_environment_subject` on deploy-cloud-run. A register that sets none of the keys gets the plan it got before.
-- **One case table.** `tests/fixtures-main-only/cases.json` (12 cases) drives the shared function, F5, F9 and V6, so the readers cannot drift apart unseen.
+- **One case table.** `tests/fixtures-main-only/cases.json` (14 cases) drives the shared function, F5, F9 and V6, so the readers cannot drift apart unseen.
 - **Settled while building.** The planner's flag is `--environments-register`. Around a removal, a wanted line that carries an IAM condition does not count as present. F9's state holds only the writers who can push. In a `report_only` run F9 counts the listed Environments only. V6 validates the deploy register only when it holds an `environment` key: a register without one is counted, not judged.
+- **Found by the review before release.** (1) Environment names were compared with letter case, and GitHub ignores it (its documentation; not measured here). With `prod` as `main_only` and `Prod` with a tag rule beside it, a tag could sign in while env-up was green. F9's validator now refuses such a pair, in every register, so F5 and V6 answer `no-rule`. (2) The list of writes in F5's apply step was built inside `< <(...)`, where a failure is lost: the step would write nothing and pass. It is built before the loop now. The other apply steps with that shape are a `TODO.md` item.
 - **Release order.** env-up hands its inner F5 call an input that v8.7.0 does not know, so the inner pins and `WORKFLOW_SOURCE_SHA` must move in the release itself.
 - **Not measured.** The App permission for the two `writers` reads, and the verdict's read of a deployer's policy. Both fail closed.
 

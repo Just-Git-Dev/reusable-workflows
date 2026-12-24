@@ -51,7 +51,7 @@ def validate_repo(repo, errors, reg=None):
     if not isinstance(envs, list):
         errors.append(repos_plan.err(who, "environments must be a list"))
         return None
-    out, seen, ok = [], set(), True
+    out, seen, ok = [], {}, True
     for i, e in enumerate(envs):
         if not isinstance(e, dict):
             errors.append(repos_plan.err(who, "environments[%d] must be a mapping" % i))
@@ -63,10 +63,12 @@ def validate_repo(repo, errors, reg=None):
                                               "^[A-Za-z0-9][A-Za-z0-9._-]*$ (max 100)" % i))
             ok = False
             continue
-        if name in seen:
-            errors.append(repos_plan.err(who, "environment %s is listed twice" % name))
+        first = seen.get(name.lower())
+        seen.setdefault(name.lower(), name)
+        if first is not None:       # GitHub's Environment names are not case sensitive: two entries are one rule
+            errors.append(repos_plan.err(who, "environment %s is listed twice%s" % (
+                name, "" if first == name else ": GitHub does not tell it from %s (letter case is ignored)" % first)))
             ok = False
-        seen.add(name)
         pats = []
         for key, typ in (("branches", "branch"), ("tags", "tag")):
             vals = e.get(key)

@@ -217,14 +217,15 @@ def main_only_case_table_fact_column():
     assert set(ids) >= {
         "main-alone", "main-and-tag", "tag-alone", "second-branch", "default-not-main-alone",
         "default-not-main-beside-main", "tag-without-the-key", "key-false-with-tag", "key-with-empty-branches",
-        "live-clean", "live-tag-under-clean-entry", "entry-tag-live-clean"}, ids
+        "live-clean", "live-tag-under-clean-entry", "entry-tag-live-clean", "other-case-with-tag",
+        "other-case-without-the-key"}, ids
     examined, wrong = 0, []
     for c in rows:
-        assert set(c) == {"id", "default_branch", "entry", "live", "expect"}, c["id"]
+        assert set(c) - {"beside"} == {"id", "default_branch", "entry", "live", "expect"}, c["id"]
         assert set(c["expect"]) == {"f9", "f9_live", "fact", "v6", "tag_counted"}, c["id"]
         assert (c["expect"]["f9_live"] is None) == (c["live"] is None), c["id"]
         repo = {} if c["default_branch"] is None else {"default_branch": c["default_branch"]}
-        got = fact(env_reg([c["entry"]], **repo), env=c["entry"]["name"])
+        got = fact(env_reg([c["entry"], *c.get("beside", [])], **repo), env=c["entry"]["name"])
         examined += 1
         if got != c["expect"]["fact"]:
             wrong.append((c["id"], got, c["expect"]["fact"]))

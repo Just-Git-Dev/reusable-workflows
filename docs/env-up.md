@@ -564,7 +564,7 @@ disagree. The Environment is looked up in the register F9 read (`register_path`)
 | a repo lists the deployer, no key | reads nothing | **O**, open |
 | a key, but no repo lists the deployer | reads nothing | **U**, key without a link |
 | no key and not listed | reads nothing | not counted |
-| a key and listed: a pair | the three steps below | **L** or **P**, or the run fails |
+| a key and listed: a pair | the three steps below | **L**, **P** or **A**, or the run fails |
 
 For a pair, in this order, failing on the first gap with `::error::V6 <found>. Fix: <fix>`:
 

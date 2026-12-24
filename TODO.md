@@ -24,6 +24,10 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 - [ ] **`dig +short ... | head -1` can fail by timing alone** (exit 141 under pipefail when several records come
       back; same shape as DECISIONS 2026-12-25 "version checks"): `actions/env-up/doctor-gcp.sh`,
       `actions/cloud-run-domain-mapping/check.sh`. Read the output first. Not seen in a run. Size S.
+- [ ] **An apply loop fed by `< <(jq ...)` loses that jq's failure**: it writes nothing and the step stays green (DECISIONS
+      2026-12-25 "One Environment per deployer", found by review, reproduced for repos-wif-link and fixed there). Same shape:
+      `repos-create`, `repos-deploy-scope`, `repos-environments`, `repos-secrets`, `repos-service-accounts`,
+      `repos-settings`, `repos-variables`, `manage-config-secrets`. Build the list before the loop. Size S.
 - [ ] **Audit the remaining gates for the same two shapes** — comparands that are all derived, and
       scopes that are assumed rather than computed. `validate-alerts` is done
       (`plans/validate-alerts-audit-2026-09-15.md`: both shapes not found). Remaining:

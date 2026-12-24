@@ -253,6 +253,12 @@ def wif_prune_cases():
               r["rc"] == 1 and verbs(r) == ["get-iam-policy"]
               and f"::error::{email}: the wanted sign-in line is no longer live; nothing more is removed" in r["out"],
               (r["rc"], r["out"], r["calls"]))
+    # the list of writes itself cannot be built: a lost failure would apply nothing and stay green
+    r = run_apply(extract_step("repos-wif-link.yml", WIF_STEP), [rm], owned=owned, reads=[live, live],
+                  env={"PROJECT_ID": "example-proj", "PROJECT_NUMBER": "1", "POOL": "p", "PRUNE": "true",
+                       "BASH_FUNC_jq%%": '() { case "$*" in *last:*) return 5;; esac; command jq "$@"; }'})
+    check("F5: a list of writes that cannot be built fails the step", r["rc"] != 0 and r["calls"] == [],
+          (r["rc"], r["out"], r["calls"]))
     r = go([live, live], prune="false")
     check("F5 prune: prune false, no call at all", r["rc"] != 0 and r["calls"] == [], (r["rc"], r["calls"]))
 

@@ -276,6 +276,30 @@ def malformed_register_duplicate_environment_name_in_a_repo_is_refused():
     repo(reg, "svc-b")["environments"] = [{"name": "prod", "branches": ["main"]},
                                         {"name": "prod", "branches": ["dev"]}]
     refused(reg, load_state(), "svc-b")
+    same = {"name": "prod", "branches": ["main"]}       # a YAML alias gives one object twice
+    errors = []
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import repos_env_plan
+    assert repos_env_plan.validate_repo({"name": "x", "environments": [same, same]}, errors) is None
+    assert errors == ["error: x: environment prod is listed twice"], errors
+
+
+@case
+def malformed_register_two_environments_that_differ_only_in_letter_case_are_refused():
+    reg = load_register()
+    repo(reg, "svc-b")["environments"] = [{"name": "prod", "branches": ["main"]},
+                                        {"name": "Prod", "tags": ["v*"]}]
+    refused(reg, load_state(), "svc-b")
+    err = run(reg, load_state())[2]
+    assert "environment Prod is listed twice: GitHub does not tell it from prod" in err, err
+
+
+@case
+def f9_write_steps_are_gated_on_report_only():
+    steps = {s.get("name"): s for j in yaml.safe_load((Path(__file__).resolve().parents[1] / ".github" / "workflows"
+             / "repos-environments.yml").read_text())["jobs"].values() for s in j.get("steps", [])}
+    for name in ("Mint App token (administration:write)", "Apply the write actions in order"):
+        assert steps[name]["if"].startswith("${{ !inputs.report_only && "), (name, steps[name]["if"])
 
 
 @case
@@ -396,6 +420,7 @@ def main_only_case_table_validator_column():
         entry, want = c["entry"], c["expect"]
         env = entry["name"]
         reg = one_repo(entry, default_branch=c["default_branch"])
+        reg["repos"][0]["environments"].extend(c.get("beside", []))
         rc, out, err = run(reg, one_state(env, None))
         assert rc in (0, 1) and "Traceback" not in err, (c["id"], rc, err)
         got = "accept" if rc == 0 else "refuse"
@@ -413,7 +438,7 @@ def main_only_case_table_validator_column():
             bad.append((c["id"], got, got_live))
         examined += 1
     print("     main_only case table, f9 and f9_live: %d of %d" % (examined, len(cases)))
-    assert examined == len(cases) == 12, "%d of %d examined" % (examined, len(cases))
+    assert examined == len(cases) == 14, "%d of %d examined" % (examined, len(cases))
     assert not bad, bad
 
 

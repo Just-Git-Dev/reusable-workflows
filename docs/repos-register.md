@@ -1826,7 +1826,7 @@ first row that applies wins:
 | 3 | `not-listed` | the repo has no `environments` entry of that name (an entry that is only the name, as a plain string, counts as listed and falls to row 6) | `environment-not-listed` | fails | reports the live Environment, if any, as `unmanaged-environment` |
 | 4 | `report` | the repo does not resolve to `enforce` in `env_reg` | `environment-not-listed` | fails | lists the actions and writes no rule |
 | 5 | `tag-rule` | the entry carries `main_only: true` and its rule holds a tag, or a branch that is not the default one ([§14.5](#145-main_only)) | `environment-not-listed` | fails | its validator refuses the register: exit `1`, no plan |
-| 6 | `no-rule` | `repos_env_plan.validate_repo` refuses that repo's `environments` list. This covers `branches: []`, an entry with no rule key, and an entry that is a plain string. Also, decided by the function itself: a `main_only` in that list that is not a boolean, or another entry of that repo that breaks `main_only` | `environment-not-listed` | fails | its validator refuses the register: exit `1`, no plan |
+| 6 | `no-rule` | `repos_env_plan.validate_repo` refuses that repo's `environments` list. This covers `branches: []`, an entry with no rule key, an entry that is a plain string, and two entries whose names differ only in letter case. Also, decided by the function itself: a `main_only` in that list that is not a boolean, or another entry of that repo that breaks `main_only` | `environment-not-listed` | fails | its validator refuses the register: exit `1`, no plan |
 | 7 | `match-all` | a name under `branches` or `tags` is made only of `*`, `?` and `/` | `environment-not-listed` | fails | accepts it and writes the rule |
 | 8 | `ok` | none of the above | plans the subject line | goes on to read the deployer's policy | writes the rule in `enforce` |
 
@@ -1953,6 +1953,7 @@ One file drives the tests of all readers: `tests/fixtures-main-only/cases.json`.
 | `id` | unique in the file |
 | `default_branch` | the repo's `default_branch` key, or `null` when the register sets none (the name is then `main`) |
 | `entry` | the Environment's entry, as written under `environments` |
+| `beside` | optional: further entries of the same repo, listed after `entry` |
 | `live` | `null`, or the rule GitHub holds: a list of `{"name", "type"}` with `type` `branch` or `tag` |
 | `expect.f9` | `accept` or `refuse`: F9's validator on a register with this entry |
 | `expect.fact` | the outcome of `environment_fact` for a repo in `enforce`. F5's answer follows from it: `ok` = the subject line is planned and there is no `environment-not-listed`; anything else = one `environment-not-listed` with that outcome and no `add-wif-binding` |
@@ -1976,6 +1977,8 @@ The cases, at least these:
 | `live-clean` | none | `branches: [main]`, `main_only: true` | `main` (branch) | accept | `ok` | pass | no |
 | `live-tag-under-clean-entry` | none | `branches: [main]`, `main_only: true` | `main` (branch), `v*` (tag) | accept | `ok` | fail | no |
 | `entry-tag-live-clean` | none | `branches: [main]`, `tags: ['v*']`, `main_only: true` | `main` (branch) | refuse | `tag-rule` | fail | no |
+| `other-case-with-tag` | none | `branches: [main]`, `main_only: true`; beside it `Prod` with `tags: ['v*']` | none | refuse | `no-rule` | fail | no |
+| `other-case-without-the-key` | none | `branches: [main]`; beside it `PROD` with `branches: ['*']` | none | refuse | `no-rule` | fail | no |
 
 Rules for the tests:
 
@@ -1987,8 +1990,8 @@ Rules for the tests:
   (`tests/run_repos_env_plan_tests.py`; it asserts `f9` and `f9_live`) and `main_only_case_table_v6_column`
   (`tests/run_env_up_tests.py`, the live rule included).
 - **Each of them asserts how many cases it examined**, and that this number equals the number of
-  cases in the file. A test that skips a case it cannot build fails. Example: with the 12 cases above,
-  each of the four prints and asserts "12 of 12".
+  cases in the file. A test that skips a case it cannot build fails. Example: with the 14 cases above,
+  each of the four prints and asserts "14 of 14".
 - No test holds an expected answer of its own for these cases. If a reader and the table disagree,
   the table or the code is wrong, and that is decided before the test is changed.
 
@@ -2156,7 +2159,9 @@ hold no subject line of their own repo:
 - No line is removed, with or without `prune`.
 - Without the mode F5 refuses no policy for an IAM condition, as before.
 - The weekly run fails and passes as before, and prints the same numbers.
-- F9's validator accepts every register it accepted. Its `report_only` input is off by default, and
+- F9's validator accepts every register it accepted, with one exception: it now refuses two
+  Environments of one repo whose names differ only in letter case (`prod` and `Prod`). To GitHub they
+  are one Environment, so F9 removed the rule of the one while writing that of the other. Its `report_only` input is off by default, and
   env-up does not pass it.
 - The verdict exits as before and writes no annotation. Its log and its summary gain one line, the
   count line, in which every linked deployer is "open".
