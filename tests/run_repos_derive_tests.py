@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Self-test for scripts/repos_derive.py (docs/repos-register.md section 13): the accounts the register
-derives from `test_signin`. Usage:  python3 tests/run_repos_derive_tests.py
+derives from `test_signin`, and the deployer pairs and the listed-Environment check of section 14. Usage:  python3 tests/run_repos_derive_tests.py
 """
 
 import copy
+import json
 import sys
 from pathlib import Path
 
@@ -88,6 +89,148 @@ def the_description_fits_the_marker():
     assert got
     for t in got:
         assert len(("[project-owned] " + t["description"]).encode()) <= 256
+
+
+# ---------------------------------------------------------------- section 14: one sign-in Environment
+
+CASE_TABLE = FIX.parent / "fixtures-main-only" / "cases.json"
+
+
+def pairs_reg(environment=None):
+    """Two services outside the mode; payments-api is linked, ledger-worker (two regions) is not."""
+    r = {"version": 1, "org": "Example-Org", "defaults": {"mode": "enforce"},
+         "repos": [
+             {"name": "payments-api", "gcp": {"service_accounts": ["payments-api-deployer"]},
+              "deploys": [{"cloud_run": "payments-api", "region": "europe-west1"}]},
+             {"name": "ledger-worker", "mode": "report",
+              "deploys": [{"cloud_run": "ledger-worker", "region": "europe-west1"},
+                          {"gke": {"cluster": "a/b", "namespace": "ns", "workload": "w"}},
+                          {"cloud_run": "ledger-worker", "region": "europe-west4"}]}]}
+    if environment is not None:
+        r["defaults"]["environment"] = environment
+    return r
+
+
+def env_reg(environments, **repo):
+    return {"version": 1, "org": "Example-Org", "defaults": {"mode": "enforce"},
+            "repos": [dict({"name": "payments-api", "environments": environments}, **repo)]}
+
+
+def fact(register, org="Example-Org", repo="payments-api", env="stage"):
+    import repos_derive
+    return repos_derive.environment_fact(register, org, repo, env)
+
+
+@case
+def deployer_pairs_derived_outside_the_mode():
+    import repos_derive
+    r = pairs_reg("stage")
+    before = copy.deepcopy(r)
+    assert derive(r) == []
+    assert repos_derive.derive_deployers(r) == [
+        {"name": "payments-api-deployer", "service": "payments-api", "repo": "payments-api",
+         "environment": "stage", "linked": True, "mode": "enforce"},
+        {"name": "ledger-worker-deployer", "service": "ledger-worker", "repo": "ledger-worker",
+         "environment": "stage", "linked": False, "mode": "report"}]
+    assert r == before
+    assert [p["environment"] for p in repos_derive.derive_deployers(pairs_reg())] == [None, None]
+    del r["defaults"]["mode"]
+    assert [p["mode"] for p in repos_derive.derive_deployers(r)] == ["report", "report"]
+    r = pairs_reg()
+    r["defaults"]["accounts"] = "project-owned"
+    assert [p["name"] for p in repos_derive.derive_deployers(r)] == ["payments-api-deployer",
+                                                                    "ledger-worker-deployer"]
+
+
+@case
+def key_on_one_entry_beats_the_default_for_the_whole_service():
+    import repos_derive
+    for default in ("stage", None):
+        r = pairs_reg(default)
+        r["repos"][1]["deploys"][2]["environment"] = "prod"      # the second region only
+        got = [(p["service"], p["environment"]) for p in repos_derive.derive_deployers(r)]
+        assert got == [("payments-api", default), ("ledger-worker", "prod")], got
+
+
+@case
+def environment_fact_states():
+    main = {"name": "stage", "branches": ["main"]}
+    assert fact(env_reg([main])) == "ok"
+    assert fact(env_reg([{"name": "stage", "tags": ["v*"]}])) == "ok"
+    assert fact(dict(env_reg([main]), org="Other-Org")) == "other-org"
+    assert fact(dict(env_reg([main]), org="Other-Org"), repo="absent") == "other-org"
+    assert fact(env_reg([main]), repo="absent") == "repo-absent"
+    for envs in ([{"name": "prod", "branches": ["main"]}], [], None):
+        assert fact(env_reg(envs, mode="report")) == "not-listed", envs
+    assert fact(env_reg([{"name": "stage", "branches": []}], mode="report")) == "report"
+    r = env_reg([main])
+    del r["defaults"]["mode"]
+    assert fact(r) == "report"
+    r["repos"][0]["mode"] = "enforce"
+    assert fact(r) == "ok"
+    no_rule = (
+        [{"name": "stage", "branches": []}],
+        [{"name": "stage"}],
+        ["stage"],
+        [{"name": "stage", "branches": "main"}],
+        [main, {"name": "prod"}],                                             # a broken entry beside it
+        [main, "prod"],
+        [dict(main, main_only="yes")],
+        [dict(main, main_only=None)],
+        [main, {"name": "prod", "branches": ["main"], "main_only": 1}],
+        [main, {"name": "prod", "branches": ["main"], "tags": ["v*"], "main_only": True}],
+        [{"name": "stage", "branches": ["*"]}, {"name": "prod"}],             # no-rule before match-all
+    )
+    for envs in no_rule:
+        assert fact(env_reg(envs)) == "no-rule", envs
+    for rule in ({"branches": ["*"]}, {"branches": ["main", "**/*"]}, {"tags": ["?"]}):
+        assert fact(env_reg([dict(rule, name="stage")])) == "match-all", rule
+    # another repo's mistake changes nothing
+    r = env_reg([main])
+    r["repos"].append({"name": "ledger-worker", "environments": [{"name": "stage"}]})
+    assert fact(r) == "ok"
+
+
+@case
+def environment_fact_reports_a_tag_rule_on_a_main_only_entry():
+    import repos_derive
+    tagged = {"name": "stage", "branches": ["main"], "tags": ["v*"], "main_only": True}
+    assert fact(env_reg([tagged])) == "tag-rule"
+    assert fact(env_reg([tagged, {"name": "prod"}])) == "tag-rule"            # judged before no-rule
+    assert fact(env_reg([tagged], mode="report")) == "report"
+    assert fact(env_reg([{"name": "stage", "branches": ["main", "release/*"], "main_only": True}])) == "tag-rule"
+    assert fact(env_reg([{"name": "stage", "branches": ["*"], "main_only": True}])) == "tag-rule"
+    rule = [("v*", "tag"), ("trunk", "branch"), ("main", "branch"), ("trunk", "tag"), ("mai*", "branch")]
+    repo = {"name": "payments-api", "default_branch": "trunk"}
+    breaks = repos_derive.main_only_breaks
+    assert breaks({}, repo, rule) == [("v*", "tag"), ("main", "branch"), ("trunk", "tag"), ("mai*", "branch")]
+    assert breaks({"defaults": {"default_branch": "trunk"}}, {"name": "x"}, [("trunk", "branch")]) == []
+    assert breaks({}, {"name": "x"}, [("main", "branch")]) == []
+    assert breaks(None, {"name": "x"}, [("main", "branch")]) == []
+
+
+@case
+def main_only_case_table_fact_column():
+    rows = json.loads(CASE_TABLE.read_text())["cases"]
+    ids = [c["id"] for c in rows]
+    assert len(ids) == len(set(ids)), ids
+    assert set(ids) >= {
+        "main-alone", "main-and-tag", "tag-alone", "second-branch", "default-not-main-alone",
+        "default-not-main-beside-main", "tag-without-the-key", "key-false-with-tag", "key-with-empty-branches",
+        "live-clean", "live-tag-under-clean-entry", "entry-tag-live-clean"}, ids
+    examined, wrong = 0, []
+    for c in rows:
+        assert set(c) == {"id", "default_branch", "entry", "live", "expect"}, c["id"]
+        assert set(c["expect"]) == {"f9", "f9_live", "fact", "v6", "tag_counted"}, c["id"]
+        assert (c["expect"]["f9_live"] is None) == (c["live"] is None), c["id"]
+        repo = {} if c["default_branch"] is None else {"default_branch": c["default_branch"]}
+        got = fact(env_reg([c["entry"]], **repo), env=c["entry"]["name"])
+        examined += 1
+        if got != c["expect"]["fact"]:
+            wrong.append((c["id"], got, c["expect"]["fact"]))
+    print(f"main_only_case_table_fact_column: examined {examined} of {len(rows)} cases")
+    assert examined == len(rows) and examined > 0
+    assert not wrong, wrong
 
 
 def main():

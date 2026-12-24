@@ -1747,6 +1747,8 @@ Details:
 
 - One mistake gives one line: a name that E1 refuses is not looked at again by E2 and E3.
 - E3 is judged once per service, for the resolved value, whether or not a repo links the deployer.
+  Beside an E1 or E2 mistake that is the first well-formed value among the service's entries. A
+  service whose entries hold only malformed values has none, and the default does not step in.
   Rule 16 itself still covers testers only.
 - On an entry without `cloud_run`, E1 and E4 both run; E2 and E3 need `<d>` and are skipped.
 - Of the new keys, a register without the mode may set `environment` and `main_only`
@@ -1769,6 +1771,9 @@ keys there. As for the other keys, rule 2 is not judged when rule 1 is broken. I
 registers ([env-up](env-up.md#design-decisions) D3) the key belongs in the register F9 reads, which
 must then carry `defaults.accounts: project-owned` itself. That such a file, with no `deploys` and
 no `service_accounts`, passes rules 1 to 19 follows from the rules as written; no test has shown it.
+
+The `<org>` of a team is compared exactly, letter case included, here and in row 1 of
+[§14.4](#144-the-listed-environment-check).
 
 Examples for rule 20: `writers: [alice, Example-Org/platform]` passes. `writers: [alice, Alice]`
 gives `error: project: writers holds "Alice": want a list of unique GitHub logins and <org>/<team-slug> teams`.

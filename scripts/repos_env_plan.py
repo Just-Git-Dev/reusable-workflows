@@ -36,7 +36,7 @@ def patterns(env, key):
     return env.get(key) if isinstance(env.get(key), list) else []
 
 
-def validate_repo(repo, errors):
+def validate_repo(repo, errors, reg=None):
     """Return [(env_name, [(pattern, type), ...])] for a repo with `environments:`, or None."""
     who = repo["name"]
     envs = repo.get("environments")

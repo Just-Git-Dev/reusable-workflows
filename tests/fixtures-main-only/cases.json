@@ -1,0 +1,15 @@
+{"version": 1,
+ "cases": [
+   {"id": "main-alone", "default_branch": null, "entry": {"name": "prod", "branches": ["main"], "main_only": true}, "live": null, "expect": {"f9": "accept", "f9_live": null, "fact": "ok", "v6": "pass", "tag_counted": false}},
+   {"id": "main-and-tag", "default_branch": null, "entry": {"name": "prod", "branches": ["main"], "tags": ["v*"], "main_only": true}, "live": null, "expect": {"f9": "refuse", "f9_live": null, "fact": "tag-rule", "v6": "fail", "tag_counted": false}},
+   {"id": "tag-alone", "default_branch": null, "entry": {"name": "prod", "tags": ["v*"], "main_only": true}, "live": null, "expect": {"f9": "refuse", "f9_live": null, "fact": "tag-rule", "v6": "fail", "tag_counted": false}},
+   {"id": "second-branch", "default_branch": null, "entry": {"name": "prod", "branches": ["main", "release/*"], "main_only": true}, "live": null, "expect": {"f9": "refuse", "f9_live": null, "fact": "tag-rule", "v6": "fail", "tag_counted": false}},
+   {"id": "default-not-main-alone", "default_branch": "trunk", "entry": {"name": "prod", "branches": ["trunk"], "main_only": true}, "live": null, "expect": {"f9": "accept", "f9_live": null, "fact": "ok", "v6": "pass", "tag_counted": false}},
+   {"id": "default-not-main-beside-main", "default_branch": "trunk", "entry": {"name": "prod", "branches": ["trunk", "main"], "main_only": true}, "live": null, "expect": {"f9": "refuse", "f9_live": null, "fact": "tag-rule", "v6": "fail", "tag_counted": false}},
+   {"id": "tag-without-the-key", "default_branch": null, "entry": {"name": "prod", "branches": ["main"], "tags": ["v*"]}, "live": null, "expect": {"f9": "accept", "f9_live": null, "fact": "ok", "v6": "pass", "tag_counted": true}},
+   {"id": "key-false-with-tag", "default_branch": null, "entry": {"name": "prod", "branches": ["main"], "tags": ["v*"], "main_only": false}, "live": null, "expect": {"f9": "accept", "f9_live": null, "fact": "ok", "v6": "pass", "tag_counted": true}},
+   {"id": "key-with-empty-branches", "default_branch": null, "entry": {"name": "prod", "branches": [], "main_only": true}, "live": null, "expect": {"f9": "refuse", "f9_live": null, "fact": "no-rule", "v6": "fail", "tag_counted": false}},
+   {"id": "live-clean", "default_branch": null, "entry": {"name": "prod", "branches": ["main"], "main_only": true}, "live": [{"name": "main", "type": "branch"}], "expect": {"f9": "accept", "f9_live": "pass", "fact": "ok", "v6": "pass", "tag_counted": false}},
+   {"id": "live-tag-under-clean-entry", "default_branch": null, "entry": {"name": "prod", "branches": ["main"], "main_only": true}, "live": [{"name": "main", "type": "branch"}, {"name": "v*", "type": "tag"}], "expect": {"f9": "accept", "f9_live": "fail", "fact": "ok", "v6": "fail", "tag_counted": false}},
+   {"id": "entry-tag-live-clean", "default_branch": null, "entry": {"name": "prod", "branches": ["main"], "tags": ["v*"], "main_only": true}, "live": [{"name": "main", "type": "branch"}], "expect": {"f9": "refuse", "f9_live": "fail", "fact": "tag-rule", "v6": "fail", "tag_counted": false}}
+ ]}
