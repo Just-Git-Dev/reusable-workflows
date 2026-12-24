@@ -581,9 +581,17 @@ of the calling repo as for any other:
 | `match-all` | the "names no" text, ending `could sign in as <d>-deployer` | the same |
 | `ok` | nothing: go on | |
 
-`<name>` is the first pattern that breaks the key, in the entry's order. `<first error>` is the
-first line F9's validator gives for that repo, without its `error: <repo>: ` start; it may be about
-another Environment of the same repo.
+`<name>` is the first pattern that breaks the key, in the entry's order. `<first error>` comes from
+`register_facts.py`, with the outcome, and the shell only prints it. It is the first line that
+`repos_env_plan.validate_repo` gives for that repo, without its `error: <repo>: ` start; it may be
+about another Environment of the same repo. When the validator gives no line, the outcome was decided
+by `environment_fact` itself, for a `main_only` key
+([repos-register.md §14.4](repos-register.md#144-the-listed-environment-check)). The text is then the
+sentence of [§14.5](repos-register.md#145-main_only) for the first entry of the list that breaks the
+key: `environment <name>: main_only must be true or false`, or
+`environment <name>: main_only allows only the default branch <default>: remove the <kind> rule <pattern>`.
+Those are the words F9's validator prints once it knows the key, so the text is the same before and
+after, and its test need not wait for that change.
 
 **2. The live rule, for a pair of the calling repo, in addition.** The four live checks of
 [the table above](#the-sign-in-environment-check) run, with `<d>-deployer` where it says
@@ -609,9 +617,25 @@ lines of this pool. "Its own repo" is the pair's repo, as in
 |---|---|
 | no subject line of the pair | fails. Found: `<d>-deployer has no sign-in line for Environment <env> of <org>/<repo>`. Fix: `F5 did not write it: read the f5 job log, then re-run env-up` |
 | the subject line, and a line of its own repo that a prune removes (its whole-repo line, an old subject line) | **P**, waiting for the prune. Exit `0` |
-| the subject line, no such line, but another sign-in line of this pool (a line of another repo, or of the whole pool) | **A**, with another sign-in line. Exit `0`. No prune removes it; F5 reports it as `unregistered-binding` |
+| the subject line, no such line, but another sign-in line of this pool | **A**, with another sign-in line. Exit `0`. No prune removes it; F5 reports it as `unregistered-binding`. It is one of three kinds, below |
 | the subject line and nothing else | **L**, limited |
 | the read fails | `CANNOT-VERIFY` ("the policy of `<d>-deployer`"). Fix: `read the f5 job log, then re-run env-up` |
+
+**A line counted under A is one of three kinds.** F5 does not take any of them for a line of the
+pair's own repo, so no run removes it:
+
+- a line of **another repository**: its whole-repo line or one of its subject lines;
+- a line for the **whole pool** (`principalSet://.../workloadIdentityPools/<pool>/*`), which is wider
+  than any whole-repo line;
+- a line of **this repository in another form**, for example a subject that holds owner and
+  repository ids ([repos-register.md §13.6](repos-register.md#136-limits)). It does not start with
+  the pair's subject prefix.
+
+**A person removes it, and only after finding out who signs in with it.** The line of the third
+kind may be the repo's only working sign-in: a repository whose token carries the id form signs in
+through that line and not through the pair's. Such a repo must not have the key at all. The road is
+in [repos-register.md §14.9](repos-register.md#149-how-a-project-moves), step 5. Until the line is
+gone, F5 is not `in-sync` for the repo and the weekly run is red.
 
 **"Limited" speaks of this pool and the sign-in role, and of nothing else.** A line of another
 pool, or another role on the account, is not read into it. F5 reports those, and a repo is
@@ -640,9 +664,10 @@ with numbers for the letters, for example
 | green | every pair passes steps 1 to 3. Open deployers (O), pairs that wait for the prune (P), pairs with another sign-in line (A), keys without a link (U) and tag rules without `main_only` (T) are counted and never fail it |
 | red | a pair's Environment is not `ok` in the register; for the calling repo, a live check fails; a `main_only` Environment has a tag rule or a second branch, in the register or, for the calling repo, live; a pair's subject line is missing; or a read fails (`CANNOT-VERIFY`) |
 
-There is no annotation for O, P, A and U because the project clears each of them by its own steps
+There is no annotation for O, P and U because the project clears each of them by its own steps
 ([repos-register.md §14.9](repos-register.md#149-how-a-project-moves)), and a project that sets no
-key must not get a warning for it. Such a project sees one new line, with every linked deployer
+key must not get a warning for it. A has none either, because F5 already warns about that line as
+`unregistered-binding`; no step clears it, a person does. Such a project sees one new line, with every linked deployer
 under O.
 
 - **env-up hands F5 the register F9 reads**: its F5 call passes

@@ -1407,7 +1407,7 @@ each job waits for one. What this run does not see:
 **Added in v8.8.0 (not released yet): a deployer with an `environment` key.** F5's weekly run is
 also red on `environment-not-listed`, in any layout, and, without the mode, on an
 `unregistered-binding` on an account of the `deployers` map. A register with no key fails and passes
-as before. A project with two registers also passes `environments_register_path` to the `wif-link`
+as before, except as [§14.11](#1411-a-register-that-sets-no-key) names. A project with two registers also passes `environments_register_path` to the `wif-link`
 job. The rules: [§14.8](#148-the-weekly-run).
 
 ### 12.9 Test cases
@@ -2065,8 +2065,19 @@ Each step is safe to run twice. The project's own session does them, in this ord
    default branch with `prune: true`, and with `environments_register_path` when the project has two
    registers. Do not start two such runs at once. Check: one `remove-wif-binding` per reported line;
    a second run is `in-sync` for the repo, which is the proof that nothing else is on the account;
-   the count line of the next env-up shows L equal to the number of pairs. A pair that stays under A
-   holds a sign-in line of another repo, which no prune removes and F5 lists.
+   the count line of the next env-up shows L equal to the number of pairs.
+   - **A pair that stays under A** holds a sign-in line that F5 does not take for this repo's:
+     another repository's line, a line for the whole pool, or this repo's own line in another form
+     (a subject with owner and repository ids). F5 lists it as `unregistered-binding` and never
+     removes it, so the second run is not `in-sync` and the weekly run stays red.
+   - **A person removes it, and first finds out who signs in with it.** No workflow of this repo
+     does. Look in the first run of this step, before the prune: the line is listed there already.
+     A line that another system's config wrote is removed in that config, or it comes back. A line
+     made by hand is removed by hand, by whoever may change that account's policy, for example
+     `gcloud iam service-accounts remove-iam-policy-binding <email> --role roles/iam.workloadIdentityUser --member '<member>'`.
+   - **Warning.** This repo's own line in the id form may be the repo's only working sign-in. If
+     the deploy of step 2 printed a subject in that form, the service must not have the key: go
+     back, and leave that line alone.
 6. **After.** The next deploy is green. A job outside the Environment is refused at sign-in. The
    weekly run is green.
 
@@ -2178,6 +2189,10 @@ Written before the code, each failing first. Names are the contract.
 - `deployer_subject_member_planned`, `deployer_subject_member_planned_outside_the_mode`
 - `whole_repo_line_kept_without_prune`, `whole_repo_line_removed_with_prune`
 - `apply_refuses_removal_of_a_line_from_another_pool`
+- `apply_refuses_an_own_prefix_that_is_not_the_repos`: a map whose `own_prefix` is the bare pool
+  prefix, ends in `<org>/`, or names another repo than the map's `repo` is refused, nothing applied
+- `apply_fails_when_the_wanted_line_is_gone_after_the_last_removal`: the read after the last
+  removal shows no wanted line, or fails: the step's text, exit `1`
 - `prune_never_removes_a_line_of_another_repo`: a subject line and a whole-repo line of another repo
   on a paired account stay `unregistered-binding` with `prune: true`, the apply step refuses a plan
   that removes one, and such a line on an account with no key does not put it into the map

@@ -205,7 +205,10 @@ Example: with `defaults.environment: stage`, `payments-api-deployer` gets the li
 role: the whole-repo line of the pair's own repo, or a subject line of that repo, which starts with
 `principal://.../workloadIdentityPools/<pool>/subject/repo:<org>/<repo>:`. F5 adds, reports and
 removes only such lines. A sign-in line of any other repository on the same account is never
-removed: it is an extra line, reported as `unregistered-binding`.
+removed: it is an extra line, reported as `unregistered-binding`. So is a line for the whole pool,
+and a subject line of the same repo in another form (one that holds owner and repository ids): it
+does not start with that prefix. A person removes such a line, after finding out who signs in with
+it ([the steps](repos-register.md#149-how-a-project-moves), step 5).
 
 | State | Plan |
 |---|---|
@@ -334,8 +337,14 @@ The Apply step checks the whole plan before the first write. For an account in `
    - the role is `roles/iam.workloadIdentityUser`;
    - the member is not `wanted`;
    - the member is a line of the account's own repo: it equals `whole_repo`, or it starts with
-     `own_prefix`. Both values must themselves start with this pool's prefixes, which the step builds
-     from its own `project_number` and `pool` inputs and never takes from the plan;
+     `own_prefix`;
+   - both of those values are the ones the step works out itself. It builds this pool's two
+     prefixes from its own `project_number` and `pool` inputs, never from the plan. `whole_repo` must
+     be the `.../attribute.repository/` prefix followed by `<org>/<repo>`, and `own_prefix` must be
+     the `.../subject/repo:` prefix followed by the same `<org>/<repo>` and one `:`. `<repo>` is the
+     map's `repo` for that account, and `<org>/<repo>` holds one `/` and no `:`. Starting with the
+     pool's prefix is not enough. Example: an `own_prefix` that ends `/subject/repo:` or
+     `/subject/repo:Example-Org/` is refused, because it would match every repo's lines;
    - in the mode, `marked` is `true`.
 
    Else
@@ -349,6 +358,14 @@ The Apply step checks the whole plan before the first write. For an account in `
    A read that is refused, or an answer without an `etag`, is not "still there". The step stops
    before the removal:
    `::error::<email>: the policy could not be read again before a removal (<text>); nothing more is removed`.
+5. **After the last removal on an account the policy is read once more.** If `wanted` is not there,
+   the step fails:
+   `::error::<email>: the wanted sign-in line is not live after the last removal; a run in enforce adds it again`.
+   A read that fails here fails the step too, with
+   `::error::<email>: the policy could not be read after the last removal (<text>)`.
+   So a run that leaves an account with no sign-in line is never green. Example: two prune runs at
+   once, on a register with the key and one without it, each remove the line the other wants; both
+   end red.
 
 The log lines are the ones a tester has: `add-wif-binding <account> <- <member>` and
 `remove-wif-binding <account>: <member>`.
