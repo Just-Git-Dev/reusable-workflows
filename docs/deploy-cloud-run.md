@@ -692,6 +692,10 @@ where `<owner>/<repo>` is the calling repository:
 | the subject cannot be read | `::error::the sign-in subject could not be read: <text>` |
 | `github_environment` is empty | `::error::require_environment_subject needs github_environment: without an Environment the subject cannot name one` |
 
+When the subject cannot be read and `github_environment` is empty too, the read is reported. `<text>`
+is one of two fixed reasons, never the tool's own output, which could quote the token:
+`the token request failed (curl exit <n>)` or `GitHub's answer holds no readable sub claim`.
+
 Default `false` = the line is printed and nothing else changes.
 
 **How it is used.** Before a project lets F5 remove a deployer's whole-repo sign-in line, one green

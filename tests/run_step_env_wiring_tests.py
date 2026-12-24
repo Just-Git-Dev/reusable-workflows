@@ -42,6 +42,9 @@ OPTIONAL = {
     ("rotate-external-secret.yml", "Promote pending"): {"NOW"},
     ("rotate-external-secret.yml", "Adopt slot"): {"NOW"},
     ("rotate-external-secret.yml", "Wait for sync"): {"POLL_SECONDS"},
+    # Set by the runner itself in a job with `id-token: write`; `env:` cannot name them.
+    ("deploy-cloud-run.yml", "Print the sign-in subject"): {"ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+                                                            "ACTIONS_ID_TOKEN_REQUEST_URL"},
 }
 
 READ = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")

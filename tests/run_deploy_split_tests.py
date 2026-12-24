@@ -16,6 +16,7 @@ OLD_RESOLVE: what the unchanged "Resolve tag + image ref" body printed and wrote
 Usage:  python3 tests/run_deploy_split_tests.py
 """
 import atexit
+import base64
 import hashlib
 import itertools
 import json
@@ -52,12 +53,15 @@ ENV_EXPR = ("${{ inputs.github_environment != '' && fromJSON(format('{{\"name\":
 # The page's "For the builder" line.
 DIGEST_EXPR = ("${{ steps.reuse.outputs.digest || steps.verify.outputs.digest || "
                "(!inputs.dry_run && steps.build.outputs.digest) || '' }}")
-NEW_INPUTS = {"github_environment", "reuse_existing_image", "release_tag", "docker_hub_fallback", "require_existing_image"}
+NEW_INPUTS = {"github_environment", "reuse_existing_image", "release_tag", "docker_hub_fallback", "require_existing_image",
+              "require_environment_subject"}
 # v8.3.0: the two steps docker_hub_fallback adds (docs/deploy-cloud-run.md "When Docker Hub is failing"); both are skipped
 # unless the first Buildx setup failed. tests/run_docker_hub_fallback_tests.py pins their content.
 MIRROR, MIRROR_WARN = ("Set up Buildx from mirror.gcr.io (first setup failed)",
                        "Warn that the Docker Hub mirror was used")
 RESOLVE, REUSE, ADDTAG = "Resolve tag + image ref", "Read existing tags", "Add release tag"
+# v8.8.0: runs in every run (no `if:`), so it is not one of the steps that are skipped when unused.
+SUBJECT = "Print the sign-in subject"
 LOGIN = "Authenticate to GCP via WIF"
 BUILD_STEPS = ["Configure docker for Artifact Registry", "Build & push image"]
 D1 = "sha256:" + "a" * 64
@@ -320,7 +324,8 @@ def case_off():
               sorted(cur_inputs ^ set(b["inputs"])))
         for n in sorted(want_new):
             i = wf_inputs(d).get(n, {})
-            want_def = {"reuse_existing_image": False, "docker_hub_fallback": True, "require_existing_image": False}.get(n, "")   # the others default to ''
+            want_def = {"reuse_existing_image": False, "docker_hub_fallback": True, "require_existing_image": False,
+                        "require_environment_subject": False}.get(n, "")   # the others default to ''
             check(f"C1 {wf}: input {n} is optional with the default {str(want_def).lower() if want_def in (True, False) and want_def != '' else repr(want_def)}",
                   not i.get("required") and i.get("default") == want_def and type(i.get("default")) is type(want_def), i)
         outs = (d.get("on") or d.get(True))["workflow_call"].get("outputs") or {}
@@ -351,7 +356,7 @@ def case_off():
         # steps: same, in the same order; new ones only where named
         old_steps = b["steps"]
         new_steps = d["jobs"][job]["steps"]
-        added = {REUSE, ADDTAG, MIRROR, MIRROR_WARN}
+        added = {REUSE, ADDTAG, MIRROR, MIRROR_WARN, SUBJECT}
         kept = [s for s in new_steps if s.get("name") not in added]
         check(f"C1 {wf}: the steps of v8.1.0 are all there, in order ({len(old_steps)} examined)",
               [s.get("name") for s in kept] == [s["name"] for s in old_steps],
@@ -395,7 +400,8 @@ def case_off():
               for v in itertools.product((False, True), (False, True), ("", "img@sha256:x"), (False, True),
                                          ("", "f"), ("",), ("", "s"), ("", "e"), (True, False))]
     n_if = 0
-    kept_all = [s for s in DEPLOY["jobs"]["deploy"]["steps"] if s.get("name") not in (REUSE, ADDTAG, MIRROR, MIRROR_WARN)]
+    kept_all = [s for s in DEPLOY["jobs"]["deploy"]["steps"]
+                if s.get("name") not in (REUSE, ADDTAG, MIRROR, MIRROR_WARN, SUBJECT)]
     for o, n in zip(BASELINE["deploy-cloud-run.yml"]["steps"], kept_all):
         name = o["name"] or o["uses"]
         if o["if"] is None:
@@ -916,9 +922,143 @@ def case_require_existing():
           r["rc"] == 1 and r["calls"] == "" and ordered(RESOLVE, LOGIN), r)
 
 
+# ---------------------------------------------------------------- the sign-in subject (v8.8.0)
+# docs/deploy-cloud-run.md "The sign-in subject is printed, and can be required". The stub curl answers
+# with a token whose every part other than `sub` is a marked string: none of them may be seen anywhere.
+
+OWNER_REPO = "Example-Org/payments-api"
+GOOD_SUB = f"repo:{OWNER_REPO}:environment:stage"
+MARK = "LEAKMARK"
+REQUEST_URL = "https://token.example/x?api-version=2.0"
+
+
+def _b64(raw):
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def make_token(payload):
+    return ".".join((_b64(json.dumps({"alg": "RS256", "kid": MARK + "-kid"}).encode()), _b64(payload),
+                     MARK + "-signature"))
+
+
+def claims(sub=GOOD_SUB):
+    # `~~~???` puts url-safe characters into the encoded payload, so the decoder has to translate them
+    c = {"aud": MARK + "-aud~~~???>>>", "repository_id": MARK + "-id", "actor": MARK + "-actor"}
+    if sub is not None:
+        c["sub"] = sub
+    return json.dumps(c).encode()
+
+
+def subject_run(payload=None, answer=None, curl_rc=0, require=False, env_name="stage", url=REQUEST_URL):
+    """Run the step against a stub curl. `leaks` looks at all it printed, wrote or left on disk."""
+    token = make_token(claims() if payload is None else payload)
+    if answer is None:
+        answer = json.dumps({"value": token, "count": MARK + "-count"})
+    sb = Sandbox()
+    # the answer lives outside the sandbox: whatever is found inside it was written by the step
+    src = Path(tempfile.mkdtemp(prefix="w2k-answer-"))
+    atexit.register(shutil.rmtree, src, True)
+    (src / "answer").write_text(answer)
+    curl = sb.bin / "curl"
+    curl.write_text('#!/usr/bin/env bash\necho "curl ${!#}" >> "$CALLS"\n'
+                    f'[ {curl_rc} = 0 ] || {{ echo "curl: ({curl_rc}) stub failure" >&2; exit {curl_rc}; }}\n'
+                    f'cat "{src}/answer"\n')
+    curl.chmod(0o755)
+    r = sb.run(step_of(DEPLOY, "deploy", SUBJECT),
+               inputs_for(DEPLOY_DEF, require_environment_subject=require, github_environment=env_name),
+               extra={"ACTIONS_ID_TOKEN_REQUEST_URL": url, "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "reqtok-" + MARK,
+                      "GITHUB_REPOSITORY": OWNER_REPO, "GITHUB_ENV": str(sb.tmp / "ghenv"),
+                      "HOME": str(sb.tmp), "TMPDIR": str(sb.tmp)})
+    seen = r["out"] + r["raw"]
+    for f in sorted(sb.tmp.rglob("*")):
+        if f.is_file() and f.parent != sb.bin and f != sb.calls:
+            seen += f.read_text(errors="replace")
+    segments = token.split(".")
+    r["leaks"] = [x for x in (MARK, *segments) if x in seen]
+    r["segments"] = segments
+    r["lines"] = [ln for ln in r["out"].splitlines() if ln.startswith("sign-in subject: ")]
+    return r
+
+
+def subject_line_printed_claim_only():
+    t = "subject_line_printed_claim_only"
+    step = step_of(DEPLOY, "deploy", SUBJECT)
+    check(f"{t}: the step is in the deploy job, after the input checks and before the Google sign-in",
+          ordered(RESOLVE, SUBJECT, LOGIN), names(DEPLOY, "deploy"))
+    check(f"{t}: it runs in every run (no `if:`), with shell: bash and no expression in the script",
+          not step.get("_missing") and "if" not in step and step.get("shell") == "bash"
+          and "${{" not in step.get("run", ""), step)
+    i = wf_inputs(DEPLOY).get("require_environment_subject", {})
+    check(f"{t}: the input is a boolean, not required, default false",
+          i.get("type") == "boolean" and i.get("required") is False and i.get("default") is False, i)
+    ref_sub = f"repo:{OWNER_REPO}:ref:refs/heads/main"
+    for label, sub, env_name in (("an Environment", GOOD_SUB, "stage"), ("no Environment", ref_sub, "")):
+        r = subject_run(claims(sub), env_name=env_name)
+        check(f"{t}: {label}: exit 0 and only the line `sign-in subject: <sub>`",
+              r["rc"] == 0 and r["out"].splitlines() == [f"sign-in subject: {sub}"], r)
+        check(f"{t}: {label}: no token, segment or other claim in the log, an output or a file",
+              r["rc"] == 0 and r["leaks"] == [], r["leaks"])
+        check(f"{t}: {label}: the token is asked once, with the audience subject-check",
+              r["calls"] == f"curl {REQUEST_URL}&audience=subject-check\n", r["calls"])
+    pay = subject_run()["segments"][1]
+    check(f"{t}: the stub payload needs both the url-safe alphabet and padding",
+          ("-" in pay or "_" in pay) and len(pay) % 4 != 0, pay)
+
+
+def require_environment_subject_fails_on_another_form():
+    t = "require_environment_subject_fails_on_another_form"
+    r = subject_run(require=True)
+    check(f"{t}: the right form: exit 0, the line is printed, no error",
+          r["rc"] == 0 and r["out"].splitlines() == [f"sign-in subject: {GOOD_SUB}"] and r["leaks"] == [], r)
+    others = {"ids": "repo:Example-Org@123/payments-api@456:environment:stage",
+              "a branch": f"repo:{OWNER_REPO}:ref:refs/heads/main",
+              "another Environment": f"repo:{OWNER_REPO}:environment:stage-2",
+              "another repository": "repo:Example-Org/other-api:environment:stage",
+              "another case": f"repo:{OWNER_REPO}:environment:Stage"}
+    for label, sub in others.items():
+        want = (f"::error::the sign-in subject is {sub}, not {GOOD_SUB}: Google would refuse this sign-in once "
+                "the whole-repo line is removed. Leave this service without the environment key "
+                "(repos-register.md section 14)")
+        r = subject_run(claims(sub), require=True)
+        check(f"{t}: {label}: exit 1 with the page's error, after the line",
+              r["rc"] == 1 and r["out"].splitlines() == [f"sign-in subject: {sub}", want] and r["leaks"] == [], r)
+        r = subject_run(claims(sub))
+        check(f"{t}: {label}, not required: the line and nothing else, exit 0",
+              r["rc"] == 0 and r["out"].splitlines() == [f"sign-in subject: {sub}"], r)
+    unreadable = {
+        "the request fails": dict(curl_rc=22),
+        "no request URL": dict(url="", curl_rc=3),
+        "an empty answer": dict(answer=""),
+        "an answer that is not JSON": dict(answer=MARK + "-not-json"),
+        "an answer with no token": dict(answer=json.dumps({"message": MARK + "-message"})),
+        "a token that is not three parts": dict(answer=json.dumps({"value": MARK + "-opaque"})),
+        "a payload that is not JSON": dict(payload=(MARK + "-payload").encode()),
+        "no sub claim": dict(payload=claims(None)),
+        "a sub that is not a string": dict(payload=claims({"x": MARK + "-nested"})),
+        "a sub of two lines": dict(payload=claims(GOOD_SUB + "\n::warning::" + MARK)),
+    }
+    for label, how in unreadable.items():
+        for require, level, rc in ((False, "warning", 0), (True, "error", 1)):
+            r = subject_run(require=require, **how)
+            head = f"::{level}::the sign-in subject could not be read: "
+            out = r["out"].splitlines()
+            check(f"{t}: {label}, required={require}: exit {rc} and one ::{level}:: with a reason",
+                  r["rc"] == rc and len(out) == 1 and out[0].startswith(head) and len(out[0]) > len(head), r)
+            check(f"{t}: {label}, required={require}: nothing of the answer or the token is shown",
+                  r["rc"] == rc and r["leaks"] == [], r["leaks"])
+    sub = f"repo:{OWNER_REPO}:ref:refs/heads/main"
+    r = subject_run(claims(sub), require=True, env_name="")
+    check(f"{t}: required with an empty github_environment: exit 1 with the page's error",
+          r["rc"] == 1 and r["out"].splitlines() == [
+              f"sign-in subject: {sub}",
+              "::error::require_environment_subject needs github_environment: without an Environment the "
+              "subject cannot name one"], r)
+
+
 def main():
     for c in (case_off, case_environment, case_label, case_refusals, case_two_tags, case_released_tag_guards, case_digest,
-              case_concurrency, case_example, case_dbjob, case_require_existing):
+              case_concurrency, case_example, case_dbjob, case_require_existing,
+              subject_line_printed_claim_only, require_environment_subject_fails_on_another_form):
         c()
     print(f"{RAN} checks, {len(FAILURES)} failed")
     if FAILURES:
