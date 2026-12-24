@@ -128,9 +128,9 @@ permissions:
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
-  WORKFLOW_VERSION: v8.7.0
+  WORKFLOW_VERSION: v8.8.0
   # Commit the tag points at; the checkouts below use it, not the tag name.
-  WORKFLOW_SOURCE_SHA: 327aa28da055746d3c06fbf3bf6333e82ba15f51  # v8.7.0
+  WORKFLOW_SOURCE_SHA: 73b105af64d6c52a417b6e4fa3deedeb56ae5372  # v8.8.0
   # Git tree hash of actions/release-flow at that release; every job refuses any other CLI.
   RELEASE_FLOW_TREE: "0393804756145260a84eb203b43eef2d959a7ee6"
 
@@ -633,7 +633,7 @@ jobs:
           permission-contents: read
 
       - name: Every listed service's release gate is green on its tagged sha
-        uses: Just-Git-Dev/reusable-workflows/actions/check-release-gate@327aa28da055746d3c06fbf3bf6333e82ba15f51  # v8.7.0
+        uses: Just-Git-Dev/reusable-workflows/actions/check-release-gate@73b105af64d6c52a417b6e4fa3deedeb56ae5372  # v8.8.0
         with:
           token: ${{ steps.app.outputs.token || secrets.github-token }}
           services: ${{ steps.s.outputs.services }}
