@@ -576,7 +576,10 @@ string, "type": "branch"|"tag"}]}`; an environment absent from the map does not 
 builds it from `GET /repos/{o}/{r}/environments` and, per environment,
 `GET .../deployment-branch-policies`. For an existing environment whose `custom_branch_policies`
 is `false`, the apply step switches custom policies on (the same idempotent `PUT` that creates an
-environment) before the first `add-branch-policy`; no extra verb is needed.
+environment) before the first `add-branch-policy`; no extra verb is needed. In a `report_only` run a
+repo that carries `writers` also has `"writers": [{"writer": string, "kind": "person"|"team",
+"permission": "push"|"maintain"|"admin"}]`: only those who can push. Without that list the planner
+refuses to compare.
 
 **F8 live state:**
 
@@ -1901,7 +1904,7 @@ def validate_repo(repo, errors, reg=None):
 - The second change is F9's: the function now judges `main_only`, and its own caller hands it
   `reg`. Neither change renames or reorders the parameters.
 
-**The default branch's name is read in one place.** Inside that function it is
+**The default branch's name is read in one place**, `repos_derive.default_branch(reg, repo)`. It is
 `repos_plan.effective(reg, repo, "default_branch") or "main"`: the repo's `default_branch`, else
 `defaults.default_branch`, else `main`. No reader asks GitHub for it. Example: with
 `default_branch: trunk` on the repo, `branches: [trunk]` keeps to the key and `branches: [trunk, main]`

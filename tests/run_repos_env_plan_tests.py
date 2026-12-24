@@ -28,10 +28,13 @@ Usage:  python3 tests/run_repos_env_plan_tests.py
 import copy
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 PLANNER = Path(os.environ.get("REPOS_ENV_PLANNER", ROOT / "scripts" / "repos_env_plan.py"))
@@ -327,6 +330,411 @@ def same_input_same_output():
     a = run(load_register(), copy.deepcopy(st))
     b = run(load_register(), copy.deepcopy(st))
     assert a[0] == 0 and a == b, (a[0], b[0])
+
+
+# ---------------------------------------------------------------- main_only (register section 14.5)
+
+CASE_TABLE = Path(__file__).resolve().parent / "fixtures-main-only" / "cases.json"
+WORKFLOW = ROOT / ".github" / "workflows" / "repos-environments.yml"
+
+
+def one_repo(entry, default_branch=None, **extra):
+    r = dict({"name": "svc", "environments": [entry]}, **extra)
+    if default_branch:
+        r["default_branch"] = default_branch
+    return {"version": 1, "org": "Example-Org", "defaults": {"mode": "enforce"}, "repos": [r]}
+
+
+def one_state(env, policies):
+    envs = {} if policies is None else {env: {"custom_branch_policies": True, "policies": policies}}
+    return {"repos": {"svc": {"exists": True, "environments": envs}}}
+
+
+def brk(env, default, kind, pattern, repo_name="svc"):
+    return ("error: %s: environment %s: main_only allows only the default branch %s: remove the %s rule %s"
+            % (repo_name, env, default, kind, pattern))
+
+
+@case
+def main_only_refuses_tags_and_every_branch_but_the_default():
+    reg = one_repo({"name": "prod", "branches": ["main", "release/*", "mai*"], "tags": ["v*"], "main_only": True})
+    rc, out, err = run(reg, one_state("prod", None))
+    assert rc == 1 and out == "", (rc, out, err)
+    want = [brk("prod", "main", "branch", "release/*"), brk("prod", "main", "branch", "mai*"),
+            brk("prod", "main", "tag", "v*")]
+    assert err.splitlines() == want, err
+    # the default branch's name is the register's: the repo's, else defaults'
+    reg = one_repo({"name": "prod", "branches": ["trunk", "main"], "main_only": True}, default_branch="trunk")
+    rc, out, err = run(reg, one_state("prod", None))
+    assert rc == 1 and err.splitlines() == [brk("prod", "trunk", "branch", "main")], (rc, err)
+    reg = one_repo({"name": "prod", "branches": ["trunk"], "main_only": True})
+    reg["defaults"]["default_branch"] = "trunk"
+    plan(reg, one_state("prod", None))
+
+
+@case
+def main_only_key_accepted_outside_the_mode():
+    for flag in (True, False):
+        reg = one_repo({"name": "prod", "branches": ["main"], "main_only": flag})
+        assert "accounts" not in reg["defaults"]
+        acts = plan(reg, one_state("prod", [{"name": "main", "type": "branch"}]))
+        assert shape(acts) == [("in-sync", {})], shape(acts)
+    plan(one_repo({"name": "prod", "branches": ["main"], "tags": ["v*"], "main_only": False}),
+         one_state("prod", None))
+    for bad in ("yes", None, 1):
+        rc, out, err = run(one_repo({"name": "prod", "branches": ["main"], "main_only": bad}),
+                           one_state("prod", None))
+        assert rc == 1 and out == "" and err.splitlines() == [
+            "error: svc: environment prod: main_only must be true or false"], (bad, rc, err)
+
+
+@case
+def main_only_case_table_validator_column():
+    cases = json.loads(CASE_TABLE.read_text())["cases"]
+    examined, bad = 0, []
+    for c in cases:
+        entry, want = c["entry"], c["expect"]
+        env = entry["name"]
+        reg = one_repo(entry, default_branch=c["default_branch"])
+        rc, out, err = run(reg, one_state(env, None))
+        assert rc in (0, 1) and "Traceback" not in err, (c["id"], rc, err)
+        got = "accept" if rc == 0 else "refuse"
+        got_live = None
+        if c["live"] is not None:
+            rc, out, err = run(reg, one_state(env, c["live"]), extra=["--report-only"])
+            assert rc in (0, 1) and "Traceback" not in err and "usage:" not in err, (c["id"], rc, err)
+            drifts = [a for a in json.loads(out) if a["action"] == "drift"] if rc == 0 else []
+            got_live = "pass" if rc == 0 and not drifts else "fail"
+            if c["id"] == "live-tag-under-clean-entry":
+                assert rc == 0 and [a["details"].get("widened") for a in drifts] == [True], (rc, drifts)
+                assert err.splitlines() == [
+                    "::error::svc: Environment prod is main_only, but its live rule holds the tag rule v*"], err
+        if (got, got_live) != (want["f9"], want["f9_live"]):
+            bad.append((c["id"], got, got_live))
+        examined += 1
+    print("     main_only case table, f9 and f9_live: %d of %d" % (examined, len(cases)))
+    assert examined == len(cases) == 12, "%d of %d examined" % (examined, len(cases))
+    assert not bad, bad
+
+
+# ---------------------------------------------------------------- report_only, run through the shipped steps
+
+# A fake `gh`: answers from fake.json {"<path without query>": [page, ...]}; a page {"fail": text} fails that
+# page. Without --paginate only the first page is served. A path it does not know is a 404.
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, subprocess, sys
+here = os.environ["FAKE_DIR"]
+args = sys.argv[1:]
+with open(os.path.join(here, "calls.log"), "a") as f:
+    f.write(json.dumps(args) + "\n")
+if "-X" in args or "-f" in args or "--input" in args:
+    sys.exit(0)
+path = args[1].split("?")[0]
+pages = json.load(open(os.path.join(here, "fake.json"))).get(path, [{"fail": "gh: Not Found (HTTP 404)"}])
+if "--paginate" not in args:
+    pages = pages[:1]
+for page in pages:
+    if isinstance(page, dict) and "fail" in page:
+        sys.stderr.write(page["fail"] + "\n")
+        sys.exit(1)
+    text = json.dumps(page)
+    if "--jq" in args:
+        p = subprocess.run(["jq", "-c", args[args.index("--jq") + 1]], input=text, capture_output=True, text=True)
+        if p.returncode:
+            sys.exit(p.returncode)
+        sys.stdout.write(p.stdout)
+    else:
+        sys.stdout.write(text)
+'''
+
+
+def expression(expr, ctx):
+    """Evaluate the little of the Actions expression language this workflow uses."""
+    py = expr.strip()
+    if py.startswith("${{"):
+        py = py[3:-2]
+    py = py.replace("&&", " and ").replace("||", " or ")
+    py = re.sub(r"!(?!=)", " not ", py)
+    py = re.sub(r"\b(inputs|secrets|steps|github|env)((?:\.[A-Za-z0-9_-]+)+)",
+                lambda m: "look(%r)" % (m.group(1) + m.group(2)), py)
+    return eval(py.strip(), {"look": lambda k: ctx.get(k, "")})
+
+
+class Run:
+    pass
+
+
+def workflow(reg, fake, report_only=True, client_id="Iv23liExample"):
+    """Run the shipped job's run steps in order, as a runner would, with a fake gh. A `uses` step is not run;
+    the mint steps that would run are recorded."""
+    doc = yaml.safe_load(WORKFLOW.read_text())
+    on = doc.get("on") or doc.get(True)
+    inputs = {k: v.get("default", "") for k, v in on["workflow_call"]["inputs"].items()}
+    assert "report_only" in inputs, "the workflow has no report_only input"
+    inputs.update(report_only=report_only, client_id=client_id)
+    ctx = {"inputs.%s" % k: v for k, v in inputs.items()}
+    ctx.update({"secrets.app_key": "k" if client_id else "", "secrets.github-token": "" if client_id else "t",
+                "github.ref": "refs/heads/main"})
+    res = Run()
+    res.rc, res.log, res.mints, res.ran = 0, "", [], []
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        for d in ("bin", "fake", "work", "temp"):
+            (tmp / d).mkdir()
+        (tmp / "bin" / "gh").write_text(FAKE_GH)
+        (tmp / "bin" / "gh").chmod(0o755)
+        (tmp / "fake" / "fake.json").write_text(json.dumps(fake))
+        (tmp / "work" / "repos.yaml").write_text(json.dumps(reg))
+        (tmp / "work" / ".repos-src").symlink_to(ROOT)
+        summary = tmp / "summary.md"
+        summary.write_text("")
+        for i, step in enumerate(doc["jobs"]["repos"]["steps"]):
+            if "if" in step and not expression(str(step["if"]), ctx):
+                continue
+            sid = step.get("id")
+            if "uses" in step:
+                if "create-github-app-token" in step["uses"]:
+                    res.mints.append((sid, step["with"], {k: ctx.get(k, "") for k in ("steps.reg.outputs.repos",
+                                      "steps.targets.outputs.targets")}))
+                    ctx["steps.%s.outputs.token" % sid] = "token-" + sid
+                continue
+            if step["name"] == "Install the pinned planner dependencies":
+                continue
+            env = dict(os.environ, FAKE_DIR=str(tmp / "fake"), RUNNER_TEMP=str(tmp / "temp"),
+                       GITHUB_OUTPUT=str(tmp / ("out%d" % i)), GITHUB_STEP_SUMMARY=str(summary),
+                       PATH="%s%s%s%s%s" % (tmp / "bin", os.pathsep, Path(sys.executable).parent, os.pathsep,
+                                            os.environ["PATH"]))
+            for k, v in (step.get("env") or {}).items():
+                value = re.sub(r"\$\{\{(.*?)\}\}", lambda m: _text(expression(m.group(1), ctx)), str(v))
+                env[k] = value
+            p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+                               capture_output=True, text=True, env=env, cwd=tmp / "work")
+            res.ran.append(step["name"])
+            res.log += p.stdout + p.stderr
+            out = tmp / ("out%d" % i)
+            if sid and out.exists():
+                for line in out.read_text().splitlines():
+                    k, _, v = line.partition("=")
+                    ctx["steps.%s.outputs.%s" % (sid, k)] = v
+            if p.returncode:
+                res.rc = p.returncode
+                break
+        res.summary = summary.read_text()
+        calls = tmp / "fake" / "calls.log"
+        res.calls = [json.loads(x) for x in calls.read_text().splitlines()] if calls.exists() else []
+        plan_file = tmp / "temp" / "plan.json"
+        res.plan = json.loads(plan_file.read_text()) if plan_file.exists() and plan_file.stat().st_size else None
+    res.changes = ctx.get("steps.changes.outputs.changes")
+    return res
+
+
+def _text(value):
+    return ("true" if value else "false") if isinstance(value, bool) else str(value)
+
+
+ORG_API = "repos/Example-Org/"
+
+
+def fake_repo(name, envs=None, collaborators=None, teams=None):
+    """envs: {env name: [(pattern, type), ...]}. collaborators / teams: lists of pages."""
+    envs = envs or {}
+    out = {ORG_API + name: [{"name": name}],
+           ORG_API + name + "/environments": [{"environments": [
+               {"name": e, "deployment_branch_policy": {"custom_branch_policies": True}} for e in envs]}]}
+    for e, rules in envs.items():
+        out[ORG_API + name + "/environments/%s/deployment-branch-policies" % e] = [
+            {"branch_policies": [{"id": i, "name": n, "type": t} for i, (n, t) in enumerate(rules)]}]
+    if collaborators is not None:
+        out[ORG_API + name + "/collaborators"] = collaborators
+    if teams is not None:
+        out[ORG_API + name + "/teams"] = teams
+    return out
+
+
+def person(login, level):
+    """A collaborator entry; level is admin, maintain, push, triage or pull."""
+    order = ["pull", "triage", "push", "maintain", "admin"]
+    return {"login": login, "permissions": {p: order.index(p) <= order.index(level) for p in order}}
+
+
+def team(slug, level):
+    return {"slug": slug, "permission": level}
+
+
+def writes_made(res):
+    return [c for c in res.calls if "-X" in c or "-f" in c or "--input" in c]
+
+
+def lines(text, start):
+    return [x for x in text.splitlines() if x.startswith(start)]
+
+
+PROD = {"name": "prod", "branches": ["main"]}
+
+
+def assert_read_only(res):
+    assert writes_made(res) == [], writes_made(res)
+    for sid, w, _ in res.mints:
+        assert "write" not in [v for k, v in w.items() if k.startswith("permission-")], (sid, w)
+    assert "Apply the write actions in order" not in res.ran, res.ran
+
+
+@case
+def f9_report_only_writes_nothing_and_fails_on_a_widened_rule():
+    reg = one_repo(dict(PROD, main_only=True))
+    wide = fake_repo("svc", {"prod": [("main", "branch"), ("v*", "tag")]})
+    res = workflow(reg, wide)
+    assert res.rc == 1, (res.rc, res.log)
+    assert res.ran[-1] == "Fail on a finding (report_only)", (res.ran, res.log)
+    assert_read_only(res)
+    assert [m[0] for m in res.mints] == ["app-ro"], res.mints
+    assert shape(res.plan) == [("drift", dict(would="remove-branch-policy", widened=True,
+                                              **pol("prod", "v*", "tag")))], res.plan
+    assert lines(res.summary, "Examined") == [
+        "Examined **1** repo(s) and **1** environment(s); **0** write action(s) in the plan; "
+        "report_only: **1** difference(s), **1** widened."], res.summary
+    assert lines(res.summary, "Writers") == [
+        "Writers: no repo carries a writers key; nothing was compared."], res.summary
+    assert "::error::report_only: 1 difference(s), 1 widened; writers: 0 unlisted, 0 missing" in res.log, res.log
+    assert "::error::svc: Environment prod is main_only, but its live rule holds the tag rule v*" in res.log
+    assert res.changes == "[]", res.changes
+    # in sync: green
+    res = workflow(reg, fake_repo("svc", {"prod": [("main", "branch")]}))
+    assert res.rc == 0 and res.changes == "[]", (res.rc, res.log)
+    assert "0** difference(s), **0** widened." in res.summary, res.summary
+    # a narrower rule still fails, with nothing widened
+    two = one_repo({"name": "prod", "branches": ["main", "dev"]})
+    res = workflow(two, fake_repo("svc", {"prod": [("main", "branch")]}))
+    assert res.rc == 1, res.log
+    assert "::error::report_only: 1 difference(s), 0 widened; writers: 0 unlisted, 0 missing" in res.log, res.log
+    # a missing Environment: D 2, W 1. A rule with custom policies off: only the first add is widened
+    res = workflow(one_repo(PROD), fake_repo("svc"))
+    assert res.rc == 1 and "report_only: 2 difference(s), 1 widened" in res.log, res.log
+    assert [a["details"].get("widened") for a in res.plan] == [True, None], res.plan
+    assert "report_only: **2** difference(s), **1** widened." in res.summary, res.summary
+    off = fake_repo("svc", {"prod": []})
+    off[ORG_API + "svc/environments"] = [{"environments": [{"name": "prod", "deployment_branch_policy": None}]}]
+    res = workflow(two, off)
+    assert [a["details"].get("widened") for a in res.plan] == [True, None], res.plan
+    # an unlisted Environment is reported and is not a failure
+    res = workflow(one_repo(PROD), fake_repo("svc", {"prod": [("main", "branch")], "old": []}))
+    assert res.rc == 0 and ("unmanaged-environment", {"environment": "old"}) in shape(res.plan), res.log
+    assert "Examined **1** repo(s) and **1** environment(s)" in res.summary, res.summary
+    # report_only lowers only: without it the same register and state write, with no widened key
+    res = workflow(reg, wide, report_only=False)
+    assert res.rc == 0 and len(writes_made(res)) == 1, (res.log, res.calls)
+    assert [m[0] for m in res.mints] == ["app-ro", "app-rw"], res.mints
+    assert shape(res.plan) == [("remove-branch-policy", pol("prod", "v*", "tag"))], res.plan
+    assert "report_only" not in res.summary and "Writers" not in res.summary, res.summary
+
+
+def writers_register(writers, environments=True):
+    reg = one_repo(PROD)
+    if not environments:
+        del reg["repos"][0]["environments"]
+    reg["repos"][0]["writers"] = writers
+    reg["defaults"]["accounts"] = "project-owned"
+    return reg
+
+
+IN_SYNC = {"prod": [("main", "branch")]}
+
+
+@case
+def f9_report_only_reports_an_unlisted_writer():
+    reg = writers_register(["Alice", "bob", "Example-Org/platform", "Example-Org/ops"])
+    fake = fake_repo("svc", IN_SYNC,
+                     # carol is on the second page; alice is a member of the team too; dave only reads
+                     collaborators=[[person("alice", "admin"), person("dave", "triage")],
+                                    [person("carol", "push"), person("erin", "pull")]],
+                     teams=[[team("Platform", "push"), team("readers", "pull")], [team("extra", "maintain")]])
+    res = workflow(reg, fake)
+    assert res.rc == 1, res.log
+    assert_read_only(res)
+    got = shape(res.plan)
+    assert got == [
+        ("in-sync", {}),
+        ("unlisted-writer", {"writer": "carol", "kind": "person", "permission": "push"}),
+        ("unlisted-writer", {"writer": "Example-Org/extra", "kind": "team", "permission": "maintain"}),
+        ("listed-writer-missing", {"writer": "bob", "kind": "person"}),
+        ("listed-writer-missing", {"writer": "Example-Org/ops", "kind": "team"})], got
+    for line in ("::error::svc: the person carol can push (push) and is not in writers",
+                 "::error::svc: the team Example-Org/extra can push (maintain) and is not in writers",
+                 "::error::svc: the person bob is in writers and cannot push",
+                 "::error::svc: the team Example-Org/ops is in writers and cannot push",
+                 "::error::report_only: 0 difference(s), 0 widened; writers: 2 unlisted, 2 missing"):
+        assert line in res.log.splitlines(), (line, res.log)
+    assert lines(res.summary, "Writers") == ["Writers: compared **1** repo(s); **2** unlisted, **2** missing."]
+    reads = [c[1] for c in res.calls if "collaborators" in c[1] or c[1].endswith("/teams")]
+    assert reads == [ORG_API + "svc/collaborators?affiliation=direct", ORG_API + "svc/teams"], reads
+    # the token for these reads asks for administration: read, for the repos with the key too
+    assert [m[0] for m in res.mints] == ["app-ro-writers"], res.mints
+    assert res.mints[0][1]["permission-administration"] == "read", res.mints
+    # a register whose only F9 key is writers is examined, and an empty list is an answer
+    only = writers_register([], environments=False)
+    res = workflow(only, fake_repo("svc", collaborators=[[]], teams=[[]]))
+    assert res.rc == 0, res.log
+    assert res.mints[0][2]["steps.reg.outputs.repos"] == "svc", res.mints
+    assert lines(res.summary, "Writers") == ["Writers: compared **1** repo(s); **0** unlisted, **0** missing."]
+    assert "Examined **0** repo(s) and **0** environment(s)" in res.summary, res.summary
+    res = workflow(writers_register(["alice"], environments=False),
+                   fake_repo("svc", collaborators=[[]], teams=[[]]))
+    assert res.rc == 1 and "writers: 0 unlisted, 1 missing" in res.log, res.log
+    # the caller's token instead of the App
+    res = workflow(only, fake_repo("svc", collaborators=[[]], teams=[[]]), client_id="")
+    assert res.rc == 0 and res.mints == [], res.log
+    # without report_only, a writers-only register is the failure it is today, and nothing reads writers
+    res = workflow(only, fake_repo("svc"), report_only=False)
+    assert res.rc == 1 and "nothing to examine" in res.log, res.log
+
+
+@case
+def f9_report_only_fails_on_a_refused_writers_read():
+    reg = writers_register(["alice"])
+    ok_c, ok_t = [[person("alice", "push")]], [[]]
+    broken = []
+    for code in ("gh: Forbidden (HTTP 403)", "gh: Not Found (HTTP 404)"):
+        broken.append((code, [{"fail": code}], ok_t))
+        broken.append((code, ok_c, [{"fail": code}]))
+    broken.append(("HTTP 502", ok_c + [{"fail": "gh: Bad Gateway (HTTP 502)"}], ok_t))
+    broken.append(("HTTP 502", ok_c, [[team("platform", "push")], {"fail": "gh: Bad Gateway (HTTP 502)"}]))
+    # an answer that cannot be judged
+    broken.append(("", [[{"permissions": {"push": True}}]], ok_t))
+    broken.append(("", [[{"login": "mallory"}]], ok_t))
+    broken.append(("", ok_c, [[{"permission": "push"}]]))
+    broken.append(("", ok_c, [[{"slug": "platform"}]]))
+    broken.append(("", [{"message": "unexpected"}], ok_t))
+    broken.append(("", [], ok_t))
+    for text, collaborators, teams in broken:
+        res = workflow(reg, fake_repo("svc", IN_SYNC, collaborators=collaborators, teams=teams))
+        assert res.rc == 1 and res.plan is None, (text, collaborators, teams, res.rc, res.log)
+        errs = [x for x in res.log.splitlines() if x.startswith("::error::")]
+        assert len(errs) == 1, errs
+        assert errs[0].startswith("::error::Example-Org/svc: the writers could not be read (") \
+            and errs[0].endswith("): nothing was compared, and this is not a pass. The token must be able to list "
+                                 "the repo's collaborators and teams (docs/repos-environments.md, report_only)"), errs
+        assert text in errs[0], (text, errs)
+        assert "unlisted" not in res.log + res.summary, res.log + res.summary
+    assert len(broken) == 12
+    # the planner too: state with no writers read is never zero writers
+    state = one_state("prod", [{"name": "main", "type": "branch"}])
+    rc, out, err = run(reg, state, extra=["--report-only"])
+    assert rc == 1 and out == "" and "writers were not read" in err, (rc, out, err)
+
+
+@case
+def f9_report_only_compares_nothing_without_a_writers_key():
+    res = workflow(one_repo(PROD), fake_repo("svc", IN_SYNC))
+    assert res.rc == 0, res.log
+    assert not [c for c in res.calls if "collaborators" in c[1] or c[1].endswith("/teams")], res.calls
+    assert lines(res.summary, "Writers") == ["Writers: no repo carries a writers key; nothing was compared."]
+    assert [m[0] for m in res.mints] == ["app-ro"], res.mints
+    assert "permission-administration" not in res.mints[0][1], res.mints
+    # without report_only a writers key is not compared either
+    res = workflow(writers_register(["alice"]), fake_repo("svc", IN_SYNC), report_only=False)
+    assert res.rc == 0, res.log
+    assert not [c for c in res.calls if "collaborators" in c[1] or c[1].endswith("/teams")], res.calls
+    assert [m[0] for m in res.mints] == ["app-ro"], res.mints
 
 
 def main():

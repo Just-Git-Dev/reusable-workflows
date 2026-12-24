@@ -13,6 +13,9 @@ name: Repos environments (reusable)
 #   - A READ token (metadata:read, actions:read) is minted first and is all a `report` run ever
 #     holds. The administration:write token is minted only when the plan holds at least one write
 #     action, narrowed to exactly the repos those actions are for.
+#   - A `report_only` run never writes: the planner plans every repo as report, and the write mint and
+#     the apply step are gated on the input as well. When a repo carries `writers`, its read token also
+#     asks for administration:read, to list that repo's collaborators and teams.
 #   - Inputs reach shell only through `env:`, never `${{ }}` inside `run:`.
 #   - No step runs caller code: only the planner and the pinned requirements of this repo.
 
@@ -29,6 +32,11 @@ on:
         type: string
         required: false
         default: repo-admin
+      report_only:
+        description: 'Read only: write nothing, compare the writers key with GitHub, and fail on a finding'
+        type: boolean
+        required: false
+        default: false
       client_id:
         description: 'The GitHub App client id (not secret) that creates the environments. Pass this with the App key, or github-token instead'
         type: string
@@ -130,6 +138,7 @@ jobs:
         id: reg
         env:
           REGISTER: ${{ inputs.register }}
+          REPORT_ONLY: ${{ inputs.report_only }}
         run: |
           set -euo pipefail
           python3 .repos-src/scripts/repos_plan.py --feature register --register "$REGISTER" > /dev/null
@@ -141,19 +150,23 @@ jobs:
               if isinstance(r.get("environments"), list):
                   wanted[r["name"]] = [e["name"] for e in r["environments"]
                                        if isinstance(e, dict) and isinstance(e.get("name"), str)]
-          if not wanted:
+          # writers is compared in a report_only run only; in any other run it is not looked at
+          writers = [r["name"] for r in reg["repos"] if "writers" in r] if os.environ["REPORT_ONLY"] == "true" else []
+          if not wanted and not writers:
               print("::error::no repo in the register has an environments: key; nothing to examine")
               raise SystemExit(1)
-          with open(os.path.join(os.environ["RUNNER_TEMP"], "wanted.json"), "w") as f:
-              json.dump(wanted, f)
+          for name, data in (("wanted.json", wanted), ("writers.json", writers)):
+              with open(os.path.join(os.environ["RUNNER_TEMP"], name), "w") as f:
+                  json.dump(data, f)
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write("org=%s\n" % reg["org"])
-              f.write("repos=%s\n" % ",".join(wanted))
+              f.write("repos=%s\n" % ",".join(dict.fromkeys(list(wanted) + writers)))
+              f.write("writers=%s\n" % ("true" if writers else "false"))
           PY
 
       - name: Mint App token (READ-ONLY)
         id: app-ro
-        if: ${{ inputs.client_id != '' }}
+        if: ${{ inputs.client_id != '' && steps.reg.outputs.writers != 'true' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ inputs.client_id }}
@@ -163,13 +176,37 @@ jobs:
           permission-metadata: read
           permission-actions: read
 
+      - name: Mint App token (READ-ONLY, with the writers reads)
+        id: app-ro-writers
+        if: ${{ inputs.client_id != '' && steps.reg.outputs.writers == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.client_id }}
+          private-key: ${{ secrets.app_key }}
+          owner: ${{ steps.reg.outputs.org }}
+          repositories: ${{ steps.reg.outputs.repos }}
+          permission-metadata: read
+          permission-actions: read
+          permission-administration: read
+
       - name: Fetch live state
         env:
-          GH_TOKEN: ${{ steps.app-ro.outputs.token || secrets.github-token }}
+          GH_TOKEN: ${{ steps.app-ro.outputs.token || steps.app-ro-writers.outputs.token || secrets.github-token }}
           ORG: ${{ steps.reg.outputs.org }}
         run: |
           set -euo pipefail
           state='{"repos":{}}'
+          # A read of the writers that is refused or cannot be judged ends the job: it is never "no writers".
+          unread() {
+            echo "::error::$ORG/$1: the writers could not be read ($2): nothing was compared, and this is not a pass. The token must be able to list the repo's collaborators and teams (docs/repos-environments.md, report_only)"
+            exit 1
+          }
+          # Every page of one list, as one JSON array; an answer that is not a list is not an answer.
+          read_list() {
+            local raw
+            raw=$(gh api "repos/$ORG/$1" --paginate 2> "$RUNNER_TEMP/gh.err") || { tr '\n' ' ' < "$RUNNER_TEMP/gh.err"; return 1; }
+            jq -cs 'if length > 0 and all(.[]; type == "array") then add else error("x") end' <<<"$raw" 2> /dev/null || { echo "the answer is not a list"; return 1; }
+          }
           while IFS= read -r n; do
             [ -n "$n" ] || continue
             if body=$(gh api "repos/$ORG/$n" 2> "$RUNNER_TEMP/gh.err"); then
@@ -179,7 +216,8 @@ jobs:
             else
               cat "$RUNNER_TEMP/gh.err"; echo "::error::could not read repo $n"; exit 1
             fi
-            if [ "$(jq -r .exists <<<"$entry")" = "true" ]; then
+            listed=$(jq --arg n "$n" 'has($n)' "$RUNNER_TEMP/wanted.json")
+            if [ "$(jq -r .exists <<<"$entry")" = "true" ] && [ "$listed" = "true" ]; then
               envs=$(gh api "repos/$ORG/$n/environments" --paginate --jq '.environments[] | {name, custom: (.deployment_branch_policy.custom_branch_policies // false)}' | jq -cs '.')
               while IFS= read -r e; do
                 [ -n "$e" ] || continue
@@ -192,37 +230,86 @@ jobs:
                 entry=$(jq -c --arg e "$e" --argjson c "$custom" --argjson p "$pols" '.environments[$e] = {custom_branch_policies: $c, policies: $p}' <<<"$entry")
               done < <(jq -r '.[].name' <<<"$envs")
             fi
+            if [ "$(jq -r .exists <<<"$entry")" = "true" ] && [ "$(jq --arg n "$n" 'index([$n]) != null' "$RUNNER_TEMP/writers.json")" = "true" ]; then
+              people=$(read_list "$n/collaborators?affiliation=direct") || unread "$n" "$people"
+              teams=$(read_list "$n/teams") || unread "$n" "$teams"
+              # Who can push: a person by permissions.push; a team by permissions.push, else its permission word.
+              writers=$(jq -cn --arg org "$ORG" --argjson p "$people" --argjson t "$teams" '
+                def level: if .admin == true then "admin" elif .maintain == true then "maintain" else "push" end;
+                [ $p[]
+                  | if (.login | type) == "string" and (.permissions.push | type) == "boolean" then . else error("x") end
+                  | select(.permissions.push) | {writer: .login, kind: "person", permission: (.permissions | level)} ]
+                + [ $t[]
+                  | if (.slug | type) != "string" then error("x")
+                    elif (.permissions.push | type) == "boolean" then
+                      select(.permissions.push) | {slug, permission: (.permissions | level)}
+                    elif .permission == "push" or .permission == "maintain" or .permission == "admin" then {slug, permission}
+                    elif .permission == "pull" or .permission == "triage" then empty
+                    else error("x") end
+                  | {writer: ($org + "/" + .slug), kind: "team", permission} ]
+                ' 2> /dev/null) || unread "$n" "an entry has no login, no slug or no permission"
+              entry=$(jq -c --argjson w "$writers" '.writers = $w' <<<"$entry")
+            fi
             state=$(jq -c --arg n "$n" --argjson e "$entry" '.repos[$n] = $e' <<<"$state")
-          done < <(jq -r 'keys[]' "$RUNNER_TEMP/wanted.json")
+          done < <(jq -r --slurpfile w "$RUNNER_TEMP/writers.json" '(keys + $w[0]) | unique[]' "$RUNNER_TEMP/wanted.json")
           echo "$state" > "$RUNNER_TEMP/state.json"
 
       - name: Plan
         id: plan
         env:
           REGISTER: ${{ inputs.register }}
+          REPORT_ONLY: ${{ inputs.report_only }}
         run: |
           set -euo pipefail
-          if ! python3 .repos-src/scripts/repos_env_plan.py --feature environments --register "$REGISTER" --state "$RUNNER_TEMP/state.json" > "$RUNNER_TEMP/plan.json" 2> "$RUNNER_TEMP/plan.err"; then
+          ro=()
+          if [ "$REPORT_ONLY" = "true" ]; then ro=(--report-only); fi
+          if ! python3 .repos-src/scripts/repos_env_plan.py --feature environments --register "$REGISTER" --state "$RUNNER_TEMP/state.json" "${ro[@]+"${ro[@]}"}" > "$RUNNER_TEMP/plan.json" 2> "$RUNNER_TEMP/plan.err"; then
             sed 's/^error: /::error::/' "$RUNNER_TEMP/plan.err"
             exit 1
           fi
+          # On success the planner's stderr holds only the main_only lines of a report_only run.
+          cat "$RUNNER_TEMP/plan.err"
           # Defence in depth: nothing outside this feature's verbs may appear in the plan.
-          bad=$(jq '[.[] | select(.action as $a | ["in-sync","skip","drift","unsupported","unmanaged-environment","create-environment","add-branch-policy","remove-branch-policy"] | index($a) | not)] | length' "$RUNNER_TEMP/plan.json")
+          bad=$(jq '[.[] | select(.action as $a | ["in-sync","skip","drift","unsupported","unmanaged-environment","create-environment","add-branch-policy","remove-branch-policy","unlisted-writer","listed-writer-missing"] | index($a) | not)] | length' "$RUNNER_TEMP/plan.json")
           [ "$bad" = "0" ] || { echo "::error::plan holds $bad action(s) outside the allow-list"; exit 1; }
           writes=$(jq '[.[] | select(.action as $a | ["create-environment","add-branch-policy","remove-branch-policy"] | index($a))] | length' "$RUNNER_TEMP/plan.json")
           examined=$(jq '[.[].repo] | unique | length' "$RUNNER_TEMP/plan.json")
           envs=$(jq '[.[] | [.repo, (.details.environment // "")] | select(.[1] != "")] | unique | length' "$RUNNER_TEMP/plan.json")
           echo "writes=$writes" >> "$GITHUB_OUTPUT"
+          tail="."
+          compared=0
+          if [ "$REPORT_ONLY" = "true" ]; then
+            # Listed Environments the run read, from the register's list: a writer finding is not one.
+            examined=$(jq '[.[] | select(length > 0)] | length' "$RUNNER_TEMP/wanted.json")
+            envs=$(jq '[.[][]] | length' "$RUNNER_TEMP/wanted.json")
+            compared=$(jq length "$RUNNER_TEMP/writers.json")
+            diffs=$(jq '[.[] | select(.action == "drift")] | length' "$RUNNER_TEMP/plan.json")
+            widened=$(jq '[.[] | select(.details.widened == true)] | length' "$RUNNER_TEMP/plan.json")
+            unlisted=$(jq '[.[] | select(.action == "unlisted-writer")] | length' "$RUNNER_TEMP/plan.json")
+            missing=$(jq '[.[] | select(.action == "listed-writer-missing")] | length' "$RUNNER_TEMP/plan.json")
+            tail="; report_only: **$diffs** difference(s), **$widened** widened."
+            jq -r '.[] | if .action == "unlisted-writer" then "::error::\(.repo): the \(.details.kind) \(.details.writer) can push (\(.details.permission)) and is not in writers"
+              elif .action == "listed-writer-missing" then "::error::\(.repo): the \(.details.kind) \(.details.writer) is in writers and cannot push"
+              else empty end' "$RUNNER_TEMP/plan.json"
+          fi
           {
             echo "### Repos environments"
             echo
-            echo "Examined **$examined** repo(s) and **$envs** environment(s); **$writes** write action(s) in the plan."
+            echo "Examined **$examined** repo(s) and **$envs** environment(s); **$writes** write action(s) in the plan$tail"
+            if [ "$REPORT_ONLY" = "true" ]; then
+              echo
+              if [ "$compared" = "0" ]; then
+                echo "Writers: no repo carries a writers key; nothing was compared."
+              else
+                echo "Writers: compared **$compared** repo(s); **$unlisted** unlisted, **$missing** missing."
+              fi
+            fi
             echo
             echo "| repo | action | details |"
             echo "|---|---|---|"
             jq -r '.[] | "| \(.repo) | \(.action) | `\(.details | tojson | gsub("[|]"; "/"))` |"' "$RUNNER_TEMP/plan.json"
           } >> "$GITHUB_STEP_SUMMARY"
-          [ "$examined" != "0" ] || { echo "::error::no repo with an environments: key was examined"; exit 1; }
+          [ "$examined" != "0" ] || [ "$compared" != "0" ] || { echo "::error::no repo with an environments: key was examined"; exit 1; }
 
       - name: Compute write targets
         id: targets
@@ -236,7 +323,7 @@ jobs:
 
       - name: Mint App token (administration:write)
         id: app-rw
-        if: ${{ inputs.client_id != '' && steps.targets.outputs.targets != '' }}
+        if: ${{ !inputs.report_only && inputs.client_id != '' && steps.targets.outputs.targets != '' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ inputs.client_id }}
@@ -248,7 +335,7 @@ jobs:
           permission-actions: read
 
       - name: Apply the write actions in order
-        if: ${{ steps.targets.outputs.targets != '' }}
+        if: ${{ !inputs.report_only && steps.targets.outputs.targets != '' }}
         env:
           GH_TOKEN: ${{ steps.app-rw.outputs.token || secrets.github-token }}
           ORG: ${{ steps.reg.outputs.org }}
@@ -310,3 +397,16 @@ jobs:
           # the caller (env-up) lists the ones outside its own environment.
           changes=$(jq -c '[.[] | select(.action as $a | ["create-environment","add-branch-policy","remove-branch-policy"] | index($a)) | {repo: .repo, action: .action, environment: (.details.environment // "")}]' "$RUNNER_TEMP/plan.json")
           echo "changes=$changes" >> "$GITHUB_OUTPUT"
+
+      - name: Fail on a finding (report_only)
+        if: ${{ inputs.report_only }}
+        run: |
+          set -euo pipefail
+          diffs=$(jq '[.[] | select(.action == "drift")] | length' "$RUNNER_TEMP/plan.json")
+          widened=$(jq '[.[] | select(.details.widened == true)] | length' "$RUNNER_TEMP/plan.json")
+          unlisted=$(jq '[.[] | select(.action == "unlisted-writer")] | length' "$RUNNER_TEMP/plan.json")
+          missing=$(jq '[.[] | select(.action == "listed-writer-missing")] | length' "$RUNNER_TEMP/plan.json")
+          if [ $((diffs + unlisted + missing)) -gt 0 ]; then
+            echo "::error::report_only: $diffs difference(s), $widened widened; writers: $unlisted unlisted, $missing missing"
+            exit 1
+          fi

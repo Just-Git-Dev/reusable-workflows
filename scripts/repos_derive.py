@@ -59,11 +59,16 @@ def derive_deployers(reg):
     return out
 
 
+def default_branch(reg, repo):
+    """The name of `repo`'s default branch, from the register alone; `reg` None is one without `defaults`."""
+    return repos_plan.effective(reg or {}, repo, "default_branch") or "main"
+
+
 def main_only_breaks(reg, repo, rule):
     """The `(pattern, type)` pairs of `rule` that `main_only` does not allow, in the rule's order: everything but
     the default branch, as a branch. `reg` holds the Environment's entry, `repo` is that repo's entry; `reg`
     None is a register without `defaults`. The text is compared, not what a pattern matches."""
-    default = repos_plan.effective(reg or {}, repo, "default_branch") or "main"
+    default = default_branch(reg, repo)
     return [(pattern, kind) for pattern, kind in rule if (pattern, kind) != (default, "branch")]
 
 

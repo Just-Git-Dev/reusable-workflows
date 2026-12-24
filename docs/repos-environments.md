@@ -252,8 +252,8 @@ Writers: compared **1** repo(s); **1** unlisted, **1** missing.
 With no `writers` key in the register the second line is
 `Writers: no repo carries a writers key; nothing was compared.`
 
-The count of Environments is the number of listed Environments the run read, as today. The summary
-is written first. Then a last step, `Fail on a finding (report_only)`, ends the job:
+In a `report_only` run the count of Environments is the number of listed ones the run read; in any
+other run it also counts the unmanaged ones it reports, as before. The summary is written first. Then a last step, `Fail on a finding (report_only)`, ends the job:
 
 | Exit code | When |
 |---|---|
