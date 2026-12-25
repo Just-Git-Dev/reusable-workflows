@@ -142,7 +142,7 @@ jobs:
       - name: Mint App token (READ-ONLY)
         id: app-ro
         if: ${{ inputs.client-id != '' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ inputs.client-id }}
           private-key: ${{ secrets.REPO_ADMIN_APP_KEY }}
@@ -215,7 +215,7 @@ jobs:
       - name: Mint App token (actions_variables:write)
         id: app-rw
         if: ${{ inputs.client-id != '' && steps.targets.outputs.targets != '' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ inputs.client-id }}
           private-key: ${{ secrets.REPO_ADMIN_APP_KEY }}
