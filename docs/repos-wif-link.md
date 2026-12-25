@@ -2,7 +2,7 @@
 
 Feature **F5** of [repos as code](repos-register.md): link each repo to the deploy identity it may
 act as, and (added in v8.5.0) link a [test sign-in account](#test-sign-in-accounts) to one
-repository and Environment. Added in v8.8.0 (not released yet): a deployer whose service has an
+repository and Environment. Added in v8.8.0: a deployer whose service has an
 `environment` key is linked to [one Environment](#a-deployers-one-environment) instead of the whole repo. Reusable workflow `repos-wif-link.yml`; the decisions live in `scripts/repos_wif_plan.py`,
 the workflow only fetches live state and applies the plan. The register, the live-state JSON and
 the action list are defined in [repos-register.md](repos-register.md) (sections 6, 7 and 8).
@@ -82,7 +82,7 @@ run finds `in-sync` and writes nothing.
 
 ## Test sign-in accounts
 
-> Added in v8.5.0 (not released yet), only in the mode. The kind, its key and its rules:
+> Added in v8.5.0, only in the mode. The kind, its key and its rules:
 > [repos-register.md §13](repos-register.md#13-test-sign-in-accounts-test_signin).
 
 For an entry with `test_signin: {repo, environment}`, F5 is the one writer of the policy of
@@ -179,7 +179,7 @@ The step logs `add-wif-binding <account> <- <member>` for an addition and
 
 ## A deployer's one Environment
 
-> Added in v8.8.0 (not released yet), in both layouts. The keys, their rules, the check of the
+> Added in v8.8.0, in both layouts. The keys, their rules, the check of the
 > Environment and the steps for a project are in
 > [repos-register.md §14](repos-register.md#14-one-sign-in-environment-for-a-deployer-environment-main_only).
 > A register with no `environment` key gives the same plan and the same `owned.json` as before, byte
@@ -231,7 +231,10 @@ it ([the steps](repos-register.md#149-how-a-project-moves), step 5).
 - **Order** on one account: the add first, then the removals or their `drift` entries, then
   `unregistered-binding`.
 - **Mode.** The pair is planned in the mode of the repo that holds the `deploys` entry. In `report`
-  every write is a `drift`.
+  every write is a `drift`. With one register, a keyed repo in `report` never gets that far: its
+  Environment is `report` too ([row 4](repos-register.md#144-the-listed-environment-check)), so the
+  plan holds `environment-not-listed` and the run fails. Set the repo to `enforce` first; a
+  `report_only` run shows what it would write.
 
 The new plan entry (it counts as an action, so the repo gets no `in-sync`):
 
@@ -430,8 +433,8 @@ nothing to do and the job summary lists every repo examined (with the count). In
 | `project_number` | yes | | the GCP project NUMBER (digits) of `project_id`; an input, so the repo-admin SA needs no `projects.get` |
 | `register_path` | no | `repos.yaml` | register file in the caller repo |
 | `report_only` | no | `false` | added in v8.2.0: boolean; `true` reports only and fails on a finding ([§12.8](repos-register.md#128-report_only-and-the-weekly-run)) |
-| `prune` | no | `false` | added in v8.8.0 (not released yet): boolean; `true` lets the run remove a paired deployer's old sign-in lines ([above](#prune-and-environments_register_path)) |
-| `environments_register_path` | no | `''` (= `register_path`) | added in v8.8.0 (not released yet): the register F9 reads, for the check of a deployer's Environment |
+| `prune` | no | `false` | added in v8.8.0: boolean; `true` lets the run remove a paired deployer's old sign-in lines ([above](#prune-and-environments_register_path)) |
+| `environments_register_path` | no | `''` (= `register_path`) | added in v8.8.0: the register F9 reads, for the check of a deployer's Environment |
 | `environment` | no | `repo-admin` | GitHub environment holding the approval gate |
 
 ## Caller example

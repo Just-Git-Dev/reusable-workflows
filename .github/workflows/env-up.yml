@@ -141,8 +141,8 @@ concurrency:
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
-  WORKFLOW_VERSION: v8.7.0
-  WORKFLOW_SOURCE_SHA: 327aa28da055746d3c06fbf3bf6333e82ba15f51  # v8.7.0
+  WORKFLOW_VERSION: v8.8.0
+  WORKFLOW_SOURCE_SHA: 73b105af64d6c52a417b6e4fa3deedeb56ae5372  # v8.8.0
 
 defaults:
   run:
@@ -279,7 +279,7 @@ jobs:
   f9-environments:
     name: F9 environments
     needs: doctor-gcp
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@7375f5212ea053caacb74102cf476da3c0daa083  # v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@885b7662fa01e2ec2f6152a3f9379aed057414bb  # v8.8.0
     with:
       register: ${{ inputs.register_path }}
       environment: ${{ inputs.environment }}
@@ -295,7 +295,7 @@ jobs:
       id-token: write
     name: F6 service accounts
     needs: f9-environments
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-service-accounts.yml@7375f5212ea053caacb74102cf476da3c0daa083  # v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-service-accounts.yml@885b7662fa01e2ec2f6152a3f9379aed057414bb  # v8.8.0
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
@@ -310,7 +310,7 @@ jobs:
       id-token: write
     name: F5 WIF link
     needs: f6-service-accounts
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-wif-link.yml@7375f5212ea053caacb74102cf476da3c0daa083  # v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-wif-link.yml@885b7662fa01e2ec2f6152a3f9379aed057414bb  # v8.8.0
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
@@ -318,6 +318,7 @@ jobs:
       project_number: ${{ inputs.project_number }}
       pool: ${{ inputs.pool }}
       register_path: ${{ inputs.deploy_register_path || inputs.register_path }}
+      environments_register_path: ${{ inputs.register_path }}
       environment: ${{ inputs.environment }}
 
   f7-deploy-scope:
@@ -327,7 +328,7 @@ jobs:
       id-token: write
     name: F7 deploy scope
     needs: f5-wif-link
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-deploy-scope.yml@7375f5212ea053caacb74102cf476da3c0daa083  # v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-deploy-scope.yml@885b7662fa01e2ec2f6152a3f9379aed057414bb  # v8.8.0
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
@@ -343,7 +344,7 @@ jobs:
       id-token: write
     name: F8 secrets
     needs: f7-deploy-scope
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-secrets.yml@7375f5212ea053caacb74102cf476da3c0daa083  # v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-secrets.yml@885b7662fa01e2ec2f6152a3f9379aed057414bb  # v8.8.0
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.service_account }}
@@ -362,7 +363,7 @@ jobs:
     name: domain mappings
     needs: f8-secrets
     if: ${{ !failure() && !cancelled() && inputs.domain_mappings != '' }}
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/cloud-run-domain-mapping.yml@7375f5212ea053caacb74102cf476da3c0daa083  # v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/cloud-run-domain-mapping.yml@885b7662fa01e2ec2f6152a3f9379aed057414bb  # v8.8.0
     with:
       workload_identity_provider: ${{ inputs.workload_identity_provider }}
       service_account: ${{ inputs.domain_mapper_service_account }}
@@ -376,7 +377,7 @@ jobs:
     name: Turnstile
     needs: domain-mappings
     if: ${{ !failure() && !cancelled() && inputs.turnstile_widget_name != '' }}
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-turnstile.yml@7375f5212ea053caacb74102cf476da3c0daa083  # v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ensure-turnstile.yml@885b7662fa01e2ec2f6152a3f9379aed057414bb  # v8.8.0
     with:
       env: ${{ inputs.env }}
       widget_name: ${{ inputs.turnstile_widget_name }}
@@ -439,6 +440,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PROJECT_ID: ${{ inputs.project_id }}
           SA: ${{ inputs.service_account }}
+          PROJECT_NUMBER: ${{ inputs.project_number }}
+          POOL: ${{ inputs.pool }}
           REGISTER: ${{ inputs.register_path }}
           DEPLOY_REGISTER: ${{ inputs.deploy_register_path }}
           ENV_NAME: ${{ inputs.env }}

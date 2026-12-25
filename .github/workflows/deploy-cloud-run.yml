@@ -242,6 +242,13 @@ on:
         type: string
         required: false
         default: ''
+      require_environment_subject:
+        description: >-
+          Fail before the Google sign-in unless the token's subject is
+          repo:<owner>/<repo>:environment:<github_environment> (v8.8.0). The subject is printed either way.
+        type: boolean
+        required: false
+        default: false
       reuse_existing_image:
         description: >-
           With build_only (v8.2.0): if image_tag is already in the registry, use that image and do not
@@ -298,8 +305,8 @@ concurrency:
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
-  WORKFLOW_VERSION: v8.7.0
-  WORKFLOW_SOURCE_SHA: 327aa28da055746d3c06fbf3bf6333e82ba15f51  # v8.7.0
+  WORKFLOW_VERSION: v8.8.0
+  WORKFLOW_SOURCE_SHA: 73b105af64d6c52a417b6e4fa3deedeb56ae5372  # v8.8.0
 
 jobs:
   deploy:
@@ -444,6 +451,46 @@ jobs:
         # The exact commit that was checked out and built — stamped onto the service
         # so forward-only can read back "what is live" for this environment.
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # Google compares the token's `sub` with the sign-in line on the deploy account, so the job shows
+      # it (docs/deploy-cloud-run.md, "The sign-in subject is printed, and can be required"). Only that
+      # claim is printed: the token stays in shell variables, and the errors of curl and jq are dropped
+      # (jq quotes the text it failed on). The audience is one the Google provider does not accept.
+      - name: Print the sign-in subject
+        shell: bash
+        env:
+          REQUIRE: ${{ inputs.require_environment_subject }}
+          GH_ENVIRONMENT: ${{ inputs.github_environment }}
+        run: |
+          SUB="" WHY=""
+          if ANSWER="$(curl -fsS --max-time 30 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+                "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=subject-check" 2>/dev/null)"; then
+            SUB="$(printf '%s' "$ANSWER" | jq -er '.value | split(".") | select(length == 3) | .[1]
+              | gsub("-"; "+") | gsub("_"; "/") | . + ("=" * ((4 - length % 4) % 4)) | @base64d | fromjson
+              | .sub | strings | select(test("[\r\n]") | not)' 2>/dev/null)" || SUB=""
+            [ -n "$SUB" ] || WHY="GitHub's answer holds no readable sub claim"
+          else
+            WHY="the token request failed (curl exit $?)"
+          fi
+          if [ -n "$WHY" ]; then
+            if [ "$REQUIRE" = "true" ]; then
+              echo "::error::the sign-in subject could not be read: $WHY" >&2
+              exit 1
+            fi
+            echo "::warning::the sign-in subject could not be read: $WHY"
+            exit 0
+          fi
+          echo "sign-in subject: $SUB"
+          [ "$REQUIRE" = "true" ] || exit 0
+          if [ -z "$GH_ENVIRONMENT" ]; then
+            echo "::error::require_environment_subject needs github_environment: without an Environment the subject cannot name one" >&2
+            exit 1
+          fi
+          WANT="repo:$GITHUB_REPOSITORY:environment:$GH_ENVIRONMENT"
+          if [ "$SUB" != "$WANT" ]; then
+            echo "::error::the sign-in subject is $SUB, not $WANT: Google would refuse this sign-in once the whole-repo line is removed. Leave this service without the environment key (repos-register.md section 14)" >&2
+            exit 1
+          fi
 
       - name: Authenticate to GCP via WIF
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0

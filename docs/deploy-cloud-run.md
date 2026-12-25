@@ -45,7 +45,7 @@ on:
 
 jobs:
   build:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.8.0
     with:
       build_only: true
       image_tag: ${{ github.sha }}   # the promotion source
@@ -99,7 +99,7 @@ Two things this depends on, both worth confirming per repo before converting:
 | `require_existing_image` | input | `false` | **since v8.7.0.** With `reuse_existing_image`: if `image_tag` is not in the registry, stop instead of building. See [Build once, reuse on a re-run](#build-once-reuse-on-a-re-run) |
 | `release_tag` | input | `''` | **added in v8.2.0.** A second tag, `vX.Y.Z`, for the same image. Refused if it already names another one. Needs `reuse_existing_image` |
 | `github_environment` | input | `''` | **added in v8.2.0.** The GitHub Environment of the calling repo the job runs in. Empty = none, as today. **Not the same as `environment`**, which is only a label. See [Running in a GitHub Environment](#running-in-a-github-environment) |
-| `require_environment_subject` | input | `false` | **added in v8.8.0 (not released yet).** `true` = fail before the Google sign-in unless the token's subject is `repo:<owner>/<repo>:environment:<github_environment>`. The subject is printed either way. See [The sign-in subject is printed, and can be required](#the-sign-in-subject-is-printed-and-can-be-required) |
+| `require_environment_subject` | input | `false` | **added in v8.8.0.** `true` = fail before the Google sign-in unless the token's subject is `repo:<owner>/<repo>:environment:<github_environment>`. The subject is printed either way. See [The sign-in subject is printed, and can be required](#the-sign-in-subject-is-printed-and-can-be-required) |
 | `dry_run` | input | `false` | build only — **no push**, no Cloud Run mutation |
 | `build_cache` | input | `false` | restore/save the BuildKit `type=gha` layer cache. Off by default — see [Build cache](#build-cache) |
 | `docker_hub_fallback` | input | `true` | **added in v8.3.0.** If Buildx cannot be set up from Docker Hub, set it up from `mirror.gcr.io` instead, with a warning. `false` = fail as before. See [When Docker Hub is failing](#when-docker-hub-is-failing) |
@@ -190,7 +190,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.8.0
     with:
       gcp_project: <consumer-C-project-id>
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}
@@ -455,7 +455,7 @@ jobs:
       contents: read
       id-token: write
       deployments: write     # the called job asks for it on every run, so the caller must allow it
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.8.0
     with:
       build_only: true
       reuse_existing_image: true
@@ -477,7 +477,7 @@ jobs:
       contents: read
       id-token: write
       deployments: write
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.8.0
     with:
       image: asia-southeast1-docker.pkg.dev/my-project-registry/backend/api@${{ needs.build.outputs.image_digest }}
       github_environment: stage
@@ -658,7 +658,7 @@ name that nothing else has, and create the Environment first, with its rule.
 
 ### The sign-in subject is printed, and can be required
 
-> **Added in v8.8.0** (not released yet).
+> **Added in v8.8.0**.
 
 Google compares one claim of the job's token, `sub`, with the sign-in line on the deploy account.
 When that line names one Environment ([repos-register.md §14](repos-register.md#14-one-sign-in-environment-for-a-deployer-environment-main_only)),
@@ -691,6 +691,10 @@ where `<owner>/<repo>` is the calling repository:
 | another subject, for example one that holds owner and repository ids | `::error::the sign-in subject is <sub>, not repo:<owner>/<repo>:environment:<env>: Google would refuse this sign-in once the whole-repo line is removed. Leave this service without the environment key (repos-register.md section 14)` |
 | the subject cannot be read | `::error::the sign-in subject could not be read: <text>` |
 | `github_environment` is empty | `::error::require_environment_subject needs github_environment: without an Environment the subject cannot name one` |
+
+When the subject cannot be read and `github_environment` is empty too, the read is reported. `<text>`
+is one of two fixed reasons, never the tool's own output, which could quote the token:
+`the token request failed (curl exit <n>)` or `GitHub's answer holds no readable sub claim`.
 
 Default `false` = the line is printed and nothing else changes.
 

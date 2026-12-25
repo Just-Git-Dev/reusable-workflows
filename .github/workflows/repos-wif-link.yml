@@ -7,8 +7,12 @@
 # In the mode `accounts: project-owned` it also keeps the one sign-in line of each test sign-in account
 # `<d>-tester` (docs/repos-register.md section 13): one repository and one GitHub Environment.
 #
-# Never: removes a binding (one exception: a test sign-in account's own replaced or retired subject
-# line of this pool), grants any other role, creates an SA (a missing SA is an error; F6 creates SAs),
+# A deployer whose service has an `environment` key is linked to that one GitHub Environment of its repo
+# instead of the whole repo (docs/repos-register.md section 14).
+#
+# Never: removes a binding (two exceptions: a test sign-in account's own replaced or retired subject
+# line of this pool, and, only with `prune: true`, a paired deployer's old sign-in lines of its own repo
+# once the wanted one is live), grants any other role, creates an SA (a missing SA is an error; F6 creates SAs),
 # touches the pool or provider, or grants a project-level role. Bindings on a registered SA that the
 # register does not list are REPORTED (unregistered-binding), never removed.
 # Contract and action list: docs/repos-register.md. Page: docs/repos-wif-link.md.
@@ -58,6 +62,16 @@ on:
         required: false
         type: boolean
         default: false
+      prune:
+        description: 'Let this run remove the old sign-in lines of a deployer that has one Environment (its own repo only, after the new line is live). A person''s run.'
+        required: false
+        type: boolean
+        default: false
+      environments_register_path:
+        description: 'Path, in the caller repository, of the register F9 reads (its `environments` lists). Empty: register_path.'
+        required: false
+        type: string
+        default: ''
       environment:
         description: 'GitHub environment the job runs in (holds the approval gate for the repo-admin identity).'
         required: false
@@ -70,8 +84,8 @@ permissions:
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
-  WORKFLOW_VERSION: v8.7.0
-  WORKFLOW_SOURCE_SHA: 327aa28da055746d3c06fbf3bf6333e82ba15f51  # v8.7.0
+  WORKFLOW_VERSION: v8.8.0
+  WORKFLOW_SOURCE_SHA: 73b105af64d6c52a417b6e4fa3deedeb56ae5372  # v8.8.0
 
 defaults:
   run:
@@ -98,12 +112,15 @@ jobs:
           REF: ${{ github.ref }}
           REGISTER_PATH: ${{ inputs.register_path }}
           PROJECT_NUMBER: ${{ inputs.project_number }}
+          ENVIRONMENTS_REGISTER_PATH: ${{ inputs.environments_register_path }}
         run: |
           set -euo pipefail
           [ "$ENVIRONMENT" = "repo-admin" ] || { echo "::error::environment is '$ENVIRONMENT', this workflow runs only in repo-admin"; exit 1; }
           [ "$REF" = "refs/heads/main" ] || { echo "::error::ref is '$REF'; repos-as-code runs only on refs/heads/main"; exit 1; }
           [[ "$PROJECT_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::project_number must be digits only"; exit 1; }
           [[ "$REGISTER_PATH" =~ ^[A-Za-z0-9._/-]+$ && "$REGISTER_PATH" != *..* && "$REGISTER_PATH" != /* ]] || { echo "::error::register_path '$REGISTER_PATH' is not a plain relative path"; exit 1; }
+          e="${ENVIRONMENTS_REGISTER_PATH:-}"
+          [[ -z "$e" || ( "$e" =~ ^[A-Za-z0-9._/-]+$ && "$e" != *..* && "$e" != /* ) ]] || { echo "::error::environments_register_path '$e' is not a plain relative path"; exit 1; }
 
       - name: Checkout the caller (the register)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -237,6 +254,9 @@ jobs:
                       "etag": pol.get("etag"),
                       "bindings": [{"role": b["role"], "members": b.get("members", [])}
                                    for b in pol.get("bindings", [])]}}
+                  # recorded, not judged: the planner refuses it for a deployer with one Environment (section 14)
+                  if any("condition" in b for b in pol.get("bindings", [])):
+                      state["service_accounts"][sa]["conditional"] = True
           json.dump(state, open("state.json", "w"), indent=2)
           print("live state written: %d service account(s)" % len(state["service_accounts"]))
           PY
@@ -244,16 +264,20 @@ jobs:
       - name: Plan
         env:
           REPORT_ONLY: ${{ inputs.report_only }}
+          PRUNE: ${{ inputs.prune }}
+          ENVIRONMENTS_REGISTER_PATH: ${{ inputs.environments_register_path }}
         run: |
           ro=()
           if [ "$REPORT_ONLY" = "true" ]; then ro=(--report-only); fi
+          if [ "${PRUNE:-}" = "true" ]; then ro+=(--prune); fi
+          if [ -n "${ENVIRONMENTS_REGISTER_PATH:-}" ]; then ro+=(--environments-register "$ENVIRONMENTS_REGISTER_PATH"); fi
           python3 .repos-src/scripts/repos_wif_plan.py --feature wif-link \
             --register "$REGISTER" --state state.json "${ro[@]+"${ro[@]}"}" > plan.json
           echo "actions: $(jq length plan.json)"
           # The second check before writing reads the register and the live state, not the planner's output:
           # the links the register asks for, in the mode; {} without the key.
           python3 .repos-src/scripts/repos_wif_plan.py --feature wif-link \
-            --register "$REGISTER" --state state.json --owned > owned.json
+            --register "$REGISTER" --state state.json "${ro[@]+"${ro[@]}"}" --owned > owned.json
 
       - name: Report
         env:
@@ -275,12 +299,32 @@ jobs:
             echo "| repo | action | details |"
             echo "|---|---|---|"
             jq -r '.[] | "| \(.repo // "-") | \(.action) | `\(.details | tostring)` |"' plan.json
+            # the deployers with one Environment: compare `subject` with the one a deploy prints (section 14.9)
+            if [ -f owned.json ] && jq -e 'has("deployers")' owned.json >/dev/null; then
+              echo
+              echo "| deployer | subject | fact | wanted_live |"
+              echo "|---|---|---|---|"
+              jq -r '.deployers | to_entries[] | "| \(.key) | `\(.value.subject // "-")` | \(.value.fact // "-") | \(.value.wanted_live) |"' owned.json
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
           [ "$examined" != "0" ] || echo "::warning::the register lists no repos with gcp.service_accounts; nothing was examined"
           jq -r '.[] | select(.action=="unregistered-binding") | "::warning::\(.repo // "-"): \(.details.service_account) has a binding the register does not list: \(.details.role) \(.details.member)"' plan.json
 
+      - name: Fail on an Environment that is not listed
+        env:
+          ENVIRONMENTS_REGISTER: ${{ inputs.environments_register_path || inputs.register_path }}
+        run: |
+          n=$(jq '[.[] | select(.action=="environment-not-listed")] | length' plan.json)
+          [ "$n" != "0" ] || exit 0
+          jq -r --arg f "$ENVIRONMENTS_REGISTER" '.[] | select(.action=="environment-not-listed")
+            | "::error::\(.repo): Environment \(.details.environment) of \(.details.service_account) is \(.details.fact) in \($f)"' plan.json
+          echo "::error::environment-not-listed: $n deployer(s); nothing applied"
+          exit 1
+
       - name: Apply (add sign-in lines, remove a tester's old line, in order)
         if: ${{ !inputs.report_only }}
+        env:
+          PRUNE: ${{ inputs.prune }}
         run: |
           writes=$(jq '[.[] | select(.action=="add-wif-binding" or .action=="remove-wif-binding")] | length' plan.json)
           echo "write actions to apply: $writes"
@@ -310,9 +354,38 @@ jobs:
               | select(($d.member | type == "string" and startswith($p))
                   and (($l.members // []) | index($d.member) != null) | not)] | length' plan.json)
           [ "$badsign" = "0" ] || { echo "::error::refusing $badsign sign-in line(s) on a test sign-in account that are not its one subject; nothing applied"; exit 1; }
-          # The only removal: a marked tester's own subject line of this pool that the register no longer wants.
+          # A deployer of owned.json's `deployers` (one Environment): an add must be the one wanted line.
+          baddadd=$(jq --slurpfile own "$ownfile" '[.[] | select(.action=="add-wif-binding")
+              | .details as $d | $own[0].deployers[$d.service_account] as $l | select($l != null)
+              | select(($d.member | type) == "string" and $d.member == $l.wanted | not)] | length' plan.json)
+          [ "$baddadd" = "0" ] || { echo "::error::refusing $baddadd sign-in line(s) on a deployer that are not the one line the register asks for; nothing applied"; exit 1; }
+          # Its removals: only with `prune: true`, only once the wanted line is live, only a line of its own repo.
+          # Both of the account's prefixes are worked out here from the workflow's inputs: a value that only starts
+          # with the pool's prefix would match every repo's lines.
+          whole="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL}/attribute.repository/"
+          mode=false
+          if [ -f owned.json ] && jq -e 'has("links")' owned.json >/dev/null; then mode=true; fi
+          baddrm=$(jq --slurpfile own "$ownfile" --arg p "$prefix" --arg w "$whole" --arg prune "${PRUNE:-}" --argjson mode "$mode" '
+              [.[] | select(.action=="remove-wif-binding")
+              | .details as $d | $own[0].deployers[$d.service_account] as $l | select($l != null)
+              | select((
+                  $prune == "true" and $l.wanted_live == true and ($l.wanted | type) == "string"
+                  and $d.role == "roles/iam.workloadIdentityUser"
+                  and ($d.member | type) == "string" and $d.member != $l.wanted
+                  and ($l.repo | type) == "string" and ($l.repo | length) > 0
+                  and ($l.whole_repo | type) == "string" and ($l.whole_repo | startswith($w))
+                  and (($l.whole_repo | ltrimstr($w)) as $full | ($full | split("/")) as $part
+                      | ($part | length) == 2 and ($part[0] | length) > 0 and $part[1] == $l.repo
+                        and ($full | contains(":") | not)
+                        and $l.own_prefix == $p + $full + ":"
+                        and ($d.member == $l.whole_repo or ($d.member | startswith($l.own_prefix))))
+                  and (($mode | not) or $l.marked == true)
+                ) | not)] | length' plan.json)
+          [ "$baddrm" = "0" ] || { echo "::error::refusing $baddrm removal(s) of a deployer's sign-in line: a removal needs prune: true, the wanted line live, and a line of its own repo that is not the wanted one; nothing applied"; exit 1; }
+          # Any other removal: a marked tester's own subject line of this pool that the register no longer wants.
           badrm=$(jq --slurpfile own "$ownfile" --arg p "$prefix" '[.[] | select(.action=="remove-wif-binding")
-              | .details as $d | $own[0].links[$d.service_account] as $l
+              | .details as $d | select($own[0].deployers[$d.service_account] == null)
+              | $own[0].links[$d.service_account] as $l
               | select($l.tester == true and $l.marked == true and ($l.members | type) == "array"
                   and $d.role == "roles/iam.workloadIdentityUser"
                   and ($d.member | type == "string" and startswith($p))
@@ -332,6 +405,27 @@ jobs:
             fi
           fi
           [ "$writes" -gt 0 ] || exit 0
+          # The policy read around a deployer's removal. Sets `text` when it cannot be read, else `held` (yes|no):
+          # whether the wanted line is there, without a condition. No etag is a failed read, never "no line".
+          read_wanted() {
+            local pol
+            text="" held=no
+            if ! pol=$(gcloud iam service-accounts get-iam-policy "$1" --project="$PROJECT_ID" --format=json 2>policy.err); then
+              text=$(tr '\n' ' ' <policy.err)
+              text="${text:0:300}"
+              return 0
+            fi
+            if ! jq -e 'type == "object" and has("etag")' <<<"$pol" >/dev/null 2>&1; then
+              text="the answer is not a policy with an etag"
+              return 0
+            fi
+            if jq -e --arg m "$2" 'any(.bindings[]?; .role == "roles/iam.workloadIdentityUser" and (has("condition") | not)
+                and any(.members[]?; . == $m))' <<<"$pol" >/dev/null; then held=yes; fi
+          }
+          # Built before the loop: a failure inside `< <(...)` is lost, and the step would write nothing and stay green.
+          list=$(jq -c '[.[] | select(.action=="add-wif-binding" or .action=="remove-wif-binding")] as $w
+              | range($w | length) as $i | $w[$i] + {last: ([$w[$i + 1:][] | select(.action == "remove-wif-binding"
+                  and .details.service_account == $w[$i].details.service_account)] | length == 0)}' plan.json)
           # fd 3, not a pipe: gcloud would otherwise eat the loop's stdin.
           while read -r a <&3; do
             sa=$(jq -r .details.service_account <<<"$a")
@@ -349,6 +443,16 @@ jobs:
               gone=(--gone-ok)
             fi
             email="${sa}@${PROJECT_ID}.iam.gserviceaccount.com"
+            wanted=""
+            if [ "$op" = "remove" ] && [ -f owned.json ]; then
+              wanted=$(jq -r --arg sa "$sa" '.deployers[$sa].wanted // empty' owned.json)
+            fi
+            # A deployer's line goes only while the wanted one is still there, read again just before.
+            if [ -n "$wanted" ]; then
+              read_wanted "$email" "$wanted"
+              [ -z "$text" ] || { echo "::error::${email}: the policy could not be read again before a removal (${text}); nothing more is removed"; exit 1; }
+              [ "$held" = "yes" ] || { echo "::error::${email}: the wanted sign-in line is no longer live; nothing more is removed"; exit 1; }
+            fi
             if [ "$waits" = "1" ]; then
               # W1: the account is listed but not yet known to its policy (22 tries, 20 s apart)
               python3 .repos-src/scripts/repos_wait.py run --for W1 --email "$email" ${gone[@]+"${gone[@]}"} -- \
@@ -358,17 +462,30 @@ jobs:
               gcloud iam service-accounts "${op}-iam-policy-binding" "$email" \
                 --member="$mem" --role="$role" --project="$PROJECT_ID" --quiet
             fi
-          done 3< <(jq -c '.[] | select(.action=="add-wif-binding" or .action=="remove-wif-binding")' plan.json)
+            # After the last removal on the account, once more: an account left with no sign-in line is never green.
+            if [ -n "$wanted" ] && [ "$(jq -r .last <<<"$a")" = "true" ]; then
+              read_wanted "$email" "$wanted"
+              [ -z "$text" ] || { echo "::error::${email}: the policy could not be read after the last removal (${text})"; exit 1; }
+              [ "$held" = "yes" ] || { echo "::error::${email}: the wanted sign-in line is not live after the last removal; a run in enforce adds it again"; exit 1; }
+            fi
+          done 3<<<"$list"
 
       - name: Fail on a finding (report_only)
         if: ${{ inputs.report_only }}
         run: |
           diffs=$(jq '[.[] | select(.action=="drift")] | length' plan.json)
           extra=$(jq '[.[] | select(.action=="unregistered-binding")] | length' plan.json)
-          # an extra line fails the run only in the mode accounts: project-owned; the access side still checks it otherwise
+          # an extra line fails the run only in the mode accounts: project-owned; the access side still checks it
+          # otherwise, except on a deployer with one Environment (owned.json's `deployers`), which nobody else reads
           mode=$(python3 .repos-src/scripts/repos_plan.py --accounts-mode --register "$REGISTER")
           fail=$diffs
-          if [ "$mode" = "project-owned" ]; then fail=$((diffs + extra)); fi
+          if [ "$mode" = "project-owned" ]; then
+            fail=$((diffs + extra))
+          elif [ -f owned.json ]; then
+            paired=$(jq --slurpfile own owned.json '[.[] | select(.action=="unregistered-binding")
+                | select($own[0].deployers[.details.service_account] != null)] | length' plan.json)
+            fail=$((diffs + paired))
+          fi
           if [ "$fail" -gt 0 ]; then
             echo "::error::report_only: ${diffs} difference(s), ${extra} extra"
             exit 1

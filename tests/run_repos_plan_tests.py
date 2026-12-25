@@ -1501,6 +1501,198 @@ def signin_doc_example_of_section_13_passes_schema_and_validator():
     plan("register", r)
 
 
+# ---------------------------------------------------------------- one sign-in Environment (§14; rules E1-E4, 2 and 20)
+
+def open_reg(**defaults):
+    """The §12.2 register as a project outside the mode writes it: no account keys."""
+    r = mode_reg(defaults=dict({"mode": "enforce"}, **defaults))
+    del r["service_accounts"]
+    for repo in r["repos"]:
+        for dep in repo["deploys"]:
+            dep.pop("also_deployed_by", None)
+            dep.pop("invokers", None)
+    return r
+
+
+def both_layouts():
+    """Fresh registers, one without the mode and one in it, valid before the caller changes them."""
+    return (("open", open_reg()), ("mode", mode_reg()))
+
+
+def env_line(where, shown, who="register"):
+    return f"error: {who}: {where}.environment holds {shown}: want the name of a GitHub Environment"
+
+
+def e2_line(i, a, j, b, d="ledger-worker"):
+    return (f"error: {d}: deploys[{i}].environment holds {a}, but deploys[{j}] says {b} for the same service {d}: "
+            f"{d}-deployer signs in from one Environment")
+
+
+def regions(register, *values):
+    """ledger-worker listed once per value, in that many regions; None is an entry without the key."""
+    base = register["repos"][1]["deploys"][0]
+    out = []
+    for n, v in enumerate(values):
+        dep = dict(base, region=f"europe-west{n + 1}")
+        if v is not None:
+            dep["environment"] = v
+        out.append(dep)
+    register["repos"][1]["deploys"] = out
+    return register
+
+
+@case
+def environment_key_accepted_outside_the_mode():
+    import jsonschema
+    r = open_reg(environment="stage")
+    r["repos"][0]["deploys"][0]["environment"] = "prod"
+    r["repos"][0]["environments"] = [{"name": "prod", "branches": ["main"], "main_only": True}]
+    assert mode_errors(r) == []
+    plan("register", r)
+    d = _schema()["$defs"]
+    ref = {"$ref": "#/$defs/envName"}
+    assert d["defaults"]["properties"].get("environment") == ref, "schema: defaults.environment"
+    assert d["deploy"]["oneOf"][0]["properties"].get("environment") == ref, "schema: cloud_run environment"
+    assert d["environment"]["properties"].get("main_only") == {"type": "boolean"}, "schema: main_only"
+    v = jsonschema.Draft202012Validator(_schema())
+    assert not list(v.iter_errors(r))
+    r["repos"][0]["environments"][0]["main_only"] = "yes"
+    err = refused("register", r, who="payments-api")
+    assert "repos.0.environments.0.main_only: 'yes' is not of type 'boolean'" in err, err
+
+
+@case
+def other_new_keys_still_refused_outside_the_mode():
+    values = {"also_deployed_by": ["shared-releaser"], "invokers": ["shared-releaser"],
+              "test_signin": {"repo": "project", "environment": "e2e"}}
+    for key, val in values.items():
+        r = open_reg()
+        r["repos"][0]["deploys"][0][key] = val
+        expect_lines(r, f"error: payments-api: deploys[0].{key} needs defaults.accounts: project-owned")
+    r = open_reg()
+    r["repos"][0]["writers"] = ["alice"]
+    expect_lines(r, "error: payments-api: writers needs defaults.accounts: project-owned")
+    refused("register", r, who="payments-api")
+    r["defaults"]["accounts"] = "other"                                       # rule 1 broken: rule 2 not judged
+    expect_lines(r, "error: register: defaults.accounts must be project-owned (omit the key for the default layout)")
+
+
+@case
+def environment_rules_run_before_the_early_return():
+    r = open_reg(environment="my stage")
+    line = env_line("defaults", '"my stage"')
+    expect_lines(r, line)
+    assert refused("register", r).splitlines() == [line]
+    wif = ROOT / "scripts" / "repos_wif_plan.py"
+    p = subprocess.run([sys.executable, str(wif), "--feature", "wif-link", "--register", str(_write(r, ".yaml")),
+                        "--state", str(_write({}, ".json"))], capture_output=True, text=True, timeout=60)
+    assert p.returncode == 1 and p.stdout == "" and p.stderr.splitlines() == [line], (p.returncode, p.stderr)
+    # their lines come after rule 2's, in the order E1, E4, E2, E3
+    r = regions(open_reg(), "stage", "prod")
+    r["repos"][0]["deploys"][0]["environment"] = "e" * 100
+    r["repos"][0]["deploys"].append({"gke": {"cluster": "a/b", "namespace": "ns", "workload": "w"},
+                                     "environment": "stage"})
+    r["defaults"]["environment"] = "-x"
+    r["repos"][1]["writers"] = []
+    over = len("repo:Example-Org/payments-api:environment:") + 100
+    tail = [env_line("defaults", '"-x"'),
+            "error: payments-api: deploys[1].environment belongs to a cloud_run entry",
+            e2_line(1, "prod", 0, "stage"),
+            f"error: payments-api: the sign-in subject is {over} bytes, Google allows 127: "
+            "shorten the Environment name"]
+    expect_lines(r, "error: ledger-worker: writers needs defaults.accounts: project-owned", *tail)
+    # in the mode they come before rule 3's
+    r = mode_reg()
+    r["repos"][0]["deploys"].append({"gke": {"cluster": "a/b", "namespace": "ns", "workload": "w"},
+                                     "environment": "my stage", "invokers": ["shared-releaser"]})
+    expect_lines(r, env_line("deploys[1]", '"my stage"', "payments-api"),
+                 "error: payments-api: deploys[1].environment belongs to a cloud_run entry",
+                 "error: payments-api: deploys[1].invokers belongs to a cloud_run entry")
+
+
+@case
+def environment_pattern_rule():
+    bad = (("my stage", '"my stage"'), ("", '""'), (None, "null"), (5, "5"), (["stage"], '["stage"]'),
+           ("-stage", '"-stage"'), ("stage\n", '"stage\\n"'), ("e" * 101, '"' + "e" * 101 + '"'))
+    for val, shown in bad:
+        for layout, r in both_layouts():
+            r["defaults"]["environment"] = val
+            expect_lines(r, env_line("defaults", shown))
+        for layout, r in both_layouts():
+            r["repos"][0]["deploys"][0]["environment"] = val
+            expect_lines(r, env_line("deploys[0]", shown, "payments-api"))
+    for good in ("stage", "Stage.e2e_1-x", "9"):
+        for layout, r in both_layouts():
+            r["defaults"]["environment"] = good
+            r["repos"][0]["deploys"][0]["environment"] = good
+            assert mode_errors(r) == [], (layout, good)
+    # E4: the key on an entry without cloud_run
+    for layout, r in both_layouts():
+        r["repos"][1]["deploys"].append({"gke": {"cluster": "a/b", "namespace": "ns", "workload": "w"},
+                                         "environment": "stage"})
+        expect_lines(r, "error: ledger-worker: deploys[1].environment belongs to a cloud_run entry")
+
+
+@case
+def two_entries_one_service_different_environment_refused():
+    for layout, r in both_layouts():
+        expect_lines(regions(r, "stage", "prod"), e2_line(1, "prod", 0, "stage"))
+    for layout, r in both_layouts():
+        expect_lines(regions(r, None, "stage", "prod", "stage", "qa"),
+                     e2_line(2, "prod", 1, "stage"), e2_line(4, "qa", 1, "stage"))
+    for values in (("stage", "stage"), (None, "stage"), ("stage", None)):
+        for layout, r in both_layouts():
+            r["defaults"]["environment"] = "prod"
+            assert mode_errors(regions(r, *values)) == [], (layout, values)
+    # one mistake gives one line: a name E1 refuses is not looked at again
+    for layout, r in both_layouts():
+        expect_lines(regions(r, "my stage", "prod"), env_line("deploys[0]", '"my stage"', "ledger-worker"))
+
+
+@case
+def deployer_subject_over_127_bytes_refused():
+    fits = "e" * (127 - len("repo:Example-Org/payments-api:environment:"))
+    line = ("error: payments-api: the sign-in subject is 128 bytes, Google allows 127: "
+            "shorten the Environment name")
+    for layout, r in both_layouts():
+        r["repos"][0]["deploys"][0]["environment"] = fits
+        assert mode_errors(r) == [], (layout, mode_errors(r))
+        r["repos"][0]["deploys"][0]["environment"] = fits + "e"
+        expect_lines(r, line)
+    # the resolved default, once per service, linked or not
+    r = open_reg(environment=fits + "e")
+    r["repos"] = r["repos"][:1]
+    del r["repos"][0]["gcp"]
+    r["repos"][0]["deploys"].append({"cloud_run": "payments-api", "region": "us-central1"})
+    expect_lines(r, line)
+    r["repos"][0]["deploys"][1]["environment"] = "stage"                      # the service no longer uses the default
+    assert mode_errors(r) == [], mode_errors(r)
+
+
+@case
+def writers_item_form():
+    def with_writers(value):
+        r = mode_reg()
+        r["repos"][0]["writers"] = value
+        return r
+
+    def line(shown):
+        return (f"error: payments-api: writers holds {shown}: want a list of unique GitHub logins and "
+                "<org>/<team-slug> teams")
+    for good in (["alice"], ["alice", "Example-Org/platform"], ["a", "Example-Org/p.q_r-1"], []):
+        assert mode_errors(with_writers(good)) == [], (good, mode_errors(with_writers(good)))
+    plan("register", with_writers(["alice", "Example-Org/platform"]))
+    for val, shown in ((["alice", "Alice"], '"Alice"'),
+                       (["Example-Org/platform", "Example-Org/platform"], '"Example-Org/platform"'),
+                       (["Other-Org/platform"], '"Other-Org/platform"'),
+                       (["Example-Org/Platform"], '"Example-Org/Platform"'),
+                       (["Example-Org/"], '"Example-Org/"'),
+                       (["-alice"], '"-alice"'), (["alice\n"], '"alice\\n"'), (["a" * 40], '"' + "a" * 40 + '"'),
+                       ([None], "null"), ([7, "alice"], "7"),
+                       ("alice", '"alice"'), (None, "null"), ({"a": 1}, '{"a": 1}')):
+        expect_lines(with_writers(val), line(shown))
+
+
 # ---------------------------------------------------------------- runner
 
 def main():

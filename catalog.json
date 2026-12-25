@@ -2614,6 +2614,12 @@
           "required": false,
           "type": "string"
         },
+        "require_environment_subject": {
+          "default": false,
+          "description": "Fail before the Google sign-in unless the token's subject is repo:<owner>/<repo>:environment:<github_environment> (v8.8.0). The subject is printed either way.",
+          "required": false,
+          "type": "boolean"
+        },
         "require_existing_image": {
           "default": false,
           "description": "With reuse_existing_image: if image_tag is not in the registry, stop instead of building. For a run that must never build, such as a release deploy.",
@@ -5181,6 +5187,12 @@
           "description": "Path of the register in the caller repo (a plain relative path)",
           "required": false,
           "type": "string"
+        },
+        "report_only": {
+          "default": false,
+          "description": "Read only: write nothing, compare the writers key with GitHub, and fail on a finding",
+          "required": false,
+          "type": "boolean"
         }
       },
       "jobs": {
@@ -5459,6 +5471,12 @@
           "required": false,
           "type": "string"
         },
+        "environments_register_path": {
+          "default": "",
+          "description": "Path, in the caller repository, of the register F9 reads (its `environments` lists). Empty: register_path.",
+          "required": false,
+          "type": "string"
+        },
         "pool": {
           "default": null,
           "description": "Id of the org-level workload identity pool the repo principalSets live in.",
@@ -5476,6 +5494,12 @@
           "description": "GCP project NUMBER (digits) of project_id, used in the principalSet; an input so the repo-admin SA needs no projects.get.",
           "required": true,
           "type": "string"
+        },
+        "prune": {
+          "default": false,
+          "description": "Let this run remove the old sign-in lines of a deployer that has one Environment (its own repo only, after the new line is live). A person's run.",
+          "required": false,
+          "type": "boolean"
         },
         "register_path": {
           "default": "repos.yaml",

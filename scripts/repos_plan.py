@@ -194,6 +194,7 @@ ACCOUNT_RE = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")    # the saName pattern
 ACCOUNT_KEYS = ("also_deployed_by", "invokers")              # lists of account names: rules 2-5, 11 and 18; F7 reads them
 MODE_ENTRY_KEYS = ACCOUNT_KEYS + ("test_signin",)           # every deploys key that needs the mode: rules 2 and 3
 ENVIRONMENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")   # the schema's envName; fullmatch
+TEAM_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,99}")     # a team in `writers`; fullmatch
 SUBJECT_LIMIT_BYTES = 127                                   # Google's limit for a workload identity subject
 PUBLIC_WORDS = ("allUsers", "allAuthenticatedUsers")
 DESCRIPTION_LIMIT_BYTES = 240                               # Google allows 256; the 16-byte marker takes the rest
@@ -259,6 +260,103 @@ def _signin_shape(value):
     return set(value) - {"retire"} == {"repo", "environment"} and repo is not None and env is not None, repo, env
 
 
+def _subject_error(who, org, repo, env):
+    """Rule 16 and E3: the error line when the sign-in subject is over Google's limit, else None."""
+    n = _nbytes(f"repo:{org}/{repo}:environment:{env}")
+    if n <= SUBJECT_LIMIT_BYTES:
+        return None
+    return err(who, f"the sign-in subject is {n} bytes, Google allows {SUBJECT_LIMIT_BYTES}: "
+                    "shorten the Environment name")
+
+
+def _is_environment(value):
+    return isinstance(value, str) and ENVIRONMENT_RE.fullmatch(value) is not None
+
+
+def service_environments(reg):
+    """{d: (repo, value)} of every cloud_run service, in register order (§14.1): the value of the first entry of
+    the service that carries a well-formed `environment`, else `defaults.environment`, else None. A service
+    whose entries carry only malformed values resolves to None, never to the default."""
+    defaults = reg.get("defaults") if isinstance(reg, dict) else None
+    default = defaults.get("environment") if isinstance(defaults, dict) else None
+    found = {}
+    for who, _i, dep in _deploy_entries(reg):
+        d = dep.get("cloud_run")
+        if not isinstance(d, str):
+            continue
+        item = found.setdefault(d, [who, False, None])
+        if "environment" in dep:
+            item[1] = True
+            if item[2] is None and _is_environment(dep["environment"]):
+                item[2] = dep["environment"]
+    fallback = default if _is_environment(default) else None
+    return {d: (who, value if keyed else fallback) for d, (who, keyed, value) in found.items()}
+
+
+def _environment_errors(reg, entries):
+    """Rules E1, E4, E2, E3 (§14.2), in that order, in both layouts."""
+    errs = []
+    want = "want the name of a GitHub Environment"
+    defaults = reg.get("defaults")
+    if isinstance(defaults, dict) and "environment" in defaults and not _is_environment(defaults["environment"]):
+        errs.append(err("register", f"defaults.environment holds {_json(defaults['environment'])}: {want}"))
+    keyed = [(who, i, dep) for who, i, dep in entries if "environment" in dep]
+    for who, i, dep in keyed:                                                   # E1
+        if not _is_environment(dep["environment"]):
+            errs.append(err(who, f"deploys[{i}].environment holds {_json(dep['environment'])}: {want}"))
+    for who, i, dep in keyed:                                                   # E4
+        if not isinstance(dep.get("cloud_run"), str):
+            errs.append(err(who, f"deploys[{i}].environment belongs to a cloud_run entry"))
+    first = {}
+    for who, i, dep in keyed:                                                   # E2
+        d, env = dep.get("cloud_run"), dep["environment"]
+        if not isinstance(d, str) or not _is_environment(env):
+            continue
+        j, other = first.setdefault(d, (i, env))
+        if env != other:
+            errs.append(err(who, f"deploys[{i}].environment holds {env}, but deploys[{j}] says {other} for the "
+                                 f"same service {d}: {d}-deployer signs in from one Environment"))
+    org = reg.get("org")
+    for who, env in service_environments(reg).values():                         # E3
+        if isinstance(org, str) and env is not None:
+            line = _subject_error(who, org, who, env)
+            if line:
+                errs.append(line)
+    return errs
+
+
+def _keys_without_the_mode(reg):
+    """Rule 2 over the register, in register order: the repo-level `writers` and the keys of a deploys entry."""
+    errs = []
+    repos = reg.get("repos")
+    for r in repos if isinstance(repos, list) else []:
+        if not isinstance(r, dict) or not isinstance(r.get("name"), str):
+            continue
+        if "writers" in r:
+            errs.append(err(r["name"], "writers needs defaults.accounts: project-owned"))
+        for who, i, dep in _deploy_entries({"repos": [r]}):
+            errs.extend(err(who, f"deploys[{i}].{key} needs defaults.accounts: project-owned")
+                        for key in dep if key in MODE_ENTRY_KEYS)
+    return errs
+
+
+def _bad_writers(value, org):
+    """(False, None) when `value` is a list of unique logins and `<org>/<team-slug>` teams, else (True, the thing
+    to print). Two items that differ only in letter case are a repeat."""
+    if not isinstance(value, list):
+        return True, value
+    seen = set()
+    for item in value:
+        if not isinstance(item, str):
+            return True, item
+        owner, slash, slug = item.partition("/")
+        ok = owner == org and TEAM_SLUG_RE.fullmatch(slug) if slash else ORG_RE.fullmatch(item)
+        if not ok or item.lower() in seen:
+            return True, item
+        seen.add(item.lower())
+    return False, None
+
+
 def _signin_errors(reg, signins):
     """Rules 12-16 over (repo name, index, entry, test_signin value), one rule after the other. Rules 13, 15
     and 16 need `<d>`, so they skip an entry without cloud_run."""
@@ -284,15 +382,14 @@ def _signin_errors(reg, signins):
     for who, _i, _dep, ts, _d in services:                                      # rule 16
         _ok, repo, env = _signin_shape(ts)
         if isinstance(org, str) and repo is not None and env is not None:
-            n = _nbytes(f"repo:{org}/{repo}:environment:{env}")
-            if n > SUBJECT_LIMIT_BYTES:
-                errs.append(err(who, f"the sign-in subject is {n} bytes, Google allows {SUBJECT_LIMIT_BYTES}: "
-                                     "shorten the Environment name"))
+            line = _subject_error(who, org, repo, env)
+            if line:
+                errs.append(line)
     return errs
 
 
 def validate_accounts_mode(reg):
-    """Rules 1-19 of docs/repos-register.md section 12.2. Raises PlanError listing every broken rule, in the
+    """Rules 1-20 of docs/repos-register.md section 12.2 and E1-E4 of section 14.2. Raises PlanError listing every broken rule, in the
     table's order and, within a rule, in register order. A part with the wrong shape is skipped here."""
     if not isinstance(reg, dict):
         return
@@ -304,10 +401,8 @@ def validate_accounts_mode(reg):
     on = accounts_mode(reg)
     entries = list(_deploy_entries(reg))
     if not on and not rule1:                                                    # rule 2
-        for who, i, dep in entries:
-            for key in dep:
-                if key in MODE_ENTRY_KEYS:
-                    errs.append(err(who, f"deploys[{i}].{key} needs defaults.accounts: project-owned"))
+        errs.extend(_keys_without_the_mode(reg))
+    errs.extend(_environment_errors(reg, entries))                              # E1-E4, in both layouts
     if not on:
         if errs:
             raise PlanError(errs)
@@ -399,6 +494,12 @@ def validate_accounts_mode(reg):
                                  "already has: keep the key on one entry"))
         else:
             first[d] = i
+    for r in repos if isinstance(repos, list) else []:                          # rule 20
+        if isinstance(r, dict) and isinstance(r.get("name"), str) and "writers" in r:
+            broken, bad = _bad_writers(r["writers"], reg.get("org"))
+            if broken:
+                errs.append(err(r["name"], f"writers holds {_json(bad)}: want a list of unique GitHub logins and "
+                                           "<org>/<team-slug> teams"))
     if errs:
         raise PlanError(errs)
 

@@ -26,26 +26,27 @@ wanted() {
   case "$LIVE_TESTERS" in *" $1 "*) printf ' %s' "$1-tester" ;; esac
 }
 
-# wide_texts <kind>:<name> <d>: the words of a rule that names nothing, for the caller and for the register
+# wide_texts <kind>:<name> <account>: the words of a rule that names nothing, for the caller and for the register
 wide_texts() {
   WIDE_KIND="${1%%:*}"; WIDE_NAME="${1#*:}"
   WIDE_KINDS=tags; [ "$WIDE_KIND" = tag ] || WIDE_KINDS=branches
-  WIDE_FOUND="$WIDE_KIND rule \`$WIDE_NAME\`, which names no $WIDE_KIND (only *, ? and /): any $WIDE_KIND of that shape could sign in as $2-tester"
+  WIDE_FOUND="$WIDE_KIND rule \`$WIDE_NAME\`, which names no $WIDE_KIND (only *, ? and /): any $WIDE_KIND of that shape could sign in as $2"
 }
 
 # V6, a pair of the caller's own repo: the Environment exists and has a named branch or tag rule, read with
 # GITHUB_TOKEN. Anything but a readable answer, or the 404 of the Environment itself, is CANNOT-VERIFY.
+# <account> is the one that signs in from it. On return PROBE_OUT holds the list of the live rules.
 check_caller_environment() {
-  local d="$1" repo="$2" env="$3" what fix none none_fix wide
+  local account="$1" repo="$2" env="$3" what fix none none_fix wide
   what="Environment $env on $ORG/$repo"
   fix="the verdict reads it with GITHUB_TOKEN, as check A3 does: see that the caller grants actions: read, then re-run env-up"
-  none="$repo: Environment $env has no branch or tag rule: any branch could sign in as $d-tester"
+  none="$repo: Environment $env has no branch or tag rule: any branch could sign in as $account"
   none_fix="add a branch or tag rule to Environment $env of $ORG/$repo, then re-run env-up"
   probe gh api "repos/$ORG/$repo/environments/$env"
   # shellcheck disable=SC2153
   if [ "$PROBE_RC" -ne 0 ]; then
     if printf '%s' "$PROBE_ERR" | /usr/bin/grep -q 'HTTP 404'; then
-      fail V6 "$repo: Environment $env does not exist: a job that names it would create it with no rule, and any branch could sign in as $d-tester" \
+      fail V6 "$repo: Environment $env does not exist: a job that names it would create it with no rule, and any branch could sign in as $account" \
         "create Environment $env on $ORG/$repo with a branch or tag rule, then re-run env-up"
     fi
     cannot_verify V6 "$what" "$fix"
@@ -67,8 +68,105 @@ check_caller_environment() {
   printf '%s' "$PROBE_OUT" | jq -e '.branch_policies | length > 0' > /dev/null || fail V6 "$none" "$none_fix"
   # a name of only `*`, `?` and `/` picks refs by their shape alone, so it names none; branch or tag alike
   wide="$(printf '%s' "$PROBE_OUT" | jq -r 'first(.branch_policies[] | select(.name | test("\\A[*?/]+\\z")) | (if .type == "tag" then "tag:" else "branch:" end) + .name) // empty')"
-  [ -z "$wide" ] || { wide_texts "$wide" "$d"; fail V6 "$repo: Environment $env has the $WIDE_FOUND" \
+  [ -z "$wide" ] || { wide_texts "$wide" "$account"; fail V6 "$repo: Environment $env has the $WIDE_FOUND" \
     "replace the $WIDE_KIND rule \`$WIDE_NAME\` of Environment $env of $ORG/$repo with the $WIDE_KINDS that may sign in, then re-run env-up"; }
+}
+
+# V6, what the register F9 read says about a pair: one text per outcome, for a tester and for a deployer.
+fail_other_org() {
+  fail V6 "$1: Environment $2: $REGISTER is for the org $F9_ORG, not $ORG: what it lists says nothing about $ORG/$1" \
+    "point register_path at a register of $ORG that lists $2 under environments of $1, then re-run env-up"
+}
+fail_not_listed() {
+  fail V6 "$1: Environment $2 is not in $REGISTER: list it there, so that its rule is written and read" \
+    "add $2 under environments of $1 in $REGISTER, with branches or tags, then re-run env-up"
+}
+fail_report() {
+  fail V6 "$1: Environment $2 is listed in $REGISTER, but $1 is in report there: F9 wrote no rule in this run" \
+    "switch $1 to enforce by a register PR (repos-register.md section 4), then re-run env-up"
+}
+# fail_wide <repo> <environment> <kind>:<name> <account>
+fail_wide() {
+  wide_texts "$3" "$4"
+  fail V6 "$1: Environment $2 is listed in $REGISTER with the $WIDE_FOUND" \
+    "replace \`$WIDE_NAME\` under $WIDE_KINDS of $2 of $1 in $REGISTER with the $WIDE_KINDS that may sign in, then re-run env-up: F9 removes the old rule"
+}
+
+# V6, step 3 of a deployer pair: its own policy, the sign-in lines of this pool only. Sets STATE to L (limited),
+# P (a line of its repo waits for the prune) or A (another line, which no prune removes); fails without its line.
+judge_deployer_policy() {
+  local d="$1" repo="$2" env="$3" pool subjects
+  probe_sa "$P" "${d}-deployer@${P}.${DOM}" gcloud iam service-accounts get-iam-policy "${d}-deployer@${P}.${DOM}" --project "$P" --format=json
+  [ "$PROBE_RC" -eq 0 ] || cannot_verify V6 "the policy of \`${d}-deployer\`" "read the f5 job log, then re-run env-up"
+  pool="//iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL}/"
+  subjects="principal:${pool}subject/repo:${ORG}/${repo}:"
+  STATE="$(printf '%s' "$PROBE_OUT" | jq -r --arg pool "$pool" --arg own "$subjects" \
+    --arg want "${subjects}environment:${env}" --arg whole "principalSet:${pool}attribute.repository/${ORG}/${repo}" '
+      [.bindings[]? | select(.role == "roles/iam.workloadIdentityUser") | .members[]?
+        | select(startswith("principal:" + $pool) or startswith("principalSet:" + $pool))] as $lines
+      | ($lines - [$want]) as $rest
+      | if ($lines | index([$want])) == null then "none"
+        elif any($rest[]; startswith($own) or . == $whole) then "P"
+        elif ($rest | length) > 0 then "A"
+        else "L" end')" \
+    || { PROBE_ERR="the answer is not a policy"; cannot_verify V6 "the policy of \`${d}-deployer\`" "read the f5 job log, then re-run env-up"; }
+  [ "$STATE" != none ] \
+    || fail V6 "${d}-deployer has no sign-in line for Environment $env of $ORG/$repo" "F5 did not write it: read the f5 job log, then re-run env-up"
+}
+
+# V6, every deployer pair, in both layouts (docs/env-up.md "The deployer's Environment check"). A keyless or
+# unlinked deployer is only counted. Prints the count line into COUNT_LINE.
+check_deployers() {
+  local d repo env linked outcome main_only tags detail kind default name live
+  local limited=0 waiting=0 another=0 open=0 unlinked=0 tagged=0
+  while read -r d repo env linked outcome main_only tags detail; do
+    [ -n "$d" ] || continue
+    if [ "$env" = - ]; then
+      [ "$linked" != 1 ] || open=$((open + 1))
+      continue
+    fi
+    if [ "$linked" != 1 ]; then unlinked=$((unlinked + 1)); continue; fi
+    case "$outcome" in
+      ok) ;;
+      other-org) fail_other_org "$repo" "$env" ;;
+      repo-absent | not-listed) fail_not_listed "$repo" "$env" ;;
+      report) fail_report "$repo" "$env" ;;
+      match-all) fail_wide "$repo" "$env" "$detail" "$d-deployer" ;;
+      tag-rule)
+        read -r kind default name <<< "$detail"
+        fail V6 "$repo: Environment $env is main_only in $REGISTER, but lists the $kind rule \`$name\`: only the default branch $default may sign in as $d-deployer" \
+          "remove \`$name\` under $([ "$kind" = tag ] && echo tags || echo branches) of $env of $repo in $REGISTER, then re-run env-up" ;;
+      no-rule)
+        fail V6 "$repo: the environments list of $repo is refused in $REGISTER: $detail: no rule of it can be trusted, and any branch could sign in as $d-deployer" \
+          "correct environments of $repo in $REGISTER, then re-run env-up" ;;
+      *) fail V6 "$repo: Environment $env: CANNOT-VERIFY (unknown outcome $outcome)" "read this job log, then re-run env-up" ;;
+    esac
+    if [ "$ORG/$repo" = "${GITHUB_REPOSITORY:-}" ]; then
+      check_caller_environment "$d-deployer" "$repo" "$env"
+      # a live tag rule is what admits a tag here, whatever the register lists
+      tags=0
+      printf '%s' "$PROBE_OUT" | jq -e 'any(.branch_policies[]; .type == "tag")' > /dev/null && tags=1
+      if [ "$main_only" = 1 ]; then
+        live="$(printf '%s' "$PROBE_OUT" | python3 "$HERE/register_facts.py" live-rule "$REGISTER" "$repo")"
+        if [ -n "$live" ]; then
+          read -r kind default name <<< "$live"
+          fail V6 "$repo: Environment $env is main_only in $REGISTER, but its live rule holds the $kind rule \`$name\`: only the default branch $default may sign in as $d-deployer" \
+            "remove the $kind rule \`$name\` from Environment $env of $ORG/$repo, then re-run env-up"
+        fi
+      fi
+    fi
+    [ -n "${PROJECT_NUMBER:-}" ] && [ -n "${POOL:-}" ] \
+      || { PROBE_ERR="PROJECT_NUMBER or POOL arrived empty (the verdict step needs them in its env)"; cannot_verify V6 "the policy of \`${d}-deployer\`" "read the f5 job log, then re-run env-up"; }
+    judge_deployer_policy "$d" "$repo" "$env"
+    case "$STATE" in
+      L) limited=$((limited + 1)) ;;
+      P) waiting=$((waiting + 1)) ;;
+      A) another=$((another + 1)) ;;
+    esac
+    [ "$tags" != 1 ] || tagged=$((tagged + 1))
+  done <<< "$DEPLOYERS"
+  COUNT_LINE="verdict: $((limited + waiting + another + open + unlinked)) deployer(s): $limited limited, $waiting waiting for the prune, $another with another sign-in line, $open open, $unlinked key without a link, $tagged with a tag rule"
+  echo "$COUNT_LINE"
 }
 
 # V1 and V2 in the mode: one shared count of rounds (22, from `repos_wait.py numbers`); each round reads the account
@@ -203,32 +301,30 @@ OUTSIDE="$(printf '%s' "$CH" | jq -r --arg e "$E" '.[] | select(.environment != 
 
 # V6: every live `test_signin` pair, in register order. Another repo than the caller cannot be read with
 # GITHUB_TOKEN: its pair must be listed, and in enforce, in the register F9 read, so that F9 wrote its rule.
+ORG="$(python3 "$HERE/register_facts.py" org "${DEPLOY_REGISTER:-$REGISTER}")"
+F9_ORG="$(python3 "$HERE/register_facts.py" org "$REGISTER")"
 if [ -n "$PAIRS" ]; then
-  ORG="$(python3 "$HERE/register_facts.py" org "${DEPLOY_REGISTER:-$REGISTER}")"
-  F9_ORG="$(python3 "$HERE/register_facts.py" org "$REGISTER")"
   checked=0; retired=0
   while read -r d repo env state listed mode wide; do
     if [ "$state" = retired ]; then retired=$((retired + 1)); continue; fi
     if [ "$ORG/$repo" = "${GITHUB_REPOSITORY:-}" ]; then
-      check_caller_environment "$d" "$repo" "$env"
+      check_caller_environment "$d-tester" "$repo" "$env"
     elif [ "$F9_ORG" != "$ORG" ]; then
-      fail V6 "$repo: Environment $env: $REGISTER is for the org $F9_ORG, not $ORG: what it lists says nothing about $ORG/$repo" \
-        "point register_path at a register of $ORG that lists $env under environments of $repo, then re-run env-up"
+      fail_other_org "$repo" "$env"
     elif [ "$listed" != 1 ]; then
-      fail V6 "$repo: Environment $env is not in $REGISTER: list it there, so that its rule is written and read" \
-        "add $env under environments of $repo in $REGISTER, with branches or tags, then re-run env-up"
+      fail_not_listed "$repo" "$env"
     elif [ "$mode" != enforce ]; then
-      fail V6 "$repo: Environment $env is listed in $REGISTER, but $repo is in report there: F9 wrote no rule in this run" \
-        "switch $repo to enforce by a register PR (repos-register.md section 4), then re-run env-up"
+      fail_report "$repo" "$env"
     elif [ "$wide" != - ]; then
-      wide_texts "$wide" "$d"
-      fail V6 "$repo: Environment $env is listed in $REGISTER with the $WIDE_FOUND" \
-        "replace \`$WIDE_NAME\` under $WIDE_KINDS of $env of $repo in $REGISTER with the $WIDE_KINDS that may sign in, then re-run env-up: F9 removes the old rule"
+      fail_wide "$repo" "$env" "$wide" "$d-tester"
     fi
     checked=$((checked + 1))
   done <<< "$PAIRS"
   echo "verdict: $checked test sign-in Environment(s) checked, $retired retired pair(s) not read"
 fi
+
+DEPLOYERS="$(python3 "$HERE/register_facts.py" deployer-signin "${DEPLOY_REGISTER:-$REGISTER}" "$REGISTER")"
+check_deployers
 
 if [ "$MODE" = project-owned ]; then
   echo "verdict: every account, act-as line, service and secret is present in $P"
@@ -240,6 +336,7 @@ echo "$NEXT"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
     echo "### env-up verdict"; echo "all present in $P"; echo
+    echo "$COUNT_LINE"; echo
     if [ -n "$OUTSIDE" ]; then
       echo "#### Changes outside the target environment (F9)"; echo; echo "$OUTSIDE"
     else

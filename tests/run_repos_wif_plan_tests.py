@@ -345,7 +345,11 @@ if [ "$3" = "list" ]; then
   cat "$STUB_DIR/list.json"
 elif [ "$3" = "get-iam-policy" ]; then
   n="${4%%@*}"
-  if [ -f "$STUB_DIR/pol-$n.json" ]; then cat "$STUB_DIR/pol-$n.json"; else echo '{"etag": "e"}'; fi
+  k=$(( $(cat "$STUB_DIR/reads" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$STUB_DIR/reads"
+  if [ -f "$STUB_DIR/read-$k" ]; then
+    if [ "$(cat "$STUB_DIR/read-$k")" = "FAIL" ]; then echo "ERROR: PERMISSION_DENIED: no" >&2; exit 1; fi
+    cat "$STUB_DIR/read-$k"
+  elif [ -f "$STUB_DIR/pol-$n.json" ]; then cat "$STUB_DIR/pol-$n.json"; else echo '{"etag": "e"}'; fi
 elif [ -n "${WRITE_FAIL:-}" ]; then
   echo "$WRITE_FAIL" >&2; exit 1
 fi
@@ -355,10 +359,11 @@ exit 0
 
 def step_body(prefix):
     steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["wif-link"]["steps"]
-    return next(s["run"] for s in steps if s.get("name", "").startswith(prefix))
+    return next((s["run"] for s in steps if s.get("name", "").startswith(prefix)),
+                "echo 'no step %s'; exit 97" % prefix.replace("'", ""))
 
 
-def run_step(prefix, files, env=None, live=(), pols=None):
+def run_step(prefix, files, env=None, live=(), pols=None, reads=None):
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)
         for d in ("bin", "stub", "work"):
@@ -370,6 +375,8 @@ def run_step(prefix, files, env=None, live=(), pols=None):
         (t / "stub" / "list.json").write_text(json.dumps(list(live)))
         for n, pol in (pols or {}).items():
             (t / "stub" / ("pol-%s.json" % n)).write_text(json.dumps(pol))
+        for i, pol in enumerate(reads or []):                       # the i-th get-iam-policy of the step
+            (t / "stub" / ("read-%d" % (i + 1))).write_text(pol if isinstance(pol, str) else json.dumps(pol))
         for fn, content in files.items():
             (work / fn).write_text(content if isinstance(content, str) else json.dumps(content))
         e = dict(os.environ)
@@ -384,7 +391,8 @@ def run_step(prefix, files, env=None, live=(), pols=None):
         calls = [ln.split("\x1f")[:-1] for ln in log.read_text().splitlines()] if log.exists() else []
         return {"rc": p.returncode, "out": p.stdout + p.stderr, "calls": calls,
                 "summary": (t / "sum.md").read_text() if (t / "sum.md").exists() else "",
-                "state": (work / "state.json").read_text() if (work / "state.json").exists() else None}
+                "state": (work / "state.json").read_text() if (work / "state.json").exists() else None,
+                "files": {x.name: x.read_text() for x in work.iterdir() if x.is_file()}}
 
 
 def apply(plan_json, own, env=None):
@@ -556,6 +564,504 @@ def tester_fetch_report_cases():
     r = run_step("Report", {"plan.json": [unreg(None, "gone-tester", ROLE, subject()), insync("api-repo")]})
     check("report: a null repo is not counted as a repo examined",
           r["rc"] == 0 and "Examined **1** repo(s); **2** plan" in r["summary"], r["summary"])
+
+
+# ---------------------------------------------------------------- one Environment per deployer (register section 14)
+
+K = "payments-api"
+D = "payments-api-deployer"
+WHOLE = member(K)
+SUB = subject(K, "stage")
+OWN_PREFIX = PREFIX + "Example-Org/payments-api:"
+TEXT_DADD = "sign-in line(s) on a deployer that are not the one line the register asks for; nothing applied"
+TEXT_DRM = ("removal(s) of a deployer's sign-in line: a removal needs prune: true, the wanted line live, and a line "
+            "of its own repo that is not the wanted one; nothing applied")
+COND_ERR = ("error: payments-api-deployer: the policy carries an IAM condition; repos-wif-link cannot manage "
+            "conditional bindings, nothing was changed")
+CASES = Path(__file__).resolve().parent / "fixtures-main-only" / "cases.json"
+_UNSET = object()
+
+
+def krepo(env="stage", envs=_UNSET, **extra):
+    """payments-api, its one service and its deployer; env None = no `environment` key."""
+    dep = {"cloud_run": K, "region": "europe-west1"}
+    if env:
+        dep["environment"] = env
+    r = {"name": K, "gcp": {"service_accounts": [D]}, "deploys": [dep],
+         "environments": [{"name": env or "stage", "branches": ["main"]}] if envs is _UNSET else envs}
+    r.update(extra)
+    return r
+
+
+def kreg(env="stage", envs=_UNSET, mode="enforce", **extra):
+    return register([krepo(env, envs, **extra)], mode=mode)
+
+
+def kst(*members):
+    return state({D: sa([wif(*members)] if members else [])})
+
+
+def kadd(m=SUB):
+    return add(K, D, m)
+
+
+def krm(m=WHOLE, r=K, s=D):
+    return {"feature": "wif-link", "repo": r, "action": RM_VERB,
+            "details": {"service_account": s, "role": ROLE, "member": m}}
+
+
+def kdrm(m=WHOLE):
+    return {"feature": "wif-link", "repo": K, "action": "drift",
+            "details": {"would": RM_VERB, "service_account": D, "role": ROLE, "member": m}}
+
+
+def nl(fact, env="stage", r=K, s=D):
+    return {"feature": "wif-link", "repo": r, "action": "environment-not-listed",
+            "details": {"service_account": s, "environment": env, "fact": fact}}
+
+
+def dentry(**over):
+    e = {"repo": K, "subject": SUB, "whole_repo": WHOLE, "own_prefix": OWN_PREFIX, "fact": "ok", "wanted": SUB,
+         "wanted_live": True, "marked": None}
+    e.update(over)
+    return e
+
+
+def down(**over):
+    return {"deployers": {D: dentry(**over)}}
+
+
+def pol(*members):
+    return {"etag": "e", "bindings": [wif(*members)] if members else []}
+
+
+def pipeline(reg, st, ro=False, env=None, files=None):
+    """The Plan step as shipped on a register and a state; its result holds plan.json and owned.json."""
+    e = {"REPORT_ONLY": "true" if ro else "false"}
+    e.update(env or {})
+    return run_step("Plan", dict({"repos.yaml": reg, "state.json": st}, **(files or {})), env=e)
+
+
+def after_plan(prefix, p, reg, ro=False, env=None):
+    files = {n: p["files"].get(n, "") for n in ("plan.json", "owned.json")}
+    files["repos.yaml"] = reg
+    e = {"REPORT_ONLY": "true" if ro else "false", "ENVIRONMENTS_REGISTER": "repos.yaml"}
+    e.update(env or {})
+    return run_step(prefix, files, env=e)
+
+
+def napply(name, plan_json, own, text, prune="true", env=None):
+    r = apply(plan_json, own, dict({"PRUNE": prune}, **(env or {})))
+    check(name, r["rc"] != 0 and text in r["out"] and r["calls"] == [], (r["rc"], r["out"][-300:], r["calls"]))
+
+
+def writes(r):
+    return [c for c in r["calls"] if c[2].endswith("-iam-policy-binding")]
+
+
+def with_env_file(fn):
+    """Run fn with the flags naming a separate, enforce register F9 reads (the pair's own repo may be `report`)."""
+    with tempfile.TemporaryDirectory() as t:
+        p = Path(t) / "env.yaml"
+        p.write_text(json.dumps(kreg()))
+        fn(["--environments-register", str(p)])
+
+
+def mreg(env="stage"):
+    reg = treg(signin=None, link_deployer=True)
+    reg["repos"][0]["deploys"][0]["environment"] = env
+    reg["repos"][0]["environments"] = [{"name": env, "branches": ["main"]}]
+    return reg
+
+
+def deployer_subject_member_planned():
+    n = "deployer_subject_member_planned"
+    want = subject("api-repo", "stage")
+    expect(n + ": in the mode", mreg(), tstate(), [add("api-repo", DEP, want)])
+    expect(n + ": in the mode, live -> in-sync", mreg(), state({DEP: tsa(wif(want))}), [insync("api-repo")])
+
+
+def deployer_subject_member_planned_outside_the_mode():
+    n = "deployer_subject_member_planned_outside_the_mode"
+    expect(n, kreg(), kst(), [kadd()])
+    with_env_file(lambda f: expect(n + ": report", kreg(mode="report"), kst(), [drift(K, D, SUB)], extra=f))
+    expect(n + ": one register in report: F9 writes no rule there", kreg(mode="report"), kst(), [nl("report")])
+    expect(n + ": --report-only", kreg(), kst(), [drift(K, D, SUB)], extra=["--report-only"])
+    reg = kreg(env=None)
+    reg["defaults"]["environment"] = "stage"
+    expect(n + ": defaults.environment", reg, kst(), [kadd()])
+    expect(n + ": second run is in-sync", kreg(), kst(SUB), [insync(K)])
+
+
+def whole_repo_line_kept_without_prune():
+    n = "whole_repo_line_kept_without_prune"
+    expect(n, kreg(), kst(WHOLE, SUB), [kdrm()])
+    expect(n + ": add first, then the difference", kreg(), kst(WHOLE, "user:a@example.com"),
+           [kadd(), kdrm(), unreg(K, D, ROLE, "user:a@example.com")])
+
+
+def whole_repo_line_removed_with_prune():
+    n = "whole_repo_line_removed_with_prune"
+    expect(n, kreg(), kst(WHOLE, SUB), [krm()], extra=["--prune"])
+    with_env_file(lambda f: expect(n + ": report never writes", kreg(mode="report"), kst(WHOLE, SUB), [kdrm()],
+                                   extra=f + ["--prune"]))
+    expect(n + ": --report-only never writes", kreg(), kst(WHOLE, SUB), [kdrm()], extra=["--prune", "--report-only"])
+
+
+def prune_waits_for_a_live_subject_line():
+    expect("prune_waits_for_a_live_subject_line", kreg(), kst(WHOLE), [kadd(), kdrm()], extra=["--prune"])
+
+
+def environment_changed():
+    n = "environment_changed"
+    old = subject(K, "prod")
+    expect(n + ": add, the old line waits", kreg(), kst(old), [kadd(), kdrm(old)], extra=["--prune"])
+    expect(n + ": without prune", kreg(), kst(old, SUB), [kdrm(old)])
+    expect(n + ": with prune", kreg(), kst(old, SUB), [krm(old)], extra=["--prune"])
+
+
+def key_removed_subject_line_pruned():
+    n = "key_removed_subject_line_pruned"
+    reg = kreg(env=None)
+    expect(n + ": the whole-repo line comes back first", reg, kst(SUB), [add(K, D), kdrm(SUB)], extra=["--prune"])
+    expect(n + ": without prune", reg, kst(SUB, WHOLE), [kdrm(SUB)])
+    expect(n + ": with prune", reg, kst(SUB, WHOLE), [krm(SUB)], extra=["--prune"])
+    got = owned(n + ": owned", reg, kst(SUB, WHOLE))
+    check(n + ": the account is in the map, the whole-repo line wanted",
+          got == down(subject=None, fact=None, wanted=WHOLE), got)
+
+
+def prune_never_removes_a_line_of_another_repo():
+    n = "prune_never_removes_a_line_of_another_repo"
+    others = [subject("payments-api-2", "stage"), member("payments-api-2"), subject("ledger", "stage"),
+              subject(K, "stage", pool="p2"), PREFIX + "Example-Org@1/payments-api@2:environment:stage"]
+    expect(n, kreg(), kst(SUB, *others), [unreg(K, D, ROLE, m) for m in others], extra=["--prune"])
+    for m in others:
+        napply(n + ": the apply step refuses " + m[-60:], [krm(m)], down(), "refusing 1 " + TEXT_DRM)
+    reg = kreg(env=None)
+    theirs = subject("ledger", "stage")
+    expect(n + ": no key, another repo's subject line is only reported", reg, kst(WHOLE, theirs),
+           [unreg(K, D, ROLE, theirs)], extra=["--prune"])
+    check(n + ": and does not put the account into the map", owned(n, reg, kst(WHOLE, theirs)) == {}, "")
+
+
+def subject_line_not_planned_for_an_unlisted_environment():
+    n = "subject_line_not_planned_for_an_unlisted_environment"
+    reg = kreg(envs=[{"name": "prod", "branches": ["main"]}])
+    expect(n, reg, kst(), [nl("not-listed")])
+    expect(n + ": report mode too", kreg(mode="report"), kst(), [nl("report")])
+
+
+def prune_plans_nothing_for_an_unlisted_environment():
+    n = "prune_plans_nothing_for_an_unlisted_environment"
+    reg = kreg(envs=[])
+    expect(n, reg, kst(WHOLE, SUB), [nl("not-listed")], extra=["--prune"])
+    expect(n + ": an extra line is still reported", reg, kst(WHOLE, "user:a@example.com"),
+           [nl("not-listed"), unreg(K, D, ROLE, "user:a@example.com")], extra=["--prune"])
+    got = owned(n + ": owned", reg, kst(WHOLE, SUB))
+    check(n + ": nothing is wanted", got == down(fact="not-listed", wanted=None, wanted_live=False), got)
+
+
+def owned_check_covers_deployers_outside_the_mode():
+    n = "owned_check_covers_deployers_outside_the_mode"
+    got = owned(n, kreg(), kst(WHOLE))
+    check(n + ": deployers, and no links", got == down(wanted_live=False), got)
+    want = subject("api-repo", "stage")
+    got = owned(n + ": mode", mreg(), state({DEP: tsa(wif(want))}))
+    check(n + ": in the mode links holds the wanted line and marked is set",
+          got is not None and got["links"] == {DEP: {"marked": True, "members": [want]}}
+          and got["deployers"][DEP]["marked"] is True and got["deployers"][DEP]["wanted"] == want, got)
+    reg = mreg()
+    reg["repos"][0]["environments"] = []
+    got = owned(n + ": mode, not listed", reg, state({DEP: tsa()}))
+    check(n + ": in the mode an unlisted Environment gives no members",
+          got is not None and got["links"] == {DEP: {"marked": True, "members": []}}, got)
+
+
+def raw_out(reg, st, extra=()):
+    with tempfile.TemporaryDirectory() as t:
+        return run(reg, st, t, extra=extra)
+
+
+def no_environment_key_same_plan_as_today():
+    n = "no_environment_key_same_plan_as_today"
+    theirs = subject("ledger", "stage")
+    reg = kreg(env=None)
+    for label, st, plan_want in (("missing line", kst(), [add(K, D)]), ("linked", kst(WHOLE), [insync(K)]),
+                                 ("another repo's subject line", kst(WHOLE, theirs), [unreg(K, D, ROLE, theirs)])):
+        for extra in ([], ["--prune"]):
+            with tempfile.TemporaryDirectory() as t:
+                (Path(t) / "env.yaml").write_text(json.dumps(reg))
+                for more in (extra, extra + ["--environments-register", str(Path(t) / "env.yaml")]):
+                    for flags, want in ((more, plan_want), (more + ["--owned"], {})):
+                        rc, out, err = raw_out(reg, st, flags)
+                        check("%s: %s %s" % (n, label, flags[:1]), rc == 0 and out == json.dumps(want) + "\n",
+                              (rc, out, err[:200]))
+    mode = treg(signin=None, link_deployer=True)
+    rc, out, err = raw_out(mode, state({DEP: tsa()}), ["--owned", "--prune"])
+    check(n + ": in the mode owned.json holds links only",
+          out == json.dumps({"links": {DEP: {"marked": True, "members": [member("api-repo")]}}}) + "\n", (out, err))
+    rep = run_step("Report", {"plan.json": [], "owned.json": {}})
+    check(n + ": the summary has no deployer table", "| deployer |" not in rep["summary"], rep["summary"])
+
+
+def environments_register_is_the_one_read():
+    """environment_fact reads the register F9 reads; a bad file is an error, never 'the repo is absent'."""
+    n = "direct_run_environments_register"
+    with tempfile.TemporaryDirectory() as t:
+        p = Path(t) / "env.yaml"
+        flags = ["--environments-register", str(p)]
+        p.write_text(json.dumps(kreg(envs=[{"name": "prod", "branches": ["main"]}])))
+        expect(n + ": its environments lists win", kreg(), kst(), [nl("not-listed")], extra=flags)
+        p.write_text(json.dumps(kreg()))
+        expect(n + ": listed there", kreg(envs=[]), kst(), [kadd()], extra=flags)
+        for text, why in ((None, "the file does not exist"), ("a: [", "not valid YAML"), ("- a\n", "not a mapping"),
+                          ("", "not a mapping")):
+            p.unlink(missing_ok=True)
+            if text is not None:
+                p.write_text(text)
+            expect_error("%s: %s (%r)" % (n, why, text), kreg(env=None), kst(),
+                         "error: register: environments_register_path %s: %s" % (p, why), extra=flags)
+
+
+def direct_run_refuses_an_environment_with_no_rule():
+    n = "direct_run_refuses_an_environment_with_no_rule"
+    for label, envs, fact in (("empty branches", [{"name": "stage", "branches": []}], "no-rule"),
+                              ("no rule key", [{"name": "stage"}], "no-rule"),
+                              ("a string entry", ["stage"], "no-rule"),
+                              ("open to every ref", [{"name": "stage", "branches": ["*"]}], "match-all")):
+        reg = kreg(envs=envs)
+        expect("%s: %s" % (n, label), reg, kst(WHOLE), [nl(fact)], extra=["--prune"])
+    reg = kreg(envs=[{"name": "stage"}])
+    p = pipeline(reg, kst(WHOLE))
+    r = after_plan("Fail on an Environment", p, reg)
+    check(n + ": the run stops", r["rc"] == 1 and "::error::environment-not-listed: 1 deployer(s); nothing applied"
+          in r["out"], (r["rc"], r["out"]))
+
+
+def report_only_fails_on_environment_not_listed():
+    n = "report_only_fails_on_environment_not_listed"
+    reg = kreg(envs=[])
+    for ro in (True, False):
+        p = pipeline(reg, kst(SUB), ro=ro)
+        r = after_plan("Fail on an Environment", p, reg, ro=ro)
+        check("%s: report_only %s" % (n, ro), r["rc"] == 1 and r["out"] ==
+              "::error::payments-api: Environment stage of payments-api-deployer is not-listed in repos.yaml\n"
+              "::error::environment-not-listed: 1 deployer(s); nothing applied\n", (r["rc"], r["out"]))
+    p = pipeline(kreg(), kst(SUB))
+    r = after_plan("Fail on an Environment", p, kreg())
+    check(n + ": a listed Environment passes, silently", r["rc"] == 0 and r["out"] == "", (r["rc"], r["out"]))
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["wif-link"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    step = next((s for s in steps if s.get("name") == "Fail on an Environment that is not listed"), {})
+    check(n + ": the step sits between Report and Apply, with no if:",
+          step != {} and "if" not in step
+          and names.index("Report") + 1 == names.index("Fail on an Environment that is not listed")
+          and names[names.index("Report") + 2].startswith("Apply ("), names)
+    check(n + ": it names the register that was read", (step.get("env") or {}).get("ENVIRONMENTS_REGISTER")
+          == "${{ inputs.environments_register_path || inputs.register_path }}", step.get("env"))
+
+
+def report_only_fails_on_an_extra_line_of_a_paired_deployer():
+    n = "report_only_fails_on_an_extra_line_of_a_paired_deployer"
+    other = {"name": "ledger", "gcp": {"service_accounts": ["ledger-deployer"]}, "deploys": [{"cloud_run": "ledger"}]}
+    reg = register([krepo(), other])
+    person = "user:a@example.com"
+    for label, mine, rc, text in (("paired", [SUB, person], 1, "report_only: 0 difference(s), 2 extra"),
+                                  ("unpaired only", [SUB], 0, "")):
+        st = state({D: sa([wif(*mine)]), "ledger-deployer": sa([wif(member("ledger"), person)])})
+        p = pipeline(reg, st, ro=True)
+        r = after_plan("Fail on a finding", p, reg, ro=True)
+        check("%s: %s" % (n, label), r["rc"] == rc and text in r["out"], (r["rc"], r["out"]))
+
+
+def conditional_policy_refused_on_a_paired_deployer_outside_the_mode():
+    n = "conditional_policy_refused_on_a_paired_deployer_outside_the_mode"
+    st = kst(SUB)
+    st["service_accounts"][D]["conditional"] = True
+    expect_error(n, kreg(), st, COND_ERR)
+    expect_error(n + ": --owned", kreg(), st, COND_ERR, extra=["--owned"])
+    expect(n + ": an account outside the map is planned as before", kreg(env=None),
+           {**st, "service_accounts": {D: dict(st["service_accounts"][D],
+                                               policy={"etag": "e", "bindings": [wif(WHOLE)]})}}, [insync(K)])
+    cond = dict(wif(SUB), condition={"title": "t"})
+    for label, b, has in (("conditional", cond, True), ("plain", wif(SUB), False)):
+        r = run_step("Fetch live state", {"repos.yaml": kreg()}, pols={D: {"etag": "e", "bindings": [b]}})
+        got = json.loads(r["state"] or "{}").get("service_accounts", {}).get(D, {})
+        check("%s: the fetch step records it (%s)" % (n, label),
+              r["rc"] == 0 and got.get("exists") is True and ("conditional" in got) is has
+              and got.get("conditional", False) is has, (r["out"], got))
+
+
+def f5_fails_on_a_tag_rule_of_a_main_only_environment():
+    n = "f5_fails_on_a_tag_rule_of_a_main_only_environment"
+    reg = kreg(envs=[{"name": "stage", "branches": ["main"], "tags": ["v*"], "main_only": True}])
+    for ro in (False, True):
+        p = pipeline(reg, kst(WHOLE), ro=ro)
+        check("%s: plan, report_only %s" % (n, ro), json.loads(p["files"].get("plan.json") or "null")
+              == [nl("tag-rule")], p["out"])
+        r = after_plan("Fail on an Environment", p, reg, ro=ro)
+        check("%s: the run fails, report_only %s" % (n, ro), r["rc"] == 1 and "is tag-rule in repos.yaml" in r["out"],
+              (r["rc"], r["out"]))
+
+
+def main_only_case_table_f5_column():
+    n = "main_only_case_table_f5_column"
+    cases = json.loads(CASES.read_text())["cases"]
+    examined = 0
+    for c in cases:
+        extra = {"default_branch": c["default_branch"]} if c["default_branch"] else {}
+        env, fact = c["entry"]["name"], c["expect"]["fact"]
+        reg = kreg(env=env, envs=[c["entry"], *c.get("beside", [])], **extra)
+        want = [add(K, D, subject(K, env))] if fact == "ok" else [nl(fact, env=env)]
+        expect("%s: %s" % (n, c["id"]), reg, kst(), want)
+        examined += 1
+    print("%s: examined %d of %d cases" % (n, examined, len(cases)))
+    check(n + ": every case examined", examined == len(cases) and examined == 14, (examined, len(cases)))
+
+
+def apply_refuses_removal_of_a_line_from_another_pool():
+    n = "apply_refuses_removal_of_a_line_from_another_pool"
+    r = run_step("Apply (", {"plan.json": [krm()], "owned.json": down()}, env={"PRUNE": "true"}, pols={D: pol(SUB)})
+    check(n + ": the good removal of this pool passes", r["rc"] == 0, r["out"])
+    for m in (member(K, pool="p2"), subject(K, "prod", pool="p2"), member(K, num="999"), subject(K, "prod", num="999")):
+        napply(n + ": " + m[-80:], [krm(m)], down(), "refusing 1 " + TEXT_DRM)
+    napply(n + ": the pool input differs", [krm()], down(), "refusing 1 " + TEXT_DRM, env={"POOL": "p2"})
+    napply(n + ": the project number input differs", [krm()], down(), "refusing 1 " + TEXT_DRM,
+           env={"PROJECT_NUMBER": "999"})
+
+
+def apply_refuses_an_own_prefix_that_is_not_the_repos():
+    n = "apply_refuses_an_own_prefix_that_is_not_the_repos"
+    victim = subject("ledger", "stage")
+    for label, over, m in (
+            ("the bare pool prefix", {"own_prefix": PREFIX}, victim),
+            ("ends in <org>/", {"own_prefix": PREFIX + "Example-Org/"}, victim),
+            ("another repo's prefix", {"own_prefix": PREFIX + "Example-Org/ledger:"}, victim),
+            ("another repo's whole-repo line", {"whole_repo": member("ledger")}, member("ledger")),
+            ("both another repo's", {"whole_repo": member("ledger"),
+                                     "own_prefix": PREFIX + "Example-Org/ledger:"}, victim),
+            ("no colon at the end", {"own_prefix": PREFIX + "Example-Org/payments-api"},
+             subject("payments-api-2", "stage")),
+            ("whole_repo of the whole pool", {"whole_repo": WHOLE.split("Example-Org/")[0]}, victim),
+            ("a repo with a slash", {"repo": "Example-Org/payments-api"}, WHOLE),
+            ("an empty org", {"whole_repo": member(K, org=""), "own_prefix": PREFIX + "/payments-api:"},
+             member(K, org="")),
+            ("a colon in the org", {"whole_repo": member(K, org="a:b"), "own_prefix": PREFIX + "a:b/payments-api:"},
+             member(K, org="a:b"))):
+        napply("%s: %s" % (n, label), [krm(m)], down(**over), "refusing 1 " + TEXT_DRM)
+        napply("%s: %s, beside a good add" % (n, label), [kadd(), krm(m)], down(**over), "refusing 1 " + TEXT_DRM)
+
+
+def apply_fails_when_the_wanted_line_is_gone_after_the_last_removal():
+    n = "apply_fails_when_the_wanted_line_is_gone_after_the_last_removal"
+    old = subject(K, "prod")
+    email = "%s@%s.iam.gserviceaccount.com" % (D, PROJECT)
+    both = [gcall("remove", D, WHOLE), gcall("remove", D, old)]
+    env = {"PRUNE": "true"}
+
+    def go(reads):
+        r = run_step("Apply (", {"plan.json": [krm(), krm(old)], "owned.json": down()}, env=env, reads=reads)
+        r["reads"] = sum(c[2] == "get-iam-policy" for c in r["calls"])
+        return r
+
+    r = go([pol(SUB), pol(SUB), pol(SUB)])
+    check(n + ": read before each removal and once after the last, in order",
+          r["rc"] == 0 and writes(r) == both and [c[2] for c in r["calls"]] ==
+          ["get-iam-policy", "remove-iam-policy-binding", "get-iam-policy", "remove-iam-policy-binding",
+           "get-iam-policy"], (r["rc"], r["out"], r["calls"]))
+    check(n + ": each removal is logged", ("remove-wif-binding %s: %s\n" % (D, WHOLE)) in r["out"], r["out"])
+    r = go([pol(SUB), pol(SUB), pol()])
+    check(n + ": gone after the last removal",
+          r["rc"] == 1 and writes(r) == both and "::error::%s: the wanted sign-in line is not live after the last "
+          "removal; a run in enforce adds it again" % email in r["out"], (r["rc"], r["out"]))
+    for label, third in (("refused", "FAIL"), ("no etag", {}), ("empty", "")):
+        r = go([pol(SUB), pol(SUB), third])
+        check("%s: the last read %s" % (n, label), r["rc"] == 1 and writes(r) == both
+              and "::error::%s: the policy could not be read after the last removal (" % email in r["out"],
+              (r["rc"], r["out"]))
+    r = go([pol(SUB), pol(WHOLE)])
+    check(n + ": gone before the second removal, nothing more is removed",
+          r["rc"] == 1 and writes(r) == both[:1] and "::error::%s: the wanted sign-in line is no longer live; "
+          "nothing more is removed" % email in r["out"], (r["rc"], r["out"]))
+
+
+def apply_refuses_a_whole_repo_add_on_a_paired_deployer():
+    n = "apply_refuses_a_whole_repo_add_on_a_paired_deployer"
+    for label, m in (("whole repo", WHOLE), ("another environment", subject(K, "prod")),
+                     ("another repo", subject("ledger", "stage"))):
+        napply("%s: %s" % (n, label), [kadd(m)], down(), "refusing 1 " + TEXT_DADD)
+    napply(n + ": nothing wanted", [kadd()], down(fact="not-listed", wanted=None, wanted_live=False),
+           "refusing 1 " + TEXT_DADD)
+    r = apply([kadd()], down(wanted_live=False), {"PRUNE": "false"})
+    check(n + ": the wanted line is written", r["rc"] == 0 and r["calls"] == [gcall("add", D, SUB)], r["out"])
+    r = apply([add(K, D)], down(subject=None, fact=None, wanted=WHOLE), {"PRUNE": "false"})
+    check(n + ": the way back adds the whole-repo line", r["rc"] == 0 and r["calls"] == [gcall("add", D, WHOLE)],
+          r["out"])
+
+
+def apply_refuses_removal_when_prune_input_is_false():
+    n = "apply_refuses_removal_when_prune_input_is_false"
+    for prune in ("false", "", "True", "yes"):
+        napply("%s: PRUNE=%r" % (n, prune), [krm()], down(), "refusing 1 " + TEXT_DRM, prune=prune)
+    for label, over, bad in (("the wanted line not live", {"wanted_live": False}, krm()),
+                             ("nothing wanted", {"wanted": None}, krm()),
+                             ("the wanted line itself", {}, krm(SUB))):
+        napply("%s: %s" % (n, label), [bad], down(**over), "refusing 1 " + TEXT_DRM)
+    other = krm()
+    other["details"]["role"] = "roles/owner"
+    napply(n + ": another role", [other], down(), "refusing 1 " + TEXT_DRM)
+    own = dict(down(marked=False), links={D: {"marked": False, "members": [SUB]}})
+    napply(n + ": in the mode an unmarked account", [krm()], own, "refusing 1 " + TEXT_DRM)
+    doc = yaml.safe_load(WORKFLOW.read_text())
+    inp = (doc.get("on") or doc.get(True))["workflow_call"]["inputs"].get("prune", {})
+    step = next(s for s in doc["jobs"]["wif-link"]["steps"] if s.get("name", "").startswith("Apply ("))
+    check(n + ": the input is a boolean, off by default, and reaches the step",
+          inp.get("type") == "boolean" and inp.get("default") is False
+          and (step.get("env") or {}).get("PRUNE") == "${{ inputs.prune }}", (inp, step.get("env")))
+
+
+def apply_refuses_deployer_removal_without_owned_deployers():
+    n = "apply_refuses_deployer_removal_without_owned_deployers"
+    for label, own in (("no owned.json", None), ("{}", {}), ("links only", {"links": {}}),
+                       ("another account", {"deployers": {"ledger-deployer": dentry()}})):
+        napply("%s: %s" % (n, label), [krm()], own, "refusing 1 " + TEXT_RM)
+
+
+def deployer_apply_from_the_planner():
+    """plan -> owned.json -> apply on one register and state, in both layouts."""
+    n = "deployer_subject_member_planned: plan to apply"
+    for reg, st, s, r_, want, whole in (
+            (kreg(), kst(WHOLE, SUB), D, K, SUB, WHOLE),
+            (mreg(), state({DEP: tsa(wif(member("api-repo"), subject("api-repo", "stage")))}), DEP, "api-repo",
+             subject("api-repo", "stage"), member("api-repo"))):
+        acts = plan(n, reg, st, ["--prune"])
+        check(n + ": the removal is planned", acts == [krm(whole, r=r_, s=s)], acts)
+        r = run_step("Apply (", {"plan.json": acts or [], "owned.json": owned(n, reg, st)},
+                     env={"PRUNE": "true"}, pols={s: pol(want)})
+        check(n + ": the apply step accepts it", r["rc"] == 0 and writes(r) == [gcall("remove", s, whole)], r["out"])
+
+
+def deployer_cases():
+    for t in (deployer_subject_member_planned, deployer_subject_member_planned_outside_the_mode,
+              whole_repo_line_kept_without_prune, whole_repo_line_removed_with_prune,
+              apply_refuses_removal_of_a_line_from_another_pool, apply_refuses_an_own_prefix_that_is_not_the_repos,
+              apply_fails_when_the_wanted_line_is_gone_after_the_last_removal,
+              prune_never_removes_a_line_of_another_repo, subject_line_not_planned_for_an_unlisted_environment,
+              prune_plans_nothing_for_an_unlisted_environment, owned_check_covers_deployers_outside_the_mode,
+              no_environment_key_same_plan_as_today, prune_waits_for_a_live_subject_line, environment_changed,
+              key_removed_subject_line_pruned, apply_refuses_a_whole_repo_add_on_a_paired_deployer,
+              apply_refuses_removal_when_prune_input_is_false,
+              apply_refuses_deployer_removal_without_owned_deployers,
+              direct_run_refuses_an_environment_with_no_rule, report_only_fails_on_environment_not_listed,
+              report_only_fails_on_an_extra_line_of_a_paired_deployer,
+              conditional_policy_refused_on_a_paired_deployer_outside_the_mode,
+              f5_fails_on_a_tag_rule_of_a_main_only_environment, main_only_case_table_f5_column,
+              environments_register_is_the_one_read, deployer_apply_from_the_planner):
+        try:
+            t()
+        except Exception as e:                                  # a broken case is a failure, not a stopped suite
+            check(t.__name__, False, "%s: %s" % (type(e).__name__, str(e)[:200]))
 
 
 def main():
@@ -756,6 +1262,7 @@ def main():
     tester_owned_cases()
     tester_apply_cases()
     tester_fetch_report_cases()
+    deployer_cases()
 
     print("repos_wif_plan: %d checks, %d failed" % (COUNT[0], len(FAILURES)))
     for f in FAILURES:

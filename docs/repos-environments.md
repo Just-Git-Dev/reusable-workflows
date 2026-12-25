@@ -8,7 +8,7 @@ register, the live-state JSON and the action list are defined in
 [repos-register.md](repos-register.md) (sections 2, 3, 7 and 8).
 
 ```yaml
-uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@v8.7.0
+uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@v8.8.0
 ```
 
 ## Why it exists
@@ -33,15 +33,16 @@ repos:
       - {name: stage-seed, branches: [main]}
 ```
 
-`name` is required and unique within the repo. At least one of `branches` and `tags` is required;
-each is a list of non-empty patterns. Added in v8.8.0 (not released yet): the optional boolean
+`name` is required and unique within the repo. GitHub ignores letter case in Environment names, so
+`prod` and `Prod` are one Environment: a list that holds both is refused (since v8.8.0). At least one of `branches` and `tags` is required;
+each is a list of non-empty patterns. Added in v8.8.0: the optional boolean
 [`main_only`](#main_only). Required reviewers, wait timers, secrets and variables are
 not keys. A repo with no `environments:` is not examined by F9, and an environment the register
 does not list is reported, never changed ([The NEVER list](#the-never-list)).
 
 ## `main_only`
 
-> Added in v8.8.0 (not released yet). Accepted with and without `accounts: project-owned`. The full
+> Added in v8.8.0. Accepted with and without `accounts: project-owned`. The full
 > rule, its other readers and the shared test table:
 > [repos-register.md §14.5](repos-register.md#145-main_only) and
 > [§14.6](repos-register.md#146-the-shared-case-table).
@@ -134,7 +135,7 @@ exactly as it is; retiring it is a decision for a human, after checking what it 
 
 ## `report_only`
 
-> Added in v8.8.0 (not released yet). Unset or `false` = the behaviour above, unchanged.
+> Added in v8.8.0. Unset or `false` = the behaviour above, unchanged.
 
 A run with `report_only: true` reads the live Environments, writes nothing and fails on a finding.
 It is the run that sees an Environment rule a person widened by hand, and the run that compares
@@ -252,8 +253,8 @@ Writers: compared **1** repo(s); **1** unlisted, **1** missing.
 With no `writers` key in the register the second line is
 `Writers: no repo carries a writers key; nothing was compared.`
 
-The count of Environments is the number of listed Environments the run read, as today. The summary
-is written first. Then a last step, `Fail on a finding (report_only)`, ends the job:
+In a `report_only` run the count of Environments is the number of listed ones the run read; in any
+other run it also counts the unmanaged ones it reports, as before. The summary is written first. Then a last step, `Fail on a finding (report_only)`, ends the job:
 
 | Exit code | When |
 |---|---|
@@ -276,7 +277,7 @@ run, which is the project's decision.
 |---|---|---|---|
 | `register` | input | `repos.yaml` | path of the register |
 | `environment` | input | `repo-admin` | the project repo's environment the job runs in; `main` only |
-| `report_only` | input | `false` | added in v8.8.0 (not released yet): boolean; `true` reads only, compares `writers`, and fails on a finding ([above](#report_only)) |
+| `report_only` | input | `false` | added in v8.8.0: boolean; `true` reads only, compares `writers`, and fails on a finding ([above](#report_only)) |
 | `client_id` | input (opt) | — | Client ID of the GitHub App that creates the environments (not the numeric App ID) |
 | `app_key` | secret (opt) | — | the App private key, passed by name |
 | `github-token` | secret (opt) | — | a caller token, instead of the App |
@@ -331,7 +332,7 @@ permissions:
 
 jobs:
   environments:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/repos-environments.yml@v8.8.0
     with:
       client_id: ${{ vars.RELEASE_APP_CLIENT_ID }}
     secrets:

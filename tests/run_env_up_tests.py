@@ -48,6 +48,8 @@ with open(os.environ["STUB_LOG"], "a") as f:
     if body:
         f.write("body " + body + "\n")
 line = tool + " " + " ".join(shown)
+if os.environ.get("STUB_EAT_STDIN") == "1":
+    sys.stdin.read()    # a real CLI may read its stdin: a loop's own list must not be there
 # strict gh (V6): only an entry with "x", equal to the whole call, answers; any other call fails
 strict = tool == "gh" and os.environ.get("STUB_STRICT_GH") == "1"
 for e in json.load(open(os.environ["STUB_TABLE"])):
@@ -691,6 +693,8 @@ CREATOR_FIX = "roles/iam.serviceAccountCreator"
 # what the unchanged scripts print for the default layout (saved before the mode was added)
 GOLDEN_GCP_OUT = "".join(f"ok   B{i}\n" for i in range(1, 12)) + "doctor: 11 checks passed\n"
 GOLDEN_VERDICT_OUT = (
+    "verdict: 0 deployer(s): 0 limited, 0 waiting for the prune, 0 with another sign-in line, 0 open, "
+    "0 key without a link, 0 with a tag rule\n"
     "verdict: every deployer, deployed_by line, service and secret is present in proj\n"
     "Next (the runbook): the owner's hand steps (the sign-in client, whose id goes into Environment `stage` as a "
     "variable; third-party secret values into Environment `stage`), then the app's sync, provision and deploy.\n")
@@ -1329,6 +1333,317 @@ def project_owned_cases():
     mode_structure_cases()
 
 
+# ---- the deployer's Environment check (docs/env-up.md "The deployer's Environment check", repos-register.md 14) ----
+
+POOL_PATH = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/github/"
+DEPLOYER_ENV = {"SA": SA, "PROJECT_NUMBER": "123456789012", "POOL": "github",
+                "GITHUB_REPOSITORY": "Example-Org/root", "REPOS_RETRY_SLEEP_SECONDS": "0"}
+CASE_TABLE = ROOT / "tests" / "fixtures-main-only" / "cases.json"
+
+
+def subject_line(repo="api", env="stage", org="Example-Org"):
+    return f"principal:{POOL_PATH}subject/repo:{org}/{repo}:environment:{env}"
+
+
+def whole_line(repo="api"):
+    return f"principalSet:{POOL_PATH}attribute.repository/Example-Org/{repo}"
+
+
+def wif(*members):
+    return json.dumps({"bindings": [{"role": "roles/iam.workloadIdentityUser", "members": list(members)}]})
+
+
+def entry(name="stage", **kw):
+    return dict({"name": name, "branches": ["main"]}, **kw)
+
+
+def pair_repo(name="api", service="api", env="stage", environments=None, linked=True, **kw):
+    """One repo with one cloud_run service; `env` None is a service without the key."""
+    dep = {"cloud_run": service, "region": "europe-west1", "runtime_service_account": f"{service}-run"}
+    if env is not None:
+        dep["environment"] = env
+    repo = {"name": name, "environments": [entry(env or "stage")] if environments is None else environments,
+            "deploys": [dep]}
+    if linked:
+        repo["gcp"] = {"service_accounts": [f"{service}-deployer"]}
+    repo.update(kw)
+    return repo
+
+
+def pairs_register(*repos, **kw):
+    reg = {"version": 1, "org": "Example-Org", "defaults": {"mode": "enforce"},
+           "repos": list(repos) or [pair_repo()]}
+    reg.update(kw)
+    return reg
+
+
+def dverdict(policies=None, reg=None, overrides=(), env=None, live=None, live_env="stage", live_repo="api", **kw):
+    """The verdict with one policy per deployer (`policies`: service -> members; default the subject line of
+    `api` only). `live`: the rule GitHub holds for the calling repo, which then is `live_repo`."""
+    table = list(overrides)
+    for service, members in (policies if policies is not None else {"api": [subject_line()]}).items():
+        table.append({"m": f"get-iam-policy {service}-deployer@", "out": wif(*members)})
+    e = dict(DEPLOYER_ENV)
+    if live is not None:
+        call = f"gh api repos/Example-Org/{live_repo}/environments/{live_env}"
+        table += [{"x": call, "out": CUSTOM},
+                  {"x": call + "/deployment-branch-policies?per_page=100",
+                   "out": json.dumps({"total_count": len(live), "branch_policies": live})}]
+        e.update({"GITHUB_REPOSITORY": f"Example-Org/{live_repo}", "STUB_STRICT_GH": "1"})
+    e.update(env or {})
+    return verdict(table, env=e, reg=reg or pairs_register(), **kw)
+
+
+def count_line(d=0, limited=0, waiting=0, another=0, open_=0, unlinked=0, tags=0):
+    return (f"verdict: {d} deployer(s): {limited} limited, {waiting} waiting for the prune, {another} with another "
+            f"sign-in line, {open_} open, {unlinked} key without a link, {tags} with a tag rule")
+
+
+def passes_with(name, r, **counts):
+    line = count_line(**counts)
+    check(name, r["rc"] == 0 and line in r["out"].splitlines() and not errors(r),
+          f"rc={r['rc']} want={line} out={r['out']} err={r['err']}")
+
+
+def v6_covers_every_deployer_pair():
+    print("deployer: every pair")
+    reg = pairs_register(pair_repo(), pair_repo("ui", "issuer"))
+    ui = subject_line("ui")
+    r = dverdict({"api": [subject_line()], "issuer": [ui]}, reg)
+    passes_with("v6_covers_every_deployer_pair: two pairs, both limited", r, d=2, limited=2)
+    check("v6_covers_every_deployer_pair: one policy read per deployer, no write",
+          count(r["log"], "get-iam-policy api-deployer@") == 1 and count(r["log"], "get-iam-policy issuer-deployer@") == 1
+          and no_writes(r["log"])[0], r["log"])
+    r = dverdict({"api": [subject_line()], "issuer": [whole_line("ui")]}, reg)
+    one_error("v6_covers_every_deployer_pair: the second pair without its subject line fails", r, "V6",
+              "issuer-deployer has no sign-in line for Environment stage of Example-Org/ui. "
+              "Fix: F5 did not write it: read the f5 job log, then re-run env-up")
+    r = dverdict({"api": [subject_line(env="prod")], "issuer": [ui]}, reg)
+    one_error("v6_covers_every_deployer_pair: an old subject line is not this pair's", r, "V6",
+              "api-deployer has no sign-in line")
+    r = dverdict(reg=reg, overrides=[{"m": "get-iam-policy api-deployer@", "rc": 1, "err": "INTERNAL: boom"}])
+    one_error("v6_covers_every_deployer_pair: a failed policy read is CANNOT-VERIFY", r, "V6",
+              "CANNOT-VERIFY the policy of `api-deployer`", "Fix: read the f5 job log, then re-run env-up")
+
+
+def v6_a_read_never_eats_the_list():
+    print("deployer: a CLI that reads its stdin")
+    reg = pairs_register(pair_repo(), pair_repo("ui", "issuer"))
+    r = dverdict({"api": [subject_line()], "issuer": [subject_line("ui")]}, reg, env={"STUB_EAT_STDIN": "1"})
+    passes_with("v6_a_read_never_eats_the_list: gcloud", r, d=2, limited=2)
+    two = pair_repo()
+    two["deploys"].append(dict(two["deploys"][0], cloud_run="issuer", runtime_service_account="issuer-run"))
+    two["gcp"]["service_accounts"].append("issuer-deployer")
+    r = dverdict({"api": [subject_line()], "issuer": [subject_line()]}, pairs_register(two),
+                 live=[{"name": "main", "type": "branch"}], env={"STUB_EAT_STDIN": "1"})
+    passes_with("v6_a_read_never_eats_the_list: gh and gcloud", r, d=2, limited=2)
+
+
+def v6_deployer_pairs_examined_outside_the_mode():
+    print("deployer: outside the mode, and in it")
+    r = dverdict()
+    check("v6_deployer_pairs_examined_outside_the_mode: the line is in the log, before the closing line",
+          r["rc"] == 0 and in_order(r["out"], count_line(1, limited=1), "verdict: every deployer, deployed_by line"),
+          f"{r['out']} {r['err']}")
+    check("v6_deployer_pairs_examined_outside_the_mode: the policy was read",
+          count(r["log"], "get-iam-policy api-deployer@") == 1, r["log"])
+    reg = ts_register()
+    reg["repos"][1]["gcp"] = {"service_accounts": ["api-deployer"]}
+    reg["repos"][1]["deploys"][0]["environment"] = "stage"
+    r = ts_verdict([{"m": "get-iam-policy api-deployer@", "out": wif(subject_line())}], reg=reg, env=DEPLOYER_ENV | {
+        "GITHUB_REPOSITORY": "Example-Org/root"})
+    check("v6_deployer_pairs_examined_outside_the_mode: in the mode it follows the test sign-in count line",
+          r["rc"] == 0 and in_order(r["out"], counted(1, 0), count_line(1, limited=1),
+                                    "verdict: every account, act-as line"), f"{r['out']} {r['err']}")
+
+
+def v6_deployer_environment_not_listed_fails():
+    print("deployer: not listed")
+    listed = "Fix: add stage under environments of api in repos.yaml, with branches or tags, then re-run env-up"
+    text = "api: Environment stage is not in repos.yaml: list it there, so that its rule is written and read"
+    r = dverdict(reg=pairs_register(pair_repo(environments=[entry("prod")])))
+    one_error("v6_deployer_environment_not_listed_fails: another Environment only", r, "V6", text, listed)
+    check("v6_deployer_environment_not_listed_fails: the policy is not read",
+          count(r["log"], "get-iam-policy api-deployer@") == 0, r["log"])
+    r = dverdict(deploy_reg=pairs_register(), reg=pairs_register(pair_repo("ui", "issuer")))
+    one_error("v6_deployer_environment_not_listed_fails: the repo is not in the register F9 read", r, "V6", text, listed)
+    r = dverdict(deploy_reg=pairs_register(), reg=pairs_register(org="Other-Org"))
+    one_error("v6_deployer_environment_not_listed_fails: a register of another org", r, "V6",
+              "repos.yaml is for the org Other-Org, not Example-Org")
+    r = dverdict(reg=pairs_register(pair_repo(environments=[entry("prod")])), live=[])
+    one_error("v6_deployer_environment_not_listed_fails: the calling repo is judged by the register too", r, "V6", text)
+
+
+def v6_deployer_environment_without_a_rule_fails():
+    print("deployer: no rule")
+    r = dverdict(reg=pairs_register(pair_repo(environments=[entry(branches=[])])))
+    one_error("v6_deployer_environment_without_a_rule_fails: no rule in the register", r, "V6",
+              "api: the environments list of api is refused in repos.yaml: environment stage needs at least one of "
+              "branches or tags: no rule of it can be trusted, and any branch could sign in as api-deployer. "
+              "Fix: correct environments of api in repos.yaml, then re-run env-up")
+    r = dverdict(reg=pairs_register(pair_repo(environments=[entry(), entry("prod", main_only="yes")])))
+    one_error("v6_deployer_environment_without_a_rule_fails: a main_only that is not a boolean", r, "V6",
+              "environment prod: main_only must be true or false")
+    r = dverdict(reg=pairs_register(pair_repo(
+        environments=[entry(), entry("prod", tags=["v*"], main_only=True)])))
+    one_error("v6_deployer_environment_without_a_rule_fails: another entry breaks main_only", r, "V6",
+              "environment prod: main_only allows only the default branch main: remove the tag rule v*")
+    r = dverdict(reg=pairs_register(pair_repo(environments=[entry(branches=["**/*"])])))
+    one_error("v6_deployer_environment_without_a_rule_fails: a rule that names nothing", r, "V6",
+              "api: Environment stage is listed in repos.yaml with the branch rule `**/*`, which names no branch",
+              "could sign in as api-deployer", "F9 removes the old rule")
+    for label, out, text in (
+            ("the live Environment does not exist", None, "api: Environment stage does not exist"),
+            ("the live Environment has no rule", [], "api: Environment stage has no branch or tag rule: any branch could "
+                                                     "sign in as api-deployer"),
+            ("the live rule names nothing", [{"name": "*", "type": "tag"}],
+             "api: Environment stage has the tag rule `*`, which names no tag")):
+        missing_env = [] if out is not None else [
+            {"x": "gh api repos/Example-Org/api/environments/stage", "rc": 1, "err": "gh: Not Found (HTTP 404)"}]
+        r = dverdict(live=out or [], overrides=missing_env)
+        one_error(f"v6_deployer_environment_without_a_rule_fails: {label}", r, "V6", text)
+
+
+def v6_deployer_repo_in_report_mode_fails():
+    print("deployer: report")
+    for label, reg in (("its own mode", pairs_register(pair_repo(mode="report"))),
+                       ("the default mode", pairs_register(defaults={}))):
+        r = dverdict(reg=reg)
+        one_error(f"v6_deployer_repo_in_report_mode_fails: {label}", r, "V6",
+                  "api: Environment stage is listed in repos.yaml, but api is in report there: F9 wrote no rule in "
+                  "this run", "Fix: switch api to enforce by a register PR")
+
+
+def v6_open_deployer_is_counted_not_failed():
+    print("deployer: open")
+    reg = pairs_register(pair_repo(env=None))
+    r = dverdict({}, reg)
+    passes_with("v6_open_deployer_is_counted_not_failed: exit 0", r, d=1, open_=1)
+    check("v6_open_deployer_is_counted_not_failed: no annotation, nothing of it read, the line in the summary",
+          "::" not in r["out"] + r["err"] and count(r["log"], "get-iam-policy api-deployer@") == 0
+          and count_line(1, open_=1) in r["summary"].splitlines(), f"{r['out']} {r['log']} {r['summary']}")
+    r = dverdict({}, pairs_register(pair_repo(env=None, linked=False)))
+    passes_with("v6_open_deployer_is_counted_not_failed: no key and not listed is not counted", r)
+
+
+def v6_whole_repo_line_live_counts_as_waiting():
+    print("deployer: waiting for the prune")
+    for label, other in (("the whole-repo line", whole_line()), ("an old subject line", subject_line(env="prod"))):
+        r = dverdict({"api": [subject_line(), other]})
+        passes_with(f"v6_whole_repo_line_live_counts_as_waiting: {label}: P, not limited", r, d=1, waiting=1)
+    r = dverdict({"api": [subject_line(), whole_line("elsewhere"), whole_line()]})
+    passes_with("v6_whole_repo_line_live_counts_as_waiting: P wins over another line", r, d=1, waiting=1)
+
+
+def v6_key_without_a_link_is_counted():
+    print("deployer: key without a link")
+    r = dverdict({}, pairs_register(pair_repo(linked=False)))
+    passes_with("v6_key_without_a_link_is_counted: U", r, d=1, unlinked=1)
+    check("v6_key_without_a_link_is_counted: its policy is not read",
+          count(r["log"], "get-iam-policy api-deployer@") == 0, r["log"])
+
+
+def v6_another_sign_in_line_has_its_own_count():
+    print("deployer: another sign-in line")
+    others = (("another repository's whole-repo line", whole_line("elsewhere")),
+              ("another repository's subject line", subject_line("elsewhere")),
+              ("a repository whose name starts with this one's", whole_line("api-two")),
+              ("the whole pool", f"principalSet:{POOL_PATH}*"),
+              ("this repository in the id form", subject_line("api@42")))
+    for label, other in others:
+        r = dverdict({"api": [subject_line(), other]})
+        passes_with(f"v6_another_sign_in_line_has_its_own_count: {label}: A, never P or L", r, d=1, another=1)
+    elsewhere = whole_line("elsewhere").replace("/workloadIdentityPools/github/", "/workloadIdentityPools/other/")
+    r = dverdict({"api": [subject_line(), elsewhere, "serviceAccount:" + SA]})
+    passes_with("v6_another_sign_in_line_has_its_own_count: a line of another pool is not read into it", r,
+                d=1, limited=1)
+    reg = pairs_register(pair_repo(), pair_repo("ui", "issuer"), pair_repo("ledger", "worker"),
+                         pair_repo("open", "open", env=None), pair_repo("loose", "loose", linked=False))
+    deployed_by = [{"m": f"get-iam-policy {s}-run@", "out": policy(f"{s}-deployer@proj.{DOM}")}
+                   for s in ("worker", "open", "loose")]
+    r = dverdict({"api": [subject_line()], "issuer": [subject_line("ui"), whole_line("ui")],
+                  "worker": [subject_line("ledger"), whole_line()]}, reg, overrides=deployed_by)
+    passes_with("v6_another_sign_in_line_has_its_own_count: D is the sum of its parts", r,
+                d=5, limited=1, waiting=1, another=1, open_=1, unlinked=1)
+    check("v6_another_sign_in_line_has_its_own_count: the count line is one line of the job summary",
+          count_line(5, 1, 1, 1, 1, 1) in r["summary"].splitlines(), r["summary"])
+
+
+def v6_tag_rule_counted_not_failed():
+    print("deployer: a tag rule without main_only")
+    reg = pairs_register(pair_repo(environments=[entry(tags=["v*"])]))
+    r = dverdict(reg=reg)
+    passes_with("v6_tag_rule_counted_not_failed: another repository: the register's tags", r, d=1, limited=1, tags=1)
+    r = dverdict({"api": [subject_line(), whole_line()]}, reg)
+    passes_with("v6_tag_rule_counted_not_failed: counted beside P", r, d=1, waiting=1, tags=1)
+    r = dverdict(live=[{"name": "main", "type": "branch"}, {"name": "v*", "type": "tag"}])
+    passes_with("v6_tag_rule_counted_not_failed: the calling repo: the live rule", r, d=1, limited=1, tags=1)
+    r = dverdict(reg=reg, live=[{"name": "main", "type": "branch"}])
+    passes_with("v6_tag_rule_counted_not_failed: the calling repo with no live tag is not counted", r, d=1, limited=1)
+
+
+def v6_tag_rule_fails_when_main_only():
+    print("deployer: main_only")
+    r = dverdict(reg=pairs_register(pair_repo(environments=[entry(tags=["v*"], main_only=True)])))
+    one_error("v6_tag_rule_fails_when_main_only: the register's tag", r, "V6",
+              "api: Environment stage is main_only in repos.yaml, but lists the tag rule `v*`: only the default "
+              "branch main may sign in as api-deployer. Fix: remove `v*` under tags of stage of api in repos.yaml, "
+              "then re-run env-up")
+    reg = pairs_register(pair_repo(environments=[entry(main_only=True)]))
+    for label, extra, kind in (("a live tag rule", {"name": "v*", "type": "tag"}, "tag"),
+                               ("a second live branch", {"name": "release/*", "type": "branch"}, "branch")):
+        r = dverdict(reg=reg, live=[{"name": "main", "type": "branch"}, extra])
+        one_error(f"v6_tag_rule_fails_when_main_only: {label}", r, "V6",
+                  f"api: Environment stage is main_only in repos.yaml, but its live rule holds the {kind} rule "
+                  f"`{extra['name']}`: only the default branch main may sign in as api-deployer. Fix: remove the {kind} "
+                  f"rule `{extra['name']}` from Environment stage of Example-Org/api, then re-run env-up")
+
+
+def main_only_case_table_v6_column():
+    print("deployer: the shared case table, V6 column")
+    cases = json.loads(CASE_TABLE.read_text())["cases"]
+    examined, wrong = 0, []
+    for c in cases:
+        kw = {} if c["default_branch"] is None else {"default_branch": c["default_branch"]}
+        env = c["entry"]["name"]
+        r = dverdict({"api": [subject_line(env=env)]},
+                     pairs_register(pair_repo(env=env, environments=[c["entry"], *c.get("beside", [])], **kw)),
+                     live=c["live"], live_env=env)
+        examined += 1
+        if c["expect"]["v6"] == "pass":
+            ok = r["rc"] == 0 and count_line(1, limited=1, tags=int(c["expect"]["tag_counted"])) in r["out"]
+        else:
+            errs = errors(r)
+            ok = r["rc"] == 1 and len(errs) == 1 and errs[0].startswith("::error::V6 ") and "CANNOT-VERIFY" not in errs[0]
+        if not ok:
+            wrong.append((c["id"], r["rc"], errors(r), r["out"][-200:], r["err"][-200:]))
+    print(f"main_only_case_table_v6_column: examined {examined} of {len(cases)} cases")
+    check(f"main_only_case_table_v6_column: examined {examined} of {len(cases)}",
+          examined == len(cases) == 14 and not wrong, wrong)
+
+
+def deployer_structure_cases():
+    print("deployer: the workflow")
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    vstep = next(s for s in jobs["verdict"]["steps"] if s.get("name", "").startswith("Verdict"))
+    check("the verdict step gets the project number and the pool through env:",
+          vstep["env"].get("PROJECT_NUMBER") == "${{ inputs.project_number }}"
+          and vstep["env"].get("POOL") == "${{ inputs.pool }}", vstep["env"])
+    f5 = jobs["f5-wif-link"]["with"]
+    check("F5 is handed the register F9 reads, and never prune",
+          f5.get("environments_register_path") == "${{ inputs.register_path }}" and "prune" not in f5, f5)
+
+
+def deployer_cases():
+    for fn in (v6_covers_every_deployer_pair, v6_a_read_never_eats_the_list, v6_deployer_pairs_examined_outside_the_mode,
+               v6_deployer_environment_not_listed_fails, v6_deployer_environment_without_a_rule_fails,
+               v6_deployer_repo_in_report_mode_fails, v6_open_deployer_is_counted_not_failed,
+               v6_whole_repo_line_live_counts_as_waiting, v6_key_without_a_link_is_counted,
+               v6_another_sign_in_line_has_its_own_count, v6_tag_rule_counted_not_failed,
+               v6_tag_rule_fails_when_main_only, main_only_case_table_v6_column, deployer_structure_cases):
+        fn()
+
+
 def main():
     doctor_cases()
     two_register_cases()
@@ -1337,6 +1652,7 @@ def main():
     f9_changes_cases()
     structure_cases()
     project_owned_cases()
+    deployer_cases()
     print(f"\n{CASES} checks, {len(FAILURES)} failed")
     return 1 if FAILURES else 0
 

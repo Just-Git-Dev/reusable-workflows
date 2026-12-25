@@ -325,6 +325,94 @@ def f5():
           and (wf.step(A) or {}).get("if") == "${{ !inputs.report_only }}")
 
 
+def deployer_environment_cases():
+    """The fetch, plan, first and last steps for a deployer with one Environment (register section 14)."""
+    wf = Workflow("repos-wif-link.yml", "wif-link")
+    F, P, L = "Fetch live state", "Plan", "Fail on a finding (report_only)"
+    first = "Refuse unless repo-admin on the main branch"
+    ok = {"ENVIRONMENT": "repo-admin", "REF": "refs/heads/main", "REGISTER_PATH": "repos.yaml"}
+    for value in ("../x.yaml", "/etc/x", "a b"):
+        r = wf.run(first, env=dict(ok, ENVIRONMENTS_REGISTER_PATH=value))
+        check(f"F5 first step: environments_register_path {value!r} is refused",
+              r["rc"] == 1 and f"::error::environments_register_path '{value}' is not a plain relative path" in r["out"],
+              (r["rc"], r["out"]))
+    for value in ("", "root/repos.yaml"):
+        r = wf.run(first, env=dict(ok, ENVIRONMENTS_REGISTER_PATH=value))
+        check(f"F5 first step: environments_register_path {value!r} passes", r["rc"] == 0, r["out"])
+    step = wf.step(first) or {}
+    check("F5 first step: the input reaches it, before the checkout",
+          (step.get("env") or {}).get("ENVIRONMENTS_REGISTER_PATH") == "${{ inputs.environments_register_path }}"
+          and wf.steps[0].get("name") == first, step.get("env"))
+    on = wf.doc.get("on") or wf.doc.get(True)
+    inp = on["workflow_call"]["inputs"].get("environments_register_path", {})
+    check("F5 input environments_register_path: an optional string, empty by default",
+          inp.get("type") == "string" and inp.get("default") == "" and inp.get("required") is False, inp)
+    env = (wf.step(P) or {}).get("env") or {}
+    check("F5 plan step: prune and environments_register_path are wired",
+          env.get("PRUNE") == "${{ inputs.prune }}"
+          and env.get("ENVIRONMENTS_REGISTER_PATH") == "${{ inputs.environments_register_path }}", env)
+
+    reg = yaml.safe_load(OFF_REG)
+    reg["defaults"]["environment"] = "stage"
+    reg["defaults"]["mode"] = "enforce"
+    for x in reg["repos"]:
+        x["mode"] = "enforce"
+        x["environments"] = [{"name": "stage", "branches": ["main"]}]
+    keyed = yaml.safe_dump(reg)
+    r = wf.run(F, {"repos.yaml": OFF_REG}, pols={PAY: {"etag": "e", "bindings": [
+        {"role": "roles/x", "members": ["user:a@example.com"], "condition": {"title": "t"}}]}})
+    st = json.loads(r["files"].get("state.json") or "{}")
+    check("F5 fetch off: a condition is recorded on the account's entry",
+          st.get("service_accounts", {}).get(PAY, {}).get("conditional") is True, st)
+    subject = ("principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/subject/"
+               "repo:Example-Org/payments-api:environment:stage" % (NUM, POOL))
+    live = state(pay_bind=[LINK, {"role": LINK["role"], "members": [subject]}])
+    for prune, verb in (("true", "remove-wif-binding"), ("false", "drift")):
+        r = wf.run(P, {"repos.yaml": keyed, "state.json": live}, env={"PRUNE": prune})
+        p = json.loads(r["files"].get("plan.json") or "[]")
+        check(f"F5 plan step: prune {prune} plans {verb} for the whole-repo line",
+              r["rc"] == 0 and [a["action"] for a in p if a["details"].get("service_account") == PAY] == [verb], r["out"])
+        own = json.loads(r["files"].get("owned.json") or "{}")
+        check(f"F5 plan step: owned.json holds the deployers map (prune {prune})",
+              own.get("deployers", {}).get(PAY, {}).get("wanted") == subject and "links" not in own, own)
+    other = yaml.safe_load(keyed)
+    for x in other["repos"]:
+        x["environments"] = []
+    r = wf.run(P, {"repos.yaml": keyed, "state.json": live, "env.yaml": yaml.safe_dump(other)},
+               env={"ENVIRONMENTS_REGISTER_PATH": "env.yaml"})
+    p = json.loads(r["files"].get("plan.json") or "[]")
+    own = json.loads(r["files"].get("owned.json") or "{}")
+    check("F5 plan step: the environments register is read by the plan and by owned.json",
+          r["rc"] == 0 and any(a["action"] == "environment-not-listed" for a in p)
+          and own.get("deployers", {}).get(PAY, {}).get("fact") == "not-listed", (r["out"], own))
+    for label, content, why in (("missing", None, "the file does not exist"), ("broken", "a: [", "not valid YAML"),
+                                ("a list", "- a\n", "not a mapping")):
+        files = {"repos.yaml": keyed, "state.json": live}
+        if content is not None:
+            files["env.yaml"] = content
+        r = wf.run(P, files, env={"ENVIRONMENTS_REGISTER_PATH": "env.yaml"})
+        check(f"F5 plan step: an environments register that is {label} gives its text and no plan",
+              r["rc"] == 1 and f"error: register: environments_register_path env.yaml: {why}" in r["out"]
+              and not r["files"].get("plan.json") and "owned.json" not in r["files"], (r["rc"], r["out"]))
+
+    r = wf.run(P, {"repos.yaml": keyed, "state.json": live}, env={"PRUNE": "false"})
+    r = wf.run("Report", {"plan.json": r["files"].get("plan.json") or "[]",
+                          "owned.json": r["files"].get("owned.json") or "{}"})
+    check("F5 report: the summary lists every account of the map with subject, fact and wanted_live",
+          f"| {PAY} | `{subject}` | ok | true |" in r["summary"], r["summary"])
+
+    plan_json = [{"feature": "wif-link", "repo": "payments-api", "action": "unregistered-binding",
+                  "details": {"service_account": PAY, "role": LINK["role"], "member": "user:a@example.com"}}]
+    env = {"REPORT_ONLY": "true"}
+    r = wf.run(L, {"repos.yaml": OFF_REG, "plan.json": plan_json}, env=env)
+    check("F5 last step: a missing owned.json counts as no map", r["rc"] == 0, (r["rc"], r["out"]))
+    for label, own, rc in (("on a map account", {"deployers": {PAY: {}}}, 1),
+                           ("on another account", {"deployers": {LED: {}}}, 0), ("an empty owned.json", {}, 0)):
+        r = wf.run(L, {"repos.yaml": OFF_REG, "plan.json": plan_json, "owned.json": own}, env=env)
+        check(f"F5 last step off: an extra line {label}: exit {rc}", r["rc"] == rc
+              and ("::error::report_only: 0 difference(s), 1 extra" in r["out"]) is bool(rc), (r["rc"], r["out"]))
+
+
 def s3_cases():
     """S3: the caller's checkout (the working directory) never feeds code into the install step or the F6 Report."""
     import re
@@ -372,6 +460,7 @@ def s3_cases():
 
 def main():
     f5()
+    deployer_environment_cases()
     s3_cases()
     print(f"repos_mode_step: {RAN} checks, {len(FAILURES)} failed")
     for f in FAILURES:

@@ -38,6 +38,12 @@ n=$(( $(cat "$STUB_DIR/count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$STUB_DIR/count"
 { printf '%s\\x1f' "$(basename "$0")" "$@"; echo; } >> "$STUB_DIR/calls.log"
 [ "${FAIL_ON:-0}" = "$n" ] && { echo "stub: forced failure on call $n" >&2; exit 1; }
+if [ "$1 $2 $3" = "iam service-accounts get-iam-policy" ]; then
+  k=$(( $(cat "$STUB_DIR/reads" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$STUB_DIR/reads"
+  [ -f "$STUB_DIR/read-$k" ] || exit 0
+  [ "$(cat "$STUB_DIR/read-$k")" = "FAIL" ] && { echo "ERROR: PERMISSION_DENIED: no" >&2; exit 1; }
+  cat "$STUB_DIR/read-$k"
+fi
 [ "$1 $2 $3" = "run services describe" ] && { echo "ERROR: Cannot find service [$4]" >&2; exit 1; }
 exit 0
 """
@@ -52,7 +58,7 @@ def extract_step(workflow, step_name):
     raise SystemExit(f"step '{step_name}' not found in {workflow}")
 
 
-def run_apply(body, plan, *, env=None, fail_on=0, public=None):
+def run_apply(body, plan, *, env=None, fail_on=0, public=None, owned=None, reads=()):
     """Run the body in a scratch dir holding plan.json (also $RUNNER_TEMP); return rc, output,
     the stubbed calls (list of argv lists) and the files left in the working dir."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -64,6 +70,10 @@ def run_apply(body, plan, *, env=None, fail_on=0, public=None):
             f.write_text(STUB)
             f.chmod(0o755)
         (tmp / "work" / "plan.json").write_text(json.dumps(plan))
+        if owned is not None:                        # F5: the Plan step's second reading
+            (tmp / "work" / "owned.json").write_text(json.dumps(owned))
+        for i, answer in enumerate(reads):           # F5: the i-th get-iam-policy of the step
+            (tmp / "stub" / f"read-{i + 1}").write_text(answer if isinstance(answer, str) else json.dumps(answer))
         if public is not None:                       # F7: the Plan step's list of `public: true` services
             (tmp / "work" / "public.json").write_text(json.dumps(public))
         e = dict(os.environ)
@@ -203,6 +213,54 @@ def wif_cases():
         check(f"F5 non-deployer SA ({label}): step fails", r["rc"] != 0, r["out"])
         check(f"F5 non-deployer SA ({label}): no call made (even the valid action before it)",
               r["calls"] == [], r["calls"])
+
+
+def wif_prune_cases():
+    """The removal of a paired deployer's old line: the second read just before it decides (register section 14)."""
+    sa = "one-aa-deployer"
+    pool = "projects/1/locations/global/workloadIdentityPools/p"
+    whole = f"principalSet://iam.googleapis.com/{pool}/attribute.repository/Example-Org/one-aa"
+    prefix = f"principal://iam.googleapis.com/{pool}/subject/repo:Example-Org/one-aa:"
+    want = prefix + "environment:stage"
+    owned = {"deployers": {sa: {"repo": "one-aa", "subject": want, "whole_repo": whole, "own_prefix": prefix,
+                                "fact": "ok", "wanted": want, "wanted_live": True, "marked": None}}}
+    rm = act("wif-link", "one-aa", "remove-wif-binding", {"service_account": sa, "role": ROLE, "member": whole})
+    email = f"{sa}@example-proj.iam.gserviceaccount.com"
+    live = {"etag": "e", "bindings": [{"role": ROLE, "members": [whole, want]}]}
+
+    def go(reads, prune="true"):
+        return run_apply(extract_step("repos-wif-link.yml", WIF_STEP), [rm], owned=owned, reads=reads,
+                         env={"PROJECT_ID": "example-proj", "PROJECT_NUMBER": "1", "POOL": "p", "PRUNE": prune})
+
+    verbs = lambda r: [c[3] for c in r["calls"]]
+    r = go([live, live])
+    check("F5 prune: read, remove, read", r["rc"] == 0 and verbs(r) ==
+          ["get-iam-policy", "remove-iam-policy-binding", "get-iam-policy"], (r["rc"], r["out"], r["calls"]))
+    check("F5 prune: the removal is the one planned line",
+          wif_call(sa, whole)[:3] + ["remove-iam-policy-binding"] + wif_call(sa, whole)[4:] in r["calls"], r["calls"])
+    for label, answer in (("refused", "FAIL"), ("without an etag", {}), ("empty", ""), ("partial", '{"bindings": [')):
+        r = go([answer])
+        check(f"F5 prune: a second read {label} removes nothing",
+              r["rc"] == 1 and verbs(r) == ["get-iam-policy"] and f"::error::{email}: the policy could not be read "
+              "again before a removal (" in r["out"] and "); nothing more is removed" in r["out"],
+              (r["rc"], r["out"], r["calls"]))
+    for label, answer in (("another role", {"etag": "e", "bindings": [{"role": "roles/x", "members": [want]}]}),
+                          ("only the whole-repo line", {"etag": "e", "bindings": [{"role": ROLE, "members": [whole]}]}),
+                          ("a conditional line", {"etag": "e", "bindings": [
+                              {"role": ROLE, "members": [want], "condition": {"title": "t"}}]})):
+        r = go([answer])
+        check(f"F5 prune: the wanted line as {label} is not 'still there'",
+              r["rc"] == 1 and verbs(r) == ["get-iam-policy"]
+              and f"::error::{email}: the wanted sign-in line is no longer live; nothing more is removed" in r["out"],
+              (r["rc"], r["out"], r["calls"]))
+    # the list of writes itself cannot be built: a lost failure would apply nothing and stay green
+    r = run_apply(extract_step("repos-wif-link.yml", WIF_STEP), [rm], owned=owned, reads=[live, live],
+                  env={"PROJECT_ID": "example-proj", "PROJECT_NUMBER": "1", "POOL": "p", "PRUNE": "true",
+                       "BASH_FUNC_jq%%": '() { case "$*" in *last:*) return 5;; esac; command jq "$@"; }'})
+    check("F5: a list of writes that cannot be built fails the step", r["rc"] != 0 and r["calls"] == [],
+          (r["rc"], r["out"], r["calls"]))
+    r = go([live, live], prune="false")
+    check("F5 prune: prune false, no call at all", r["rc"] != 0 and r["calls"] == [], (r["rc"], r["calls"]))
 
 
 # ---------------------------------------------------------------- F6 repos-service-accounts
@@ -731,6 +789,7 @@ def main():
     targets_cases()
     create_cases()
     wif_cases()
+    wif_prune_cases()
     sa_cases()
     deploy_cases()
     deploy_gated_cases()

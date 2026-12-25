@@ -59,7 +59,7 @@ jobs:
             "https://github.com/koalaman/shellcheck/releases/download/${SC_VERSION}/shellcheck-${SC_VERSION}.linux.x86_64.tar.xz"
           echo "${SC_SHA256}  $RUNNER_TEMP/sc.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/sc.tar.xz" -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/shellcheck-${SC_VERSION}/shellcheck" --version | grep -qx "version: ${SC_VERSION#v}"
+          grep -qx "version: ${SC_VERSION#v}" <<<"$("$RUNNER_TEMP/shellcheck-${SC_VERSION}/shellcheck" --version)"
           echo "$RUNNER_TEMP/shellcheck-${SC_VERSION}" >> "$GITHUB_PATH"
 
       # Pinned and checksummed. This replaces raven-actions/actionlint, which installed AND ran
@@ -237,7 +237,7 @@ jobs:
             "https://github.com/koalaman/shellcheck/releases/download/${SC_VERSION}/shellcheck-${SC_VERSION}.linux.x86_64.tar.xz"
           echo "${SC_SHA256}  $RUNNER_TEMP/sc.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/sc.tar.xz" -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/shellcheck-${SC_VERSION}/shellcheck" --version | grep -qx "version: ${SC_VERSION#v}"
+          grep -qx "version: ${SC_VERSION#v}" <<<"$("$RUNNER_TEMP/shellcheck-${SC_VERSION}/shellcheck" --version)"
           echo "$RUNNER_TEMP/shellcheck-${SC_VERSION}" >> "$GITHUB_PATH"
 
       - name: install pinned actionlint  # same pin as the lint job
@@ -622,7 +622,7 @@ jobs:
           echo "${AL_SHA256}  $RUNNER_TEMP/al.tar.gz" | shasum -a 256 -c -
           tar -xzf "$RUNNER_TEMP/al.tar.gz" -C "$bin" actionlint
           echo "$bin" >> "$GITHUB_PATH"
-          "$bin/shellcheck" --version | grep -qx "version: ${SC_VERSION#v}"
+          grep -qx "version: ${SC_VERSION#v}" <<<"$("$bin/shellcheck" --version)"
           "$bin/actionlint" --version | sed -n 1p | grep -qx "${AL_VERSION}"
 
       - name: preflight test suite
@@ -689,7 +689,7 @@ jobs:
           echo "${AL_SHA256}  $RUNNER_TEMP/al.tar.gz" | shasum -a 256 -c -
           tar -xzf "$RUNNER_TEMP/al.tar.gz" -C "$bin" actionlint
           echo "$bin" >> "$GITHUB_PATH"
-          "$bin/shellcheck" --version | grep -qx "version: ${SC_VERSION#v}"
+          grep -qx "version: ${SC_VERSION#v}" <<<"$("$bin/shellcheck" --version)"
           "$bin/actionlint" --version | sed -n 1p | grep -qx "${AL_VERSION}"
 
       - name: preflight test suite
@@ -718,7 +718,7 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | shasum -a 256 -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C .tools/bin gitleaks
-          .tools/bin/gitleaks version | grep -qx "${GITLEAKS_VERSION}"
+          grep -qx "${GITLEAKS_VERSION}" <<<"$(.tools/bin/gitleaks version)"
 
       - name: scanner self-test
         run: make secrets-selftest
@@ -752,7 +752,7 @@ jobs:
             "https://github.com/kubernetes-sigs/kind/releases/download/v${KIND_VERSION}/kind-linux-amd64"
           echo "${KIND_SHA256}  $RUNNER_TEMP/kind-${KIND_VERSION}/kind" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/kind-${KIND_VERSION}/kind"
-          "$RUNNER_TEMP/kind-${KIND_VERSION}/kind" version | grep -q "v${KIND_VERSION}"
+          grep -q "v${KIND_VERSION}" <<<"$("$RUNNER_TEMP/kind-${KIND_VERSION}/kind" version)"
           echo "$RUNNER_TEMP/kind-${KIND_VERSION}" >> "$GITHUB_PATH"
 
       - name: install pinned kubectl
@@ -766,7 +766,7 @@ jobs:
             "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
           echo "${KUBECTL_SHA256}  $RUNNER_TEMP/kubectl-${KUBECTL_VERSION}/kubectl" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/kubectl-${KUBECTL_VERSION}/kubectl"
-          "$RUNNER_TEMP/kubectl-${KUBECTL_VERSION}/kubectl" version --client | grep -q "v${KUBECTL_VERSION}"
+          grep -q "v${KUBECTL_VERSION}" <<<"$("$RUNNER_TEMP/kubectl-${KUBECTL_VERSION}/kubectl" version --client)"
           echo "$RUNNER_TEMP/kubectl-${KUBECTL_VERSION}" >> "$GITHUB_PATH"
 
       - name: install pinned helm 3
@@ -779,7 +779,7 @@ jobs:
           echo "${HELM_SHA256}  $RUNNER_TEMP/helm3.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/helm3"
           tar -xzf "$RUNNER_TEMP/helm3.tar.gz" -C "$RUNNER_TEMP/helm3" --strip-components=1 linux-amd64/helm
-          "$RUNNER_TEMP/helm3/helm" version --short | grep -q "^v${HELM_VERSION}"
+          grep -q "^v${HELM_VERSION}" <<<"$("$RUNNER_TEMP/helm3/helm" version --short)"
           echo "RW_HELM3_DIR=$RUNNER_TEMP/helm3" >> "$GITHUB_ENV"
 
       - name: install pinned helm 4
@@ -792,7 +792,7 @@ jobs:
           echo "${HELM_SHA256}  $RUNNER_TEMP/helm4.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/helm4"
           tar -xzf "$RUNNER_TEMP/helm4.tar.gz" -C "$RUNNER_TEMP/helm4" --strip-components=1 linux-amd64/helm
-          "$RUNNER_TEMP/helm4/helm" version --short | grep -q "^v${HELM_VERSION}"
+          grep -q "^v${HELM_VERSION}" <<<"$("$RUNNER_TEMP/helm4/helm" version --short)"
           echo "RW_HELM4_DIR=$RUNNER_TEMP/helm4" >> "$GITHUB_ENV"
 
       # The kind node image and busybox, both by digest. The digests are from the kind v0.33.0 release notes

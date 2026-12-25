@@ -603,6 +603,18 @@ def test_every_run_step_gets_bash_with_pipefail():
         "ci.yml needs a top-level `defaults: run: shell: bash` (GitHub's implicit shell has no pipefail)"
 
 
+def test_no_version_check_pipes_the_tool_into_grep_q():
+    """`grep -q` stops at the first match; a tool still printing then dies of SIGPIPE, and pipefail makes
+    that exit 141 (run 51643064134: `kubectl version --client`). Read the output first: grep -q ... <<<"$(...)"."""
+    piped = re.compile(r"version\b[^|\n]*\|\s*grep\s+-\w*q")
+    read_first = re.compile(r'grep -\w*q\w* "[^"\n]*" <<<"\$\([^\n]*version')
+    bodies = [s["run"] for s in run_steps()]
+    bad = [line.strip() for b in bodies for line in b.splitlines() if piped.search(line)]
+    assert not bad, f"{len(bad)} version check(s) can fail by timing alone: {bad}"
+    examined = sum(len(read_first.findall(b)) for b in bodies)
+    assert examined >= 9, f"found only {examined} version checks that read the output first"
+
+
 def test_pinned_promtool_is_fetchable_and_checksummed_per_platform():
     text = makefile_text()
     with open(CI_YML, encoding="utf-8") as fh:

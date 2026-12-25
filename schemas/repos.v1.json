@@ -31,7 +31,8 @@
       "properties": {
         "name": {"$ref": "#/$defs/envName"},
         "branches": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "tags": {"type": "array", "items": {"type": "string", "minLength": 1}}
+        "tags": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "main_only": {"type": "boolean"}
       }
     },
     "saName": {"type": "string", "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"},
@@ -69,7 +70,8 @@
         "visibility": {"$ref": "#/$defs/visibility"},
         "default_branch": {"$ref": "#/$defs/branchName"},
         "settings": {"$ref": "#/$defs/settings"},
-        "accounts": {"const": "project-owned"}
+        "accounts": {"const": "project-owned"},
+        "environment": {"$ref": "#/$defs/envName"}
       }
     },
     "serviceAccount": {
@@ -92,6 +94,7 @@
           "not": {"required": ["gke"]},
           "properties": {
             "cloud_run": {"$ref": "#/$defs/serviceName"},
+            "environment": {"$ref": "#/$defs/envName"},
             "region": {"$ref": "#/$defs/regionName"},
             "runtime_service_account": {"$ref": "#/$defs/saName"},
             "image_repository": {"$ref": "#/$defs/slashPair"},
@@ -151,7 +154,8 @@
           }
         },
         "deploys": {"type": "array", "items": {"$ref": "#/$defs/deploy"}},
-        "environments": {"type": "array", "items": {"$ref": "#/$defs/environment"}}
+        "environments": {"type": "array", "items": {"$ref": "#/$defs/environment"}},
+        "writers": {"type": "array", "items": {"type": "string"}}
       }
     }
   }
