@@ -104,7 +104,7 @@ permissions:
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
-  WORKFLOW_VERSION: v8.8.0
+  WORKFLOW_VERSION: v8.8.1
 
 jobs:
   ensure:
@@ -155,7 +155,7 @@ jobs:
       - name: Mint App token (write)
         id: token_write
         if: ${{ !inputs.dry_run && inputs.client_id != '' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ inputs.client_id }}
           private-key: ${{ secrets.app_key }}
@@ -169,7 +169,7 @@ jobs:
       - name: Mint App token (read-only, dry run)
         id: token_dry
         if: ${{ inputs.dry_run && inputs.client_id != '' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ inputs.client_id }}
           private-key: ${{ secrets.app_key }}
@@ -184,7 +184,7 @@ jobs:
       # action.yml). The ref is REMOTE on purpose: `./actions/...` would resolve to the CALLER's
       # repo. scripts/stamp_version.py rewrites the vX.Y.Z at release.
       - name: Ensure the widget
-        uses: Just-Git-Dev/reusable-workflows/actions/ensure-turnstile@73b105af64d6c52a417b6e4fa3deedeb56ae5372  # v8.8.0
+        uses: Just-Git-Dev/reusable-workflows/actions/ensure-turnstile@e00def4e24ba44c30410e5c7154e10def76b21ad  # v8.8.1
         with:
           env: ${{ inputs.env }}
           widget_name: ${{ inputs.widget_name }}

@@ -14,7 +14,7 @@ it also gives its own account `roles/pubsub.publisher` on that dead-letter topic
 that of whoever sets one.
 
 ```yaml
-uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-pubsub.yml@v8.8.0   # first exists in v8.2.0; the release stamps this pin
+uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-pubsub.yml@v8.8.1   # first exists in v8.2.0; the release stamps this pin
 ```
 
 ## The manifest
@@ -548,7 +548,7 @@ jobs:
     outputs:
       worker: ${{ steps.read.outputs.worker }}
     steps:
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_RELEASER_SA }}     # an account that may read the service
@@ -565,7 +565,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-pubsub.yml@v8.8.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-pubsub.yml@v8.8.1
     with:
       gcp_project: my-project-staging
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}

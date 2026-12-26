@@ -10,7 +10,7 @@ once, before it drafts or publishes anything. For each listed service it checks 
 It only reads. It never waits for a run, never starts one and never re-runs one.
 
 ```yaml
-- uses: Just-Git-Dev/reusable-workflows/actions/check-release-gate@v8.8.0
+- uses: Just-Git-Dev/reusable-workflows/actions/check-release-gate@v8.8.1
 ```
 
 ## Why this exists
@@ -129,7 +129,7 @@ jobs:
     environment: release
     steps:
       - id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_KEY }}
@@ -139,7 +139,7 @@ jobs:
           permission-contents: read
 
       # Pin the commit SHA of the release tag if your repo SHA-pins every action.
-      - uses: Just-Git-Dev/reusable-workflows/actions/check-release-gate@v8.8.0
+      - uses: Just-Git-Dev/reusable-workflows/actions/check-release-gate@v8.8.1
         with:
           token: ${{ steps.app.outputs.token }}
           services: |

@@ -97,7 +97,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-gke-service.yml@v8.8.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-gke-service.yml@v8.8.1
     with:
       gcp_region: asia-south1
       gar_project: zs-products
@@ -126,7 +126,7 @@ on:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-gke-service.yml@v8.8.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-gke-service.yml@v8.8.1
     with:
       gcp_region: asia-southeast1
       gar_repo: backend
