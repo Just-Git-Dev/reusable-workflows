@@ -71,7 +71,7 @@ permissions:
 
 jobs:
   run:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-alerts.yml@v8.8.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-alerts.yml@v8.8.2
     with:
       gcp_project: my-gcp-project
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}

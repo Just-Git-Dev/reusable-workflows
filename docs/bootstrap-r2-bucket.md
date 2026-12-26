@@ -5,7 +5,7 @@ on your zone serves it, the `r2.dev` managed public URL is **off**, and a real o
 trip proves the public path works. Idempotent: a second run changes nothing and says so.
 
 ```yaml
-uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-r2-bucket.yml@v8.8.1
+uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-r2-bucket.yml@v8.8.2
 ```
 
 Since v8.2.0 it can also make a [private bucket](#private-mode-mode-private), with no public address at all.
@@ -88,7 +88,7 @@ Token: only **Workers R2 Storage: Edit** on the account. No zone permission.
 it can still serve its files. This workflow cannot see those.
 
 ```yaml
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-r2-bucket.yml@v8.8.1   # mode needs v8.2.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-r2-bucket.yml@v8.8.2   # mode needs v8.2.0
     with:
       mode: private
       account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -157,7 +157,7 @@ permissions:
 
 jobs:
   bucket:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-r2-bucket.yml@v8.8.1
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/bootstrap-r2-bucket.yml@v8.8.2
     with:
       account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       bucket_name: my-bucket
