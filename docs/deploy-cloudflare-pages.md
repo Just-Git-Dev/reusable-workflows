@@ -135,7 +135,7 @@ jobs:
     # deploy jobs stay read-only.
     permissions:
       contents: write
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-node.yml@v8.8.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-node.yml@v8.8.1
     with:
       node_version: '24'
       # Chain extra gates with && — each is a plain shell command.
@@ -148,7 +148,7 @@ jobs:
   stage:
     needs: ci
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'   # CHANGE ME
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloudflare-pages.yml@v8.8.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloudflare-pages.yml@v8.8.1
     with:
       project_name: myapp-stage                       # CHANGE ME
       account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -161,7 +161,7 @@ jobs:
   prod:
     needs: ci
     if: startsWith(github.ref, 'refs/tags/v')
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloudflare-pages.yml@v8.8.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloudflare-pages.yml@v8.8.1
     with:
       project_name: myapp-prod                        # CHANGE ME
       account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -188,7 +188,7 @@ checks them with [release-source](release-source.md):
       commit: ${{ steps.s.outputs.commit }}
     steps:
       - id: s
-        uses: Just-Git-Dev/reusable-workflows/actions/release-source@v8.8.0   # since v8.7.0
+        uses: Just-Git-Dev/reusable-workflows/actions/release-source@v8.8.1   # since v8.7.0
         with:
           tag: ${{ inputs.tag }}
           commit: ${{ inputs.commit }}
@@ -239,7 +239,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloudflare-pages.yml@v8.8.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloudflare-pages.yml@v8.8.1
     with:
       project_name: my-website
       account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -270,7 +270,7 @@ on:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloudflare-pages.yml@v8.8.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloudflare-pages.yml@v8.8.1
     with:
       project_name: my-app
       account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -308,7 +308,7 @@ differing in the project and whatever selects the environment's config:
 # .github/workflows/deploy-pages-stage.yaml   → push to `development`
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloudflare-pages.yml@v8.8.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloudflare-pages.yml@v8.8.1
     with:
       project_name: myapp-stage
       account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}

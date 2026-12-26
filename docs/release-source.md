@@ -7,7 +7,7 @@ this run a release of this commit, or a build of the base branch?** It refuses e
 It only reads, through the GitHub API with the job's `GITHUB_TOKEN`, and clones nothing.
 
 ```yaml
-- uses: Just-Git-Dev/reusable-workflows/actions/release-source@v8.8.0   # since v8.7.0
+- uses: Just-Git-Dev/reusable-workflows/actions/release-source@v8.8.1   # since v8.7.0
   with:
     tag: ${{ inputs.tag }}
     commit: ${{ inputs.commit }}
@@ -178,14 +178,14 @@ jobs:
       mode: ${{ steps.s.outputs.mode }}
     steps:
       - id: s
-        uses: Just-Git-Dev/reusable-workflows/actions/release-source@v8.8.0   # since v8.7.0
+        uses: Just-Git-Dev/reusable-workflows/actions/release-source@v8.8.1   # since v8.7.0
         with:
           tag: ${{ inputs.tag }}
           commit: ${{ inputs.commit }}
   image:                        # push: the build of main. release: reuse it, add the version label
     needs: source
     permissions: {contents: read, id-token: write, deployments: write}
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.8.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.8.1
     with:
       build_only: true
       reuse_existing_image: true
@@ -206,7 +206,7 @@ jobs:
     needs: [source, image]
     if: needs.source.outputs.mode == 'release'
     permissions: {contents: read, id-token: write}
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/release-live-check.yml@v8.8.0   # since v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/release-live-check.yml@v8.8.1   # since v8.7.0
     with:
       commit: ${{ needs.source.outputs.commit }}
       image_digest: ${{ needs.image.outputs.image_digest }}
@@ -218,7 +218,7 @@ jobs:
     needs: [source, image, image-check]
     if: needs.source.outputs.mode == 'release'
     permissions: {contents: read, id-token: write, deployments: write}
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.8.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.8.1
     with:
       image: <region>-docker.pkg.dev/<registry-project>/<repo>/<name>@${{ needs.image.outputs.image_digest }}
       github_environment: production
@@ -240,7 +240,7 @@ jobs:
     needs: [source, image, deploy]
     if: needs.source.outputs.mode == 'release'
     permissions: {contents: read, id-token: write}
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/release-live-check.yml@v8.8.0   # since v8.7.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/release-live-check.yml@v8.8.1   # since v8.7.0
     with:
       commit: ${{ needs.source.outputs.commit }}
       image_digest: ${{ needs.image.outputs.image_digest }}
