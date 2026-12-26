@@ -389,7 +389,6 @@ Proposed homes in brackets; move them and delete this section.
 - **Editing any `.github/workflows/*` file through the API needs the token's `workflow` OAuth
   scope.** `repo` alone 404s, which looks like a missing file. Fix: `gh auth refresh -s workflow`.
   [docs/PLATFORM.md]
-- actions/rotate-external-secret/action.yml:159 still pins create-github-app-token 64ab729a (v3.3.0); not covered by the release-flow mint test, bump separately
 - cleanup-gar-images.yml (step "probe update permission", ~L789) and retire-gar-packages.yml (~L246) call testIamPermissions and grep the body with no HTTP status check, so a 403/5xx reads as "not granted"; use the status-checked form in actions/env-up/lib.sh `testperms`
 - rotate-signing-keypair.yml:464-476 and actions/sync-bundle-key/add-bundle-version.sh:10-17 (v8.1.0 bug, left out of v8.2.0): `versions add` works, `versions list` then fails or is empty, so `new_version` is unset and the undo step never runs; fix idea: read the version from `versions add`'s own output
 - run-db-job.yml:190 (v8.1.0 bug, left out of v8.2.0): any failure of `gcloud run jobs describe` is read as "the job does not exist", so the workflow tries to create it; only a not-found answer may mean that

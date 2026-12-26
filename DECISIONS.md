@@ -2,8 +2,9 @@
 
 ## Index
 
-226 entries total — 92 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+227 entries total — 93 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-26` — [Land Dependabot #296: rotate-external-secret mints with 3.5.0 (patch, v8.8.2)](#2026-12-26--land-dependabot-296-rotate-external-secret-mints-with-350-patch-v882)
 - `2026-12-26` — [Land Dependabot #294: auth 3.1.0 closes a debug-log advisory; Dependabot now reads actions/* (RCA, patch)](#2026-12-26--land-dependabot-294-auth-310-closes-a-debug-log-advisory-dependabot-now-reads-actions-rca-patch)
 - `2026-12-25` — [One Environment per deployer and main_only: built (minor, v8.8.0)](#2026-12-25--one-environment-per-deployer-and-main_only-built-minor-v880)
 - `2026-12-25` — [env-up's verdict could skip the rest of its list after a read (RCA, patch)](#2026-12-25--env-ups-verdict-could-skip-the-rest-of-its-list-after-a-read-rca-patch)
@@ -230,6 +231,14 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-26 — Land Dependabot #296: rotate-external-secret mints with 3.5.0 (patch, v8.8.2)
+
+**Decision.** `actions/rotate-external-secret` moves create-github-app-token from 3.3.0 to 3.5.0, the version every other mint step uses since v8.8.1. Released as v8.8.2 (owner, 2026-12-26). This was the last old pin, and the first one Dependabot offered after it learned to read `actions/*`.
+
+**Proof.** The 3.3.0 to 3.4.0 diff was read on 2026-12-01 and the 3.4.0 to 3.5.0 diff on 2026-12-26 (entries of those dates). No input this action passes changed. The mint step runs only when `client_id` is set.
+
+**CI verdict, run 51891660521 (attempt 1).** Three jobs were red with one cause: the run started at 03:39 UTC and the v8.8.1 tag was cut at 03:44, so the stamp check held a change to released code, by design (README, "Cutting a release"). Attempt 2, after the tag, was green with no code change.
 
 ## 2026-12-26 — Land Dependabot #294: auth 3.1.0 closes a debug-log advisory; Dependabot now reads actions/* (RCA, patch)
 
