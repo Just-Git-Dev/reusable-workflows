@@ -25,8 +25,8 @@ permissions:
 env:
   # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
   # the tag. A called workflow cannot discover its own ref at runtime.
-  WORKFLOW_VERSION: v8.8.1
-  WORKFLOW_SOURCE_SHA: e00def4e24ba44c30410e5c7154e10def76b21ad  # v8.8.1
+  WORKFLOW_VERSION: v8.8.2
+  WORKFLOW_SOURCE_SHA: 3822f466cfb6a9d7c1bc2d47fc9804efd604fcb2  # v8.8.2
 
 jobs:
   lint:
