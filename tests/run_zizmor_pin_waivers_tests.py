@@ -2,6 +2,7 @@
 """Tests for scripts/zizmor_pin_waivers.py: an unpinned `uses:` must fail even when a
 `# zizmor: ignore[...]` comment or a zizmor.yml ignore hides it from the main zizmor run.
 Also: dependabot.yml must leave this repo's own refs to the release stamp."""
+import fnmatch
 import re
 import shutil
 import subprocess
@@ -9,6 +10,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "zizmor_pin_waivers.py"
@@ -93,6 +96,17 @@ class Dependabot(unittest.TestCase):
         text = (REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8")
         self.assertRegex(text, re.compile(
             r"ignore:[\s\S]*dependency-name:\s*[\"']?Just-Git-Dev/reusable-workflows/\*"))
+
+    def test_every_composite_action_folder_is_covered(self):
+        # `directory: /` reads only .github/workflows and a root action.yml, so the pins inside
+        # actions/*/action.yml stayed on a version with a published advisory (2026-12-26 entry).
+        cfg = yaml.safe_load((REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+        dirs = [d for u in cfg["updates"] if u["package-ecosystem"] == "github-actions"
+                for d in u.get("directories", [u.get("directory")])]
+        found = ["/" + str(p.parent.relative_to(REPO)) for p in sorted(REPO.glob("actions/*/action.yml"))]
+        self.assertGreater(len(found), 5)
+        self.assertIn("/", dirs)
+        self.assertEqual([f for f in found if not any(fnmatch.fnmatch(f, d) for d in dirs if d != "/")], [])
 
 
 if __name__ == "__main__":

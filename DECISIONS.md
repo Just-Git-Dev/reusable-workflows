@@ -2,8 +2,9 @@
 
 ## Index
 
-225 entries total — 91 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+226 entries total — 92 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-26` — [Land Dependabot #294: auth 3.1.0 closes a debug-log advisory; Dependabot now reads actions/* (RCA, patch)](#2026-12-26--land-dependabot-294-auth-310-closes-a-debug-log-advisory-dependabot-now-reads-actions-rca-patch)
 - `2026-12-25` — [One Environment per deployer and main_only: built (minor, v8.8.0)](#2026-12-25--one-environment-per-deployer-and-main_only-built-minor-v880)
 - `2026-12-25` — [env-up's verdict could skip the rest of its list after a read (RCA, patch)](#2026-12-25--env-ups-verdict-could-skip-the-rest-of-its-list-after-a-read-rca-patch)
 - `2026-12-25` — [CI version checks read the output before grep -q (RCA, exit 141)](#2026-12-25--ci-version-checks-read-the-output-before-grep--q-rca-exit-141)
@@ -229,6 +230,26 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-26 — Land Dependabot #294: auth 3.1.0 closes a debug-log advisory; Dependabot now reads actions/* (RCA, patch)
+
+**Decision.** Take the three bumps of Dependabot #294 and complete them by hand: google-github-actions/auth 3.0.0 to 3.1.0, actions/create-github-app-token 3.4.0 to 3.5.0, golangci/golangci-lint-action 9.3.0 to 10.0.0. The PR alone was red (run 51765348006).
+
+**Symptom.** Two test jobs failed: the mint SHA test and the deploy-split baseline. Separately, `actions/sync-bundle-key/action.yml` still used auth 3.0.0 twice, and the PR did not touch it.
+
+**Root cause.** The two tests pin exact SHAs on purpose, so a person reads the diff before a sign-in action moves. The missed file is a config gap: `directory: /` makes Dependabot read `.github/workflows` and a root `action.yml` only, never `actions/*/action.yml`.
+
+**Why it wasn't caught.** No check compared Dependabot's folders with the composite actions we ship. `TODO.md` already noted one stale pin of this kind (rotate-external-secret, mint 3.3.0) as a single item.
+
+**Fix.** Pins, the two tests and two doc examples moved; `dependabot.yml` now lists `/` and `/actions/*`.
+
+**Prevention.** `test_every_composite_action_folder_is_covered` (tests/run_zizmor_pin_waivers_tests.py), seen red before the config change. The rotate-external-secret pin is left to Dependabot's next run, which now reads it.
+
+**Why now.** auth 3.0.0 and earlier has advisory GHSA-c257-r45h-xgvv (medium, published 2026-12-18): with debug logging on, request headers with bearer tokens and some bodies were written to the log. 3.1.0 is the fixed version.
+
+**Proof of the pins.** Each SHA equals its tag (read from the GitHub API 2026-12-26). golangci-lint-action 10 is a move to ES modules with no input change. create-github-app-token 3.5.0 makes `private-key` optional: with an empty key it tries GitHub's OIDC sign-in, but only where the job has `id-token: write`. No workflow file here that mints an App token asks for that permission; a composite action runs with its caller's permissions.
+
+**CI verdict, same run.** `preflight test suite (macos-latest)` was cancelled after 15 minutes: "The job was not acquired by Runner of type hosted". Runs 51657310887 and 51333661231 had the same cancelled job as their only red one. GitHub capacity, no fix here.
 
 ## 2026-12-25 — One Environment per deployer and main_only: built (minor, v8.8.0)
 
