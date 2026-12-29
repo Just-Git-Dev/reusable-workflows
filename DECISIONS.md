@@ -2,8 +2,9 @@
 
 ## Index
 
-229 entries total — 95 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+230 entries total — 96 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-30` — [github_environment on promote-image and rollback-service; image_digest on promote-image (not released)](#2026-12-30--github_environment-on-promote-image-and-rollback-service-image_digest-on-promote-image-not-released)
 - `2026-12-29` — [A register may say who starts a Cloud Run job (cloud_run_job, derived starter), and F6 never strips a marker outside the mode (minor)](#2026-12-29--a-register-may-say-who-starts-a-cloud-run-job-cloud_run_job-derived-starter-and-f6-never-strips-a-marker-outside-the-mode-minor)
 - `2026-12-29` — [distribute-env-secrets: a repository secret as an explicit second target kind](#2026-12-29--distribute-env-secrets-a-repository-secret-as-an-explicit-second-target-kind)
 - `2026-12-26` — [Land Dependabot #296: rotate-external-secret mints with 3.5.0 (patch, v8.8.2)](#2026-12-26--land-dependabot-296-rotate-external-secret-mints-with-350-patch-v882)
@@ -233,6 +234,21 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-30 — github_environment on promote-image and rollback-service; image_digest on promote-image (not released)
+
+**Decision.** `promote-image` and `rollback-service` take an optional input `github_environment`, with the job line of `deploy-cloud-run`; `promote-image` gets the output `image_digest`. Not released.
+
+- **Why:** a job that calls a shared workflow cannot name an Environment, so the workflow has to. The same setting has now been added in several separate rounds.
+- **Default keeps today's behaviour:** empty gives `null`, so no Environment and the same sign-in subject.
+- **The name** is the one of 2026-12-17: `environment` already means the label of the Deployment record here.
+- **The equal-names refusal is in `promote-image` only:** it has the forward-only reader of deployment records. `rollback-service` reads none, so equal names are not refused there.
+- **Rollback to an existing revision** is closed by the same job line: both modes are steps of one job.
+- **The concurrency key is unchanged** although it has no service in it: a new key changes who waits for whom for present callers, the two files must keep one identical key, and the Kubernetes workflows have the same question, to be decided together.
+- **The digest step is separate and never fails the job:** the retag is already done and the roll must still run. The read is limited to 60 seconds. Present `promote-image` callers therefore see one extra registry read and possibly a warning.
+- **A class guard** (test G11) names the four shared workflows that still sign in to Google with no Environment: cloud-run-update, deploy-cluster-keyed, deploy-gke-service, manage-config-secrets.
+- **Not proven:** no run in a real Environment exists for either workflow. The sign-in subject form is not verified for repositories created after 2026-07-15.
+- **Not done:** printing or requiring the subject, a new concurrency key, the four workflows (each in `TODO.md`).
 
 ## 2026-12-29 — distribute-env-secrets: a repository secret as an explicit second target kind
 

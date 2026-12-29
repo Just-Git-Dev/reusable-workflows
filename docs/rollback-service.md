@@ -10,10 +10,8 @@ artifact move, so mixing the two would corrupt that invariant. This workflow onl
 buys time — **the permanent fix is always `git revert` + a new linear tag through
 `promote-image`.**
 
-> **This workflow cannot run in a GitHub Environment**, in either mode. It has no `github_environment`
-> input. So it is not for a job whose sign-in account accepts an Environment only. To roll back an image
-> there, use
-> [deploy-cloud-run](deploy-cloud-run.md#a-release-deploy-started-on-the-base-branch) with `image`.
+> **It can run in a GitHub Environment**, in both modes (input `github_environment`; needs the first release after v8.9.0, not released yet).
+> See [Running in a GitHub Environment](#running-in-a-github-environment).
 
 ## Two modes
 
@@ -104,6 +102,7 @@ on:
 | `commit_sha` | `''` | source commit of the rolled-to image; stamped + recorded so forward-only stays accurate. Strongly recommended; empty ⇒ no stamp/record |
 | `reason` | `''` | incident ref, shown in summary + Deployment |
 | `environment` | `production` | GitHub Deployment environment name |
+| `github_environment` | `''` | the calling repo's GitHub Environment the job runs in; empty = none. Not `environment`, which is a label. See [Running in a GitHub Environment](#running-in-a-github-environment). Needs the first release after v8.9.0 (not released yet) |
 | `record_github_deployment` | `true` | record a Deployment (+success) as the env's live-commit marker; needs `deployments: write` + a `commit_sha` |
 | `deploy_target` | (req) | `gke` \| `cloud-run` — no `none`, a rollback must roll |
 | `wif_provider` / `service_account` | `''` | keyless WIF; empty `wif_provider` ⇒ key-based auth |
@@ -291,8 +290,54 @@ Google's predefined `roles/container.developer` holds all of these.
 Deployment record — the roll is a mutation, honouring the repo convention that every
 mutating workflow has a safe plan mode.
 
+## Running in a GitHub Environment
+
+> **Not released yet**: needs the first release after v8.9.0.
+
+| Input | What it is |
+|---|---|
+| `github_environment` | **Where the job runs**: a GitHub Environment of the calling repo, with its rules and secrets |
+| `environment` | **A label** on the GitHub Deployment record this workflow writes. It puts the job nowhere |
+
+- **Empty (the default) = as before.** The job is in no Environment, and Google sees the subject
+  `repo:<owner>/<repo>:ref:refs/...`.
+- **Set = the subject is `repo:<owner>/<repo>:environment:<name>`.** The Google side must already trust it for the
+  account that signs in; if it does not, the sign-in step fails before anything is changed. This workflow neither
+  prints nor checks the subject. Whether every repository's token has this form is **not verified**: GitHub says
+  repositories created after 2026-07-15 use a subject that holds ids. [deploy-cloud-run prints the
+  subject](deploy-cloud-run.md#the-sign-in-subject-is-printed-and-can-be-required): check the line it prints for
+  your repository.
+- **Rules apply before any step**, and are compared with the ref that *started* the run. A rollback started on the base branch needs a rule that allows that branch.
+- **The Environment must already exist with its rule** ([repos-environments](repos-environments.md)): GitHub
+  creates a missing one with no rule at all.
+- **Required reviewers and wait timers** exist on private repositories only with a paid plan that offers them:
+  GitHub's documentation says that on GitHub Free, Pro and Team they are only available for public repositories.
+- **Secrets (key-based callers).** `registry_credentials` and `cluster_credentials` may be kept in the
+  Environment and passed by name, with no secret of the same name on the repository or organisation. This has not
+  been run for this workflow. With an empty `wif_provider` no token is requested, so the Environment gives its
+  rules and secrets only.
+- **Variables of the Environment do not arrive**: `vars.X` under `with:` is read in the calling job, which is in
+  no Environment.
+- **GitHub's own deployment record is switched off** (`deployment: false`), so an Environment with a *custom
+  protection rule app* does not work: GitHub fails the job.
+- **Both modes are steps of the one job**, so `to_revision` runs in the Environment too. The account that signs in
+  from the Environment needs what the mode needs (for `to_revision`: read the revision and the secret version,
+  move traffic).
+- **Decide before the first incident whether this Environment has a required reviewer**: the rollback waits for
+  the approval.
+- **`environment` is still only the label of the Deployment record.** Give it the label your promote or deploy
+  uses, so their forward-only guard sees the rollback; give it a name that no Environment has. Equal names are not
+  refused here: this workflow reads no record.
+
+The full rules are in [deploy-cloud-run](deploy-cloud-run.md#running-in-a-github-environment).
+
 ## Concurrency
 
-Keyed on `deploy-<gar_project>-<image_name>-<environment>` with
-`cancel-in-progress: false` — serialized against other rollbacks (and, once it
-adopts the same key, normal promotion) for the same target so the last write wins.
+Keyed on `deploy-<gar_project>-<image_name>-<environment>` with `cancel-in-progress: false`: the same key as
+[promote-image](promote-image.md#concurrency) when that is called with the same `environment` label, so a promote
+and a rollback of one image and label never run at once.
+
+The key has no service in it and no `github_environment`. One image rolled onto several services under one label
+waits in one queue, and GitHub keeps one waiting run per key: a third run cancels the second. A run that waits for an Environment approval holds the key (inferred from GitHub's rules, not observed), so a
+rollback waits behind a promote that waits for its reviewer: reject the waiting promote first. A second rollback
+started meanwhile cancels the first waiting one.

@@ -13,6 +13,9 @@
 # registry_credentials SA-key JSON and the roll uses the cluster_credentials
 # SA-key JSON (the interim path for callers not yet federated).
 #
+# Environment: github_environment puts the one job in the calling repo's GitHub Environment
+# (docs/promote-image.md, "Running in a GitHub Environment"). Empty = none.
+#
 # Roll targets:
 #   none       — retag only (a later job/deploy consumes `outputs.image`).
 #   gke        — `kubectl set image` / `helm upgrade` onto the promoted tag.
@@ -199,6 +202,13 @@ on:
         type: string
         required: false
         default: ''
+      github_environment:
+        description: >-
+          The GitHub Environment of the calling repo the job runs in. Empty = none, as before.
+          Not the same as `environment`, which is only the label of the Deployment record.
+        type: string
+        required: false
+        default: ''
       record_github_deployment:
         description: 'Record a GitHub Deployment (needs `environment` set + `deployments: write`).'
         type: boolean
@@ -253,6 +263,9 @@ on:
       image:
         description: 'Fully-qualified promoted image reference (…:<target_tag>).'
         value: ${{ jobs.promote.outputs.image }}
+      image_digest:
+        description: 'The digest (sha256:<64 hex>) the promoted tag points at after the retag; on a dry run, the digest of the source. Empty when it could not be read (a warning says so).'
+        value: ${{ jobs.promote.outputs.image_digest }}
 
 permissions:
   contents: read
@@ -278,9 +291,13 @@ jobs:
       deployments: write
     name: retag${{ inputs.deploy_target != 'none' && format(' · roll {0}', inputs.deploy_target) || '' }}
     runs-on: ubuntu-latest
+    # The calling repo's Environment, or none; the same form as deploy-cloud-run, with GitHub's own
+    # deployment switched off (docs/deploy-cloud-run.md, "Running in a GitHub Environment").
+    environment: ${{ inputs.github_environment != '' && fromJSON(format('{{"name":{0},"deployment":false}}', toJSON(inputs.github_environment))) || null }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     outputs:
       image: ${{ steps.ref.outputs.image }}
+      image_digest: ${{ steps.digest.outputs.digest }}
     defaults:
       run:
         shell: bash
@@ -315,10 +332,21 @@ jobs:
           REQUIRE_SEMVER: ${{ inputs.require_semver }}
           WAIT_SECONDS: ${{ inputs.source_wait_seconds }}
           TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+          GH_ENVIRONMENT: ${{ inputs.github_environment }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          ENFORCE_FORWARD_ONLY: ${{ inputs.enforce_forward_only }}
         run: |
           HOST="${IN_REGISTRY:-${REGION}-docker.pkg.dev}"
           BASE="${HOST}/${GAR_PROJECT}/${GAR_REPO}/${IMAGE_NAME}"
           TARGET="${IN_TARGET:-$GITHUB_REF_NAME}"
+
+          # Forward-only reads this workflow's own deployment records under `environment`. An Environment of
+          # the same name would also get GitHub's own records, which it would read as live.
+          if [ -n "${GH_ENVIRONMENT:-}" ] && [ "${ENFORCE_FORWARD_ONLY:-}" = "true" ] \
+             && [ "$(printf '%s' "${ENVIRONMENT:-}" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$GH_ENVIRONMENT" | tr '[:upper:]' '[:lower:]')" ]; then
+            echo "::error::environment and github_environment are both '$ENVIRONMENT'. Forward-only would read GitHub's own deployments as live. Use another label for environment." >&2
+            exit 1
+          fi
 
           if [ -z "$SOURCE_TAG" ]; then
             echo "::error::source_tag is empty — nothing to promote from." >&2
@@ -556,6 +584,26 @@ jobs:
           fi
           gcloud container images add-tag --quiet "$SOURCE" "${DESTS[@]}"
           echo "::notice::Promoted $SOURCE -> ${DESTS[*]}"
+
+      - name: Read the promoted digest
+        id: digest
+        env:
+          IMAGE: ${{ steps.ref.outputs.image }}
+          SOURCE: ${{ steps.ref.outputs.source }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          # What the promoted tag points at now; on a dry run nothing was tagged, so the source.
+          # Never fails the job: the retag is done and the roll must still run. An unread digest is
+          # empty, and a reader such as release-live-check refuses an empty one. The time limit keeps
+          # a registry that never answers from using up the job's time (DIGEST_TIMEOUT: tests only).
+          REF="$IMAGE"
+          if [ "$DRY_RUN" = "true" ]; then REF="$SOURCE"; fi
+          DIGEST="$(timeout "${DIGEST_TIMEOUT:-60}" gcloud container images describe "$REF" --format='value(image_summary.digest)' 2>/dev/null)" || DIGEST=""
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::warning::could not read the digest of $REF: the image_digest output is empty"
+            DIGEST=""
+          fi
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
       # ---------- GKE roll ----------
       # Key path: re-auth with the cluster SA (may differ from the registry SA)

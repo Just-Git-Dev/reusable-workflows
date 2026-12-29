@@ -544,8 +544,8 @@ job: this workflow deploys the digest it is given and compares it with no tag.
 
 For a repo whose release publishes first and then starts the deploy
 ([release-source](release-source.md) has the whole workflow and its rules). The deploy workflow does both
-the registry work and the rollback, because `promote-image` and `rollback-service` cannot run in a
-GitHub Environment.
+the registry work and the rollback in one place. `promote-image` and `rollback-service` can run in a
+GitHub Environment too, from the first release after v8.9.0 (not released yet); see their pages.
 
 | The job must | What this workflow does |
 |---|---|
@@ -567,8 +567,8 @@ GitHub Environment.
 - **A release whose image the clean-up has removed** (by default it keeps the newest 5 releases) has
   neither tag any more. With `require_existing_image` the run stops. Without it, the old commit is built
   again and the old version tag goes on the new, untested digest, and nothing refuses that.
-- A switch of traffic to an existing revision (`rollback-service`'s second mode) is not offered in an
-  Environment.
+- A switch of traffic to an existing revision is `rollback-service`'s second mode; it runs in an Environment
+  from the first release after v8.9.0 (not released yet).
 
 ## Running in a GitHub Environment
 
@@ -706,8 +706,9 @@ subject that holds ids. A repository that prints another form must not get the k
 the key per entry and not in `defaults.environment`, which no value opts out of.
 
 **Only this workflow prints and checks it.** A rollback, a promotion or a config update that signs
-in as the same account must run in the Environment too, and `rollback-service`, `promote-image` and
-`cloud-run-update` cannot. The project finds every such workflow before the prune (step 2).
+in as the same account must run in the Environment too. `cloud-run-update` cannot. `rollback-service` and
+`promote-image` can, from the first release after v8.9.0 (not released yet), but neither prints nor checks the
+subject. The project finds every such workflow before the prune (step 2).
 
 **A project with its own deploy workflow** pastes this step before its sign-in. In this pasted
 form a read that fails ends the job, where the shared workflow only warns: that is what a project
