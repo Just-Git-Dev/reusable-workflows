@@ -17,6 +17,9 @@
 # Auth mirrors promote-image: keyless WIF (wif_provider + service_account)
 # preferred; empty wif_provider ⇒ key-based (registry_credentials verifies the
 # image exists, cluster_credentials authenticates the roll).
+#
+# Environment: github_environment puts the one job in the calling repo's GitHub Environment
+# (docs/rollback-service.md, "Running in a GitHub Environment"). Empty = none.
 name: Roll a service back onto a prior image (reusable)
 
 on:
@@ -103,6 +106,13 @@ on:
         type: string
         required: false
         default: 'production'
+      github_environment:
+        description: >-
+          The GitHub Environment of the calling repo the job runs in, in both modes. Empty = none, as before.
+          Not the same as `environment`, which is only the label of the Deployment record.
+        type: string
+        required: false
+        default: ''
       record_github_deployment:
         description: >-
           Record a GitHub Deployment (+ success status) marking this environment's
@@ -265,6 +275,9 @@ jobs:
       deployments: write
     name: rollback · roll ${{ inputs.deploy_target }}
     runs-on: ubuntu-latest
+    # The calling repo's Environment, or none; the same form as deploy-cloud-run, with GitHub's own
+    # deployment switched off (docs/deploy-cloud-run.md, "Running in a GitHub Environment").
+    environment: ${{ inputs.github_environment != '' && fromJSON(format('{{"name":{0},"deployment":false}}', toJSON(inputs.github_environment))) || null }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     outputs:
       image: ${{ steps.guard.outputs.image || steps.ref.outputs.image }}

@@ -4378,6 +4378,12 @@
           "required": true,
           "type": "string"
         },
+        "github_environment": {
+          "default": "",
+          "description": "The GitHub Environment of the calling repo the job runs in. Empty = none, as before. Not the same as `environment`, which is only the label of the Deployment record.",
+          "required": false,
+          "type": "string"
+        },
         "helm_chart": {
           "default": "",
           "description": "Chart reference (required when deploy_method=helm).",
@@ -4530,7 +4536,8 @@
       },
       "name": "Promote an existing image without rebuilding (reusable)",
       "outputs": {
-        "image": "Fully-qualified promoted image reference (\u2026:<target_tag>)."
+        "image": "Fully-qualified promoted image reference (\u2026:<target_tag>).",
+        "image_digest": "The digest (sha256:<64 hex>) the promoted tag points at after the retag; on a dry run, the digest of the source. Empty when it could not be read (a warning says so)."
       },
       "path": ".github/workflows/promote-image.yml",
       "secrets": {
@@ -5701,6 +5708,12 @@
           "default": null,
           "description": "Region of the Artifact Registry host (\u2026-docker.pkg.dev). Used to derive the host when image_registry is empty, and as the Cloud Run region default.",
           "required": true,
+          "type": "string"
+        },
+        "github_environment": {
+          "default": "",
+          "description": "The GitHub Environment of the calling repo the job runs in, in both modes. Empty = none, as before. Not the same as `environment`, which is only the label of the Deployment record.",
+          "required": false,
           "type": "string"
         },
         "helm_chart": {
