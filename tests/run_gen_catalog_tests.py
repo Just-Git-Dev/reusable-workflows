@@ -233,7 +233,7 @@ def generator_cases():
         target = tree / ".github" / "workflows" / "distribute-env-secrets.yml"
         text = target.read_text()
         old, new_ref = "private-key: ${{ secrets.app_key }}", "private-key: ${{ secrets.github-token }}"
-        check("fixture: distribute-env-secrets mints with secrets.app_key", text.count(old) == 1, text.count(old))
+        check("fixture: distribute-env-secrets mints with secrets.app_key", text.count(old) == 2, text.count(old))
         target.write_text(text.replace(old, new_ref))
         rc, out = run_check()
         check("--check fails when only the key secret of a workflow changes and catalog.json is not regenerated",
