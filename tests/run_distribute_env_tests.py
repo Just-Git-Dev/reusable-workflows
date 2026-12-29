@@ -739,6 +739,177 @@ def mixed_mapping_with_a_public_repository_writes_nothing():
     stopped(P2 % "service-a", mapping=MIXED_MAPPING, repo_state=repo_states(a="public"))
 
 
+# Pass 2: write, mask and read back.
+
+REPO_TOKEN = "tok-repo-not-a-real-token "
+CLOSING = ("Repository secrets: the read-back checked each name and its updated_at only. GitHub never returns a "
+           "value, so the value is proven only by a job in the target repo that uses it. Environment secrets of "
+           "the same name in the target repos were not checked.")
+SERVICES = ("service-a", "service-b", "service-c")
+HAS_OLD = {"service-a/LIB_READER_KEY": OLD_TS}
+READ_A = "api repos/%s/service-a/actions/secrets/LIB_READER_KEY" % ORG
+
+
+def repo_set(repo):
+    return "secret set LIB_READER_KEY --app actions --repo %s/%s" % (ORG, repo)
+
+
+def written(mapping=REPO_MAPPING, sources=REPO_SOURCES, **kwargs):
+    r = run_steps_full(mapping=mapping, sources=sources, **kwargs)
+    assert r["rc"] == 0, "rc=%d out=%s" % (r["rc"], r["out"][-300:])
+    return r
+
+
+def key_lines():
+    return [line for line in FAKE_KEY.splitlines() if len(line) >= 4]
+
+
+def assert_masked(out):
+    lines = out.splitlines()
+    for line in key_lines():
+        assert "::add-mask::" + line in lines, "line not masked"
+    rest = "\n".join(x for x in lines if not x.startswith("::add-mask::"))
+    assert not [line for line in key_lines() if line in rest], "value printed"
+    masks = [i for i, x in enumerate(lines) if x.startswith("::add-mask::")]
+    first = min(i for i, x in enumerate(lines) if x.startswith(("would ", "set ")))
+    assert max(masks) < first, "a mask comes after the first planned or written target"
+
+
+def reads_after_each_write(calls):
+    """Per repository write, how many secret reads of the same repo follow it directly."""
+    counts = []
+    for i, call in enumerate(calls):
+        if call.startswith("secret set"):
+            repo = call.split()[-1]
+            read = "api repos/%s/actions/secrets/LIB_READER_KEY" % repo
+            n = 0
+            while i + 1 + n < len(calls) and calls[i + 1 + n].startswith(read):
+                n += 1
+            counts.append(n)
+    return counts
+
+
+@case
+def dry_run_shows_create_or_overwrite_with_the_old_date():
+    r = planned(repo_secrets=HAS_OLD)
+    out = r["out"].splitlines()
+    assert ("would overwrite LIB_READER_KEY in %s/service-a as a repository secret, last updated %s "
+            "(from LIB_READER_KEY)" % (ORG, OLD_TS)) in out, r["out"][-500:]
+    assert "- would overwrite `LIB_READER_KEY` in `service-a` (repository secret, last updated %s)" % OLD_TS in out
+    for repo in ("service-b", "service-c"):
+        assert "would create LIB_READER_KEY in %s/%s as a repository secret (from LIB_READER_KEY)" % (ORG, repo) in out
+        assert "- would create `LIB_READER_KEY` in `%s` (repository secret)" % repo in out
+    assert secret_sets(r["calls"]) == [], r["calls"]
+
+
+@case
+def repository_secret_is_written_without_env_and_read_back():
+    r = written(repo_secrets=HAS_OLD)
+    assert secret_sets(r["calls"]) == [repo_set(x) for x in SERVICES], r["calls"]
+    assert reads_after_each_write(r["calls"]) == [1, 1, 1], r["calls"]
+    assert r["sleeps"] == [], r["sleeps"]
+    out = r["out"].splitlines()
+    for repo, how in (("service-a", "overwritten"), ("service-b", "created"), ("service-c", "created")):
+        assert "set LIB_READER_KEY in %s/%s as a repository secret (%s, updated_at %s)" % (ORG, repo, how, NEW_TS) in out
+        assert "- set `LIB_READER_KEY` in `%s` (repository secret, %s, updated_at %s)" % (repo, how, NEW_TS) in out
+
+
+@case
+def multi_line_value_reaches_gh_byte_for_byte_on_stdin_only():
+    r = written()
+    for repo in SERVICES:
+        assert r["stdin_files"].get("stdin-%s-LIB_READER_KEY.bin" % repo) == FAKE_KEY.encode(), repo
+    assert not [c for c in r["calls"] for line in FAKE_KEY.splitlines() if line in c], "value in argv"
+
+
+@case
+def every_line_of_a_repository_source_is_masked_and_never_printed():
+    for dry_run in ("false", "true"):
+        assert_masked(written(dry_run=dry_run)["out"])
+
+
+@case
+def source_value_is_what_gets_written_and_masked():
+    r = written(sources={}, source_value=FAKE_KEY)
+    assert r["stdin_files"] == {"stdin-%s-LIB_READER_KEY.bin" % x: FAKE_KEY.encode() for x in SERVICES}
+    assert_masked(r["out"])
+
+
+def part_way(r, text):
+    assert r["rc"] == 1 and text in r["out"], "expected %r: rc=%d out=%s" % (text, r["rc"], r["out"][-500:])
+    assert "already written (names only): service-a/(repository)/LIB_READER_KEY" in r["out"], r["out"][-500:]
+    assert ("not written (names only): service-b/(repository)/LIB_READER_KEY "
+            "service-c/(repository)/LIB_READER_KEY") in r["out"], r["out"][-500:]
+
+
+@case
+def read_back_with_an_unmoved_date_fails_after_five_reads():
+    r = run_steps_full(mapping=REPO_MAPPING, sources=REPO_SOURCES, repo_secrets=HAS_OLD, stale_readback=True)
+    part_way(r, "::error::read-back failed for service-a/LIB_READER_KEY: updated_at did not move (%s)" % OLD_TS)
+    assert secret_sets(r["calls"]) == [repo_set("service-a")], r["calls"]
+    assert reads_after_each_write(r["calls"]) == [5], r["calls"]
+    assert r["sleeps"] == ["3"] * 4, r["sleeps"]
+
+
+@case
+def read_back_that_finds_no_secret_fails_after_five_reads():
+    r = run_steps_full(mapping=REPO_MAPPING, sources=REPO_SOURCES, hide_after_write=True)
+    part_way(r, "::error::read-back failed for service-a/LIB_READER_KEY: the secret is not visible after the write")
+    assert secret_sets(r["calls"]) == [repo_set("service-a")], r["calls"]
+    assert reads_after_each_write(r["calls"]) == [5], r["calls"]
+    assert len(r["sleeps"]) == 4, r["sleeps"]
+
+
+@case
+def read_back_retries_until_the_date_moves():
+    r = written(readback_lag=2)
+    assert reads_after_each_write(r["calls"]) == [3, 3, 3], r["calls"]
+    assert r["sleeps"] == ["3"] * 6, r["sleeps"]
+
+
+@case
+def a_failed_write_lists_written_and_not_written_targets():
+    r = run_steps_full(mapping=REPO_MAPPING, sources=REPO_SOURCES, fail_repo="service-b")
+    part_way(r, "gh: HTTP 500")
+    assert secret_sets(r["calls"]) == [repo_set("service-a"), repo_set("service-b")], r["calls"]
+
+
+@case
+def rerun_after_a_partial_failure_completes():
+    r = written(repo_secrets={"service-a/LIB_READER_KEY": "2026-01-01T00:00:00Z"})
+    assert len(secret_sets(r["calls"])) == 3, r["calls"]
+    for repo, how in (("service-a", "overwritten"), ("service-b", "created"), ("service-c", "created")):
+        assert "/%s as a repository secret (%s," % (repo, how) in r["out"], r["out"][-500:]
+
+
+@case
+def summary_states_what_the_read_back_proves():
+    assert written()["out"].splitlines().count(CLOSING) == 1
+
+
+@case
+def each_kind_uses_its_own_token():
+    r = written(MIXED_MAPPING)
+    service = [x for x in r["tokens"] if "service-" in x]
+    api = [x for x in r["tokens"] if "%s/api" % ORG in x]
+    assert len(secret_sets(r["calls"])) == 5 and service and api, r["tokens"]
+    assert all(x.startswith(REPO_TOKEN) for x in service), service
+    assert all(x.startswith("tok-not-a-real-token ") for x in api), api
+
+
+@case
+def mixed_mapping_writes_both_kinds_in_file_order():
+    r = written(MIXED_MAPPING)
+    env_sets = ["secret set %s --env prod --repo %s/api" % (x["name"], ORG) for x in MAPPING["distribute"]]
+    assert secret_sets(r["calls"]) == env_sets + [repo_set(x) for x in SERVICES], r["calls"]
+    assert "examined 5 target(s)" in r["out"], r["out"][-300:]
+    r = written(MIXED_MAPPING, only_repo="service-b")
+    assert secret_sets(r["calls"]) == [repo_set("service-b")], r["calls"]
+    assert not [c for c in r["calls"] if "service-a" in c or "service-c" in c or "/api/" in c], r["calls"]
+    sets = secret_sets(written(MIXED_MAPPING, only="LIB_READER_KEY")["calls"])
+    assert len(sets) == 3 and not [c for c in sets if "--env" in c], sets
+
+
 def main():
     failed = 0
     for fn in CASES:
