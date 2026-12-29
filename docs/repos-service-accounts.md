@@ -22,11 +22,23 @@ A register entry whose name is not a `^[a-z][a-z0-9-]*-deployer$` account is an 
 a project SA`): the run is refused with no plan. F6 creates and updates only the project's own
 deployers and never adopts another account, even an existing one (`repo-admin`, `github-releaser`,
 a runtime `<d>-run`); the access-provisioning config owns those accounts and their descriptions.
+Added in v8.9.0 (not released yet): a hand-over by the access side is the one way an existing account
+becomes marked ([repos-register.md §12.7](repos-register.md#127-turning-it-on-or-off)).
 The old `protected_service_accounts` input was removed (owner ruling 2026-10-20).
 
 The workflow never deletes a service account, never creates a key and never grants any role.
 The accounts it manages are those under `service_accounts:`, plus (added in v8.5.0) the derived
-[test sign-in accounts](#test-sign-in-accounts).
+[test sign-in accounts](#test-sign-in-accounts) and (added in v8.9.0, not released yet) the derived
+[starter accounts](#starter-accounts-of-cloud-run-jobs).
+
+**A marked account without the mode** (added in v8.9.0, not released yet). If a listed account is live
+and marked, but the register does not set `defaults.accounts: project-owned`, F6 refuses the run. It
+does so in `report`, in `enforce` and with `report_only`, and plans nothing, so that it does not strip
+the marker:
+
+```
+error: payments-api-deployer: the live account is marked [project-owned] but the register does not set defaults.accounts: project-owned: F6 does not remove the marker. Set the key, or have the access-provisioning side withdraw the hand-over
+```
 
 ## In the mode `accounts: project-owned`
 
@@ -60,7 +72,7 @@ create the name again at once; it is a new identity
 
 **Marked accounts the register does not list.** After the registered entries, F6 lists every live
 account whose description starts with the marker and whose name is neither in `service_accounts:`
-nor a derived `<d>-tester`, sorted
+nor a derived `<d>-tester` or (added in v8.9.0, not released yet) a derived `<job>-invoker`, sorted
 by name, one `unregistered-account` each, in both modes. Each is also a run warning, printed by the Report
 step: `::warning::<name> is marked [project-owned] but the register does not list it: add it to the register, or have a person delete it`.
 F6 never deletes or edits it. The usual cause is a service taken out of the register. In a normal run
@@ -83,7 +95,8 @@ refuses it, as today. F6 never waits: an account that is missing is one to creat
 **Second check before writing.** The Plan step writes `owned.json` from the register, not from the
 planner's output: `{"names": ["payments-api-deployer", "payments-api-run", ...]}`, the `<d>-run` and
 `<d>-deployer` of every `cloud_run`, sorted, plus (added in v8.5.0) the `<d>-tester` of every entry
-with `test_signin` and no `retire: true`. Without the key it writes `{}`. The apply step checks the whole
+with `test_signin` and no `retire: true`, plus (added in v8.9.0, not released yet) every derived
+`<job>-invoker`. Without the key it writes `{}`. The apply step checks the whole
 plan against it before the first write. Every create or update must name an account in `names`, and
 every description it writes must start with the marker. Else nothing is applied:
 `::error::refusing <n> write(s) on an account the register does not own, or with a description that lacks the marker; nothing applied`.
@@ -141,6 +154,27 @@ the text above ("an account the register does not own").
 
 To switch one off, see [§13.4](repos-register.md#134-switching-it-off).
 
+## Starter accounts of Cloud Run Jobs
+
+> Added in v8.9.0 (not released yet). Only in the mode. Nothing here has been run against a real
+> project. The kind, its key and its rules:
+> [repos-register.md §15](repos-register.md#15-cloud-run-jobs-cloud_run_job).
+
+A `cloud_run_job: <job>` entry with `starter` makes F6 plan `<job>-invoker` beside the listed
+accounts, as it plans a tester. Nobody writes it under `service_accounts:`. For the Job
+`nightly-sweep`, F6 writes exactly this description:
+`[project-owned] Starter account of Cloud Run job nightly-sweep (standard kind starter; derived by the register, do not edit)`.
+The display name is the account's name. The mode is that of the repo whose `deploys` holds the entry.
+
+| State | What F6 does |
+|---|---|
+| account missing | `create-service-account` (in `report`, `drift{would: create-service-account}`) |
+| account exists and is marked | checked like any other: `in-sync`, or `update-service-account` |
+| an account of that name exists without the marker | refused, with the "F6 never adopts an account" text |
+| `starter` removed, account exists | `unregistered-account`, with a warning; a `report_only` run fails |
+
+There is no `retire` for a starter. F6 never deletes it.
+
 <a id="report_only"></a>
 
 ## The weekly report run (`report_only`)
@@ -155,7 +189,7 @@ counts marked accounts as the project's and does not judge them, so this run is 
 nobody registered. In a `report_only` run, and only then, this line replaces today's first summary line:
 `Examined **N** registered and **M** live service account(s); report_only: **D** difference(s), **X** extra.`
 N is the number of `service_accounts:` entries plus (added in v8.5.0) the entries with `test_signin`,
-live or retired. M is the number of accounts in the live state. The first line of a normal run counts
+live or retired, plus (added in v8.9.0, not released yet) the derived starters. M is the number of accounts in the live state. The first line of a normal run counts
 the same N.
 
 Without the mode F6 plans no `unregistered-account`. If a live account carries the marker all the same

@@ -193,6 +193,8 @@ PROJECT_OWNED = "project-owned"
 ACCOUNT_RE = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")    # the saName pattern; fullmatch, `$` takes a newline
 ACCOUNT_KEYS = ("also_deployed_by", "invokers")              # lists of account names: rules 2-5, 11 and 18; F7 reads them
 MODE_ENTRY_KEYS = ACCOUNT_KEYS + ("test_signin",)           # every deploys key that needs the mode: rules 2 and 3
+# J10: keys of a service that mean nothing on a cloud_run_job entry (`environment` is refused by the E rules already)
+SERVICE_ENTRY_KEYS = ("env_secret", "public", "image_repository", "runtime_service_account")
 ENVIRONMENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")   # the schema's envName; fullmatch
 TEAM_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,99}")     # a team in `writers`; fullmatch
 SUBJECT_LIMIT_BYTES = 127                                   # Google's limit for a workload identity subject
@@ -336,7 +338,7 @@ def _keys_without_the_mode(reg):
             errs.append(err(r["name"], "writers needs defaults.accounts: project-owned"))
         for who, i, dep in _deploy_entries({"repos": [r]}):
             errs.extend(err(who, f"deploys[{i}].{key} needs defaults.accounts: project-owned")
-                        for key in dep if key in MODE_ENTRY_KEYS)
+                        for key in dep if key in MODE_ENTRY_KEYS + ("cloud_run_job",))     # J1 is the last one
     return errs
 
 
@@ -388,8 +390,76 @@ def _signin_errors(reg, signins):
     return errs
 
 
+def _job_errors(reg, entries, deployables, sa_names):
+    """Rules J2-J12 over the `cloud_run_job` entries, one rule after the other (J1 goes with rule 2)."""
+    errs = []
+    jobs = [(who, i, dep, dep["cloud_run_job"]) for who, i, dep in entries if "cloud_run_job" in dep]
+    named = []                                  # the entries whose Job name passed J2
+    for who, i, dep, job in jobs:                                               # J2
+        if isinstance(job, str) and SERVICE_RE.fullmatch(job):
+            named.append((who, i, dep, job))
+        else:
+            errs.append(err(who, f"deploys[{i}].cloud_run_job must be a Cloud Run job name"))
+    first = {}                                                                  # J3
+    for who, _i, _dep, job in named:
+        if job in first:
+            errs.append(err(who, f"cloud_run_job {job} is also declared by {first[job]}: a Job belongs to exactly "
+                                 "one entry"))
+        else:
+            first[job] = who
+    for who, i, dep, _job in jobs:                                              # J4
+        runs_as = dep.get("runs_as")
+        if not isinstance(runs_as, str) or runs_as not in deployables:
+            errs.append(err(who, f"deploys[{i}].runs_as holds {_json(runs_as)}: want the cloud_run name of a service "
+                                 "in this register (the Job runs as its <name>-run account)"))
+    starters = [(who, i, dep["starter"]) for who, i, dep, _job in jobs if "starter" in dep]
+    for who, i, starter in starters:                                            # J5
+        if not isinstance(starter, dict) or set(starter) - {"attached_by", "overrides"}:
+            errs.append(err(who, f"deploys[{i}].starter holds {_json(starter)}: want {{attached_by: [...]}} and "
+                                 "optionally overrides: true"))
+    starters = [s for s in starters if isinstance(s[2], dict)]
+    for who, i, starter in starters:                                            # J6
+        if "overrides" in starter and starter["overrides"] is not True:
+            errs.append(err(who, f"deploys[{i}].starter.overrides must be true (a plain start omits the key)"))
+    attached = []
+    for who, i, starter in starters:                                            # J7
+        broken, bad = _bad_account_list(starter.get("attached_by"))
+        if broken:
+            errs.append(err(who, f"deploys[{i}].starter.attached_by holds {_json(bad)}: want a non-empty list of "
+                                 "unique short service account names"))
+        else:
+            attached.extend((who, i, name) for name in starter["attached_by"])
+    for who, i, name in attached:                                               # J8
+        if name == "repo-admin" or name.endswith(("-deployer", "-tester", "-invoker")):
+            errs.append(err(who, f"deploys[{i}].starter.attached_by holds {name}: name a <d>-run account of this "
+                                 "register or a shared account the access-provisioning side declares"))
+        elif name.endswith("-run") and name not in sa_names:
+            errs.append(err(who, f"deploys[{i}].starter.attached_by holds {name}, which is not in service_accounts"))
+    for who, i, dep, job in named:                                              # J9
+        n = len(f"{job}-invoker")
+        if "starter" in dep and not 6 <= n <= 30:
+            errs.append(err(who, f"deploys[{i}].cloud_run_job {job}: the starter account {job}-invoker is {n} chars, "
+                                 "must be 6-30"))
+    for who, i, dep in entries:                                                 # J9
+        if "cloud_run" in dep:
+            errs.extend(err(who, f"deploys[{i}].{key} belongs to a cloud_run_job entry")
+                        for key in dep if key in ("runs_as", "starter"))
+    for who, i, dep, job in jobs:
+        # the account keys and `test_signin` are rule 3's; the schema, which would refuse these, is not run by F6
+        errs.extend(err(who, f"deploys[{i}].{key} belongs to a cloud_run entry")            # J10
+                    for key in dep if key in SERVICE_ENTRY_KEYS)
+        if "gke" in dep:                                                                    # J11
+            errs.append(err(who, f"deploys[{i}].gke belongs to a gke entry"))
+        region = dep.get("region")                                                          # J12
+        if not isinstance(region, str) or not region:
+            errs.append(err(who, f"deploys[{i}].cloud_run_job {job} needs region"))
+        elif not REGION_RE.fullmatch(region):                       # it reaches gcloud as an argument
+            errs.append(err(who, f"deploys[{i}].region must look like europe-west1"))
+    return errs
+
+
 def validate_accounts_mode(reg):
-    """Rules 1-20 of docs/repos-register.md section 12.2 and E1-E4 of section 14.2. Raises PlanError listing every broken rule, in the
+    """Rules 1-20 of docs/repos-register.md section 12.2, the Job rules J1-J12 and E1-E4 of section 14.2. Raises PlanError listing every broken rule, in the
     table's order and, within a rule, in register order. A part with the wrong shape is skipped here."""
     if not isinstance(reg, dict):
         return
@@ -477,6 +547,8 @@ def validate_accounts_mode(reg):
         for name in listed if isinstance(listed, list) else []:
             if isinstance(name, str) and name.endswith("-tester"):
                 errs.append(err(r["name"], _listed_tester(name)))
+    starters = {f"{dep['cloud_run_job']}-invoker" for _who, _i, dep in entries   # this register's own, not any -invoker
+                if isinstance(dep.get("cloud_run_job"), str)}
     for who, i, dep, keys in keyed:                                             # rule 18
         for k in keys:
             if (who, i, k) in passed:
@@ -484,6 +556,9 @@ def validate_accounts_mode(reg):
                     if name.endswith("-tester"):
                         errs.append(err(who, f"deploys[{i}].{k} holds {name}: a test sign-in account reads one "
                                              "secret and nothing else"))
+                    elif name in starters:
+                        errs.append(err(who, f"deploys[{i}].{k} holds {name}: a starter account starts one Cloud Run "
+                                             "job and nothing else"))
     first = {}                                                                  # rule 19
     for who, i, dep, _ts in signins:
         d = dep.get("cloud_run")
@@ -500,6 +575,7 @@ def validate_accounts_mode(reg):
             if broken:
                 errs.append(err(r["name"], f"writers holds {_json(bad)}: want a list of unique GitHub logins and "
                                            "<org>/<team-slug> teams"))
+    errs.extend(_job_errors(reg, entries, deployables, sa_names))               # J2-J12
     if errs:
         raise PlanError(errs)
 
@@ -724,6 +800,7 @@ def main(argv=None):
                          for d in [dep.get("cloud_run")] if isinstance(d, str) for s in ("run", "deployer")}
                 import repos_derive                             # here: repos_derive imports this file
                 names |= {t["name"] for t in repos_derive.derive(reg) if not t["retired"]}
+                names |= {s["name"] for s in repos_derive.derive_starters(reg)}
                 owned = {"names": sorted(names)}
         except PlanError as e:
             for line in e.errors:

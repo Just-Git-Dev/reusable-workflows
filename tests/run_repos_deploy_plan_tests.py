@@ -12,6 +12,7 @@ parts the doc leaves to "the fixtures", so it is the implementer's contract:
 
   State JSON   {
                  "project_id": "example-proj",
+                 "cloud_run_jobs": {"<job>": {"service_account": "<email>", "iam": [POLICY]}},  # mode only
                  "cloud_run_services": {"<service>": {"iam": [POLICY]}},   # absent key = missing
                  "service_accounts":   {"<sa name>":  {"iam": [POLICY]}},  # runtime SAs
                  "gar_repositories":   {"<location>/<repo>": {"iam": [POLICY]}},
@@ -25,6 +26,9 @@ parts the doc leaves to "the fixtures", so it is the implementer's contract:
                needs-jgd{resource_type, resource (runtime SA email), role serviceAccountUser,
                member, needs: "deployed_by: <d>-deployer" | "act_as: repo-admin"} in BOTH modes
                when the line is not live (act_as only while the service is still to be created).
+  Jobs         mode only. Order per repo: the starter's act-as lines go with the other act-as lines, the run.job
+               line after the service entries, unregistered-binding last. job-missing{job, region, reason} in BOTH
+               modes while the Job is not live.
   Names        deployer SA = "<deployable>-deployer" (deployable = Cloud Run service name, or
                GKE workload). member = "serviceAccount:<sa>@<project_id>.iam.gserviceaccount.com".
                add-resource-binding.resource: run.service -> service name;
@@ -730,6 +734,255 @@ def public_never_list_still_holds():
                 assert bad not in a["action"], a
             if a["action"] == "add-resource-binding" and a["details"]["member"] == "allUsers":
                 assert (a["details"]["resource_type"], a["details"]["role"]) == ("run.service", INVOKER), a
+
+
+# --------------------------------------------------------------------------- cloud_run_job
+JOB, STARTER, SHARED = "nightly-sweep", "nightly-sweep-invoker", "shared-releaser"
+EXEC, EXEC_OVER = "roles/run.jobsExecutor", "roles/run.jobsExecutorWithOverrides"
+MARK = "[project-owned] "
+
+
+def job_register(mode="enforce", starter=True, overrides=True, job=True):
+    """A register in the mode: one service, and one Job that runs as its account."""
+    deploys = [{"cloud_run": "payments-api", "region": "europe-west1"}]
+    if job:
+        e = {"cloud_run_job": JOB, "region": "europe-west1", "runs_as": "payments-api"}
+        if starter:
+            e["starter"] = {"attached_by": [SHARED, "payments-api-run"]}
+            if overrides:
+                e["starter"]["overrides"] = True
+        deploys.append(e)
+    return {"version": 1, "org": "Example-Org", "defaults": {"mode": mode, "accounts": "project-owned"},
+            "service_accounts": [{"name": "payments-api-run", "description": "runtime of payments-api"},
+                                 {"name": "payments-api-deployer", "description": "deployer of payments-api"}],
+            "repos": [{"name": "payments-api", "deploys": deploys}]}
+
+
+def policy(role, *members):
+    return {"role": role, "members": list(members)}
+
+
+def account(*iam, marked=True):
+    return {"exists": True, "description": (MARK if marked else "") + "an account", "iam": list(iam)}
+
+
+def job_state(job_iam=(), starter_iam=(), runs_as="payments-api-run", job=True):
+    """The service side is complete, so whatever is planned belongs to the Job."""
+    st = {"project_id": "example-proj",
+          "cloud_run_services": {"payments-api": {"iam": [policy(RUN_DEV, member("payments-api-deployer"))]}},
+          "service_accounts": {
+              "payments-api-run": account(policy(SA_USER, "serviceAccount:" + ADMIN_EMAIL,
+                                                 member("payments-api-deployer"))),
+              "payments-api-deployer": account(), SHARED: account(marked=False), STARTER: account(*starter_iam)}}
+    if job:
+        st["cloud_run_jobs"] = {JOB: {"service_account": email(runs_as), "iam": list(job_iam)}}
+    return st
+
+
+def act_as_line(name):
+    return ("add-resource-binding", {"resource_type": "iam.serviceAccount", "resource": email(STARTER),
+                                     "role": SA_USER, "member": member(name)})
+
+
+def job_line(role=EXEC_OVER):
+    return ("add-resource-binding", {"resource_type": "run.job", "resource": JOB, "region": "europe-west1",
+                                     "role": role, "member": member(STARTER)})
+
+
+def job_extra(role, mem):
+    return ("unregistered-binding", {"resource_type": "run.job", "resource": JOB, "region": "europe-west1",
+                                     "role": role, "member": mem})
+
+
+ATTACHED = (act_as_line(SHARED), act_as_line("payments-api-run"))
+STARTER_HELD = (policy(SA_USER, member(SHARED), member("payments-api-run")),)
+JOB_HELD = (policy(EXEC_OVER, member(STARTER)),)
+MISSING = ("job-missing", {"job": JOB, "region": "europe-west1",
+                           "reason": "the Job does not exist yet: the project's own deploy creates it; run "
+                                     "repos-deploy-scope again afterwards"})
+
+
+def assert_job_plan(reg, st, *want):
+    got = shape(plan(reg, st))
+    assert got == list(want), "got %s" % json.dumps(got)
+
+
+def assert_refused(reg, st, line):
+    rc, out, err = run(reg, st)
+    assert (rc, out, err.splitlines()) == (1, "", [line]), "rc=%d out=%r err=%r" % (rc, out[:200], err[:400])
+
+
+@case
+def job_both_lines_planned():
+    assert_job_plan(job_register(), job_state(), *ATTACHED, job_line())
+
+
+@case
+def job_plain_start_role():
+    assert_job_plan(job_register(overrides=False), job_state(), *ATTACHED, job_line(EXEC))
+
+
+@case
+def job_in_sync():
+    assert_job_plan(job_register(), job_state(JOB_HELD, STARTER_HELD), ("in-sync", {}))
+
+
+@case
+def job_missing():
+    assert_job_plan(job_register(), job_state(job=False), *ATTACHED, MISSING)
+
+
+@case
+def job_report_mode_is_drift():
+    want = [("drift", dict(would=v, **d)) for v, d in ATTACHED + (job_line(),)]
+    assert_job_plan(job_register("report"), job_state(), *want)
+    assert_job_plan(job_register("report"), job_state(job=False), *want[:2], MISSING)
+
+
+@case
+def job_extra_line_on_job():
+    other = member("ledger-api-run")
+    assert_job_plan(job_register(), job_state([policy("roles/run.invoker", other)] + list(JOB_HELD)),
+                    *ATTACHED, job_extra("roles/run.invoker", other))
+
+
+@case
+def job_extra_line_on_starter():
+    who = "principalSet://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/*"
+    held = STARTER_HELD + (policy("roles/iam.workloadIdentityUser", who),)
+    assert_job_plan(job_register(), job_state(JOB_HELD, held),
+                    ("unregistered-binding", {"resource_type": "iam.serviceAccount", "resource": email(STARTER),
+                                              "role": "roles/iam.workloadIdentityUser", "member": who}))
+
+
+@case
+def job_other_executor_role_is_extra():
+    assert_job_plan(job_register(overrides=False), job_state(JOB_HELD, STARTER_HELD),
+                    job_line(EXEC), job_extra(EXEC_OVER, member(STARTER)))
+
+
+@case
+def job_second_account_with_the_same_role_is_extra():
+    other = member("ledger-api-run")
+    assert_job_plan(job_register(), job_state([policy(EXEC_OVER, member(STARTER), other)], STARTER_HELD),
+                    job_extra(EXEC_OVER, other))
+
+
+def starter_extra(role, mem):
+    return ("unregistered-binding", {"resource_type": "iam.serviceAccount", "resource": email(STARTER),
+                                     "role": role, "member": mem})
+
+
+@case
+def job_stranger_on_starter_is_extra():
+    other = member("ledger-api-run")
+    assert_job_plan(job_register(), job_state(JOB_HELD, STARTER_HELD + (policy(SA_USER, other),)),
+                    starter_extra(SA_USER, other))
+
+
+@case
+def job_attached_account_with_another_role_is_extra():
+    role = "roles/iam.serviceAccountTokenCreator"
+    assert_job_plan(job_register(), job_state(JOB_HELD, STARTER_HELD + (policy(role, member(SHARED)),)),
+                    starter_extra(role, member(SHARED)))
+
+
+@case
+def job_owned_state_reads_the_marker():
+    # the CLI refuses an unmarked account before it gets here, so the second check is asked directly
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import repos_deploy_plan
+    st = job_state()
+    st["service_accounts"][STARTER] = account(marked=False)
+    own = repos_deploy_plan.owned_state(job_register(), st, ADMIN_EMAIL)
+    assert own["act_as"][STARTER]["marked"] is False and own["act_as"]["payments-api-run"]["marked"] is True, own
+
+
+@case
+def job_without_starter_reports_every_line():
+    assert_job_plan(job_register(starter=False), job_state(JOB_HELD), job_extra(EXEC_OVER, member(STARTER)))
+
+
+@case
+def job_runs_as_another_account_refused():
+    for starter in (True, False):
+        assert_refused(job_register(starter=starter), job_state(runs_as="ledger-api-run"),
+                       "error: payments-api: Cloud Run job %s runs as %s, the register says payments-api-run: F7 "
+                       "writes no line for a Job that runs as another account" % (JOB, email("ledger-api-run")))
+
+
+@case
+def job_starter_missing_refused():
+    st = job_state()
+    del st["service_accounts"][STARTER]
+    assert_refused(job_register(), st, "error: payments-api: service account %s does not exist: run F6 "
+                                       "(repos-service-accounts) first" % STARTER)
+
+
+@case
+def job_starter_unmarked_refused():
+    st = job_state()
+    st["service_accounts"][STARTER] = account(marked=False)
+    assert_refused(job_register(), st, "error: payments-api: %s is not marked [project-owned]: F7 writes no policy "
+                                       "for an account that F6 did not create" % STARTER)
+
+
+@case
+def job_attached_outside_account_missing_refused():
+    st = job_state()
+    del st["service_accounts"][SHARED]
+    assert_refused(job_register(), st, "error: payments-api: %s does not exist in example-proj: the "
+                                       "access-provisioning side declares it (starter.attached_by of %s)"
+                                       % (SHARED, JOB))
+
+
+@case
+def job_owned_state():
+    def owned(reg):
+        rc, out, err = run(reg, job_state(), extra=["--owned"])
+        assert rc == 0, err
+        return json.loads(out)
+    service = {"marked": True, "members": ["serviceAccount:" + ADMIN_EMAIL, member("payments-api-deployer")]}
+    assert owned(job_register()) == {
+        "act_as": {"payments-api-run": service,
+                   STARTER: {"marked": True, "members": [member(SHARED), member("payments-api-run")]}},
+        "invokers": {},
+        "jobs": {JOB: {"role": EXEC_OVER, "member": member(STARTER), "region": "europe-west1"}}}
+    assert owned(job_register(starter=False)) == {"act_as": {"payments-api-run": service}, "invokers": {}, "jobs": {}}
+    assert owned(job_register(job=False)) == {"act_as": {"payments-api-run": service}, "invokers": {}}
+    elsewhere = job_register()
+    elsewhere["repos"][0]["deploys"][1]["region"] = "us-central1"
+    assert owned(elsewhere)["jobs"][JOB]["region"] == "us-central1"
+
+
+@case
+def job_other_planners_ignore_the_entry():
+    def register(job):
+        r = job_register(job=job)
+        r["repos"][0]["deploys"][0]["env_secret"] = True
+        r["repos"][0]["environments"] = [{"name": "prod", "branches": ["main"]}]
+        r["repos"][0]["gcp"] = {"service_accounts": ["payments-api-deployer"]}
+        return r
+    deployer = {"exists": True, "description": MARK + "deployer of payments-api", "iam": []}
+    states = {
+        "repos_wif_plan.py": ("wif-link", {"project_number": "1", "pool": "github",
+                                           "service_accounts": {"payments-api-deployer": deployer}}),
+        "repos_secrets_plan.py": ("secrets", {"project_id": "example-proj", "secrets": {},
+                                              "service_accounts": {"payments-api-deployer": deployer,
+                                                                   "payments-api-run": account()}}),
+        "repos_env_plan.py": ("environments", {"repos": {"payments-api": {"exists": True, "environments": {}}}})}
+    for script, (feature, st) in states.items():
+        results = []
+        with tempfile.TemporaryDirectory() as d:
+            for job in (True, False):
+                rp, sp = Path(d) / "repos.yaml", Path(d) / "state.json"
+                rp.write_text(json.dumps(register(job)))
+                sp.write_text(json.dumps(st))
+                p = subprocess.run([sys.executable, str(ROOT / "scripts" / script), "--feature", feature,
+                                    "--register", str(rp), "--state", str(sp)], capture_output=True, text=True)
+                results.append((p.returncode, p.stdout))
+        assert results[0] == results[1], "%s: %r" % (script, results)
+        assert results[0][0] == 0 and json.loads(results[0][1]), "%s planned nothing: %r %s" % (script, results, p.stderr)
 
 
 def main():

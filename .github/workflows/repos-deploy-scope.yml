@@ -183,11 +183,28 @@ jobs:
                            "an empty answer is not 'the service is missing'" % svc)
               return True
 
+          def read_job(job, region):
+              # Only `Cannot find job [` says the Job is missing (the project's own deploy creates it); any other
+              # answer must name the account the Job runs as. The region comes from the register, never a list.
+              p = subprocess.run(["gcloud", "run", "jobs", "describe", job, "--region", region,
+                                  "--project", project, "--format=json"], capture_output=True, text=True)
+              if p.returncode != 0:
+                  if "Cannot find job [" in p.stderr:
+                      return None
+                  sys.exit("error: register: gcloud run jobs describe %s failed: %s" % (job, p.stderr.strip()[:300]))
+              try:
+                  account = json.loads(p.stdout)["spec"]["template"]["spec"]["template"]["spec"]["serviceAccountName"]
+              except (ValueError, KeyError, TypeError):
+                  account = None
+              if not isinstance(account, str) or not account:
+                  sys.exit("error: register: gcloud run jobs describe %s gave no readable answer; nothing was changed" % job)
+              return account
+
           def iam(policy):
               return [{"role": b["role"], "members": b.get("members", [])}
                       for b in (policy or {}).get("bindings", [])]
 
-          # Read-only calls only: run services describe/get-iam-policy, SA get-iam-policy, GAR
+          # Read-only calls only: run services and run jobs describe/get-iam-policy, SA get-iam-policy, GAR
           # get-iam-policy. The region always comes from the register (never `run services list`);
           # no project-level IAM and no cluster is read (GKE entries are only reported).
           state = {"project_id": project, "cloud_run_services": {}, "service_accounts": {},
@@ -227,6 +244,9 @@ jobs:
                   sys.exit("error: register: gcloud run services get-iam-policy %s gave no readable policy" % svc)
               return pol
 
+          # the cloud_run_job entries, only in the mode
+          jobs = [d for repo in reg.get("repos") or [] for d in repo.get("deploys") or []
+                  if mode and isinstance(d, dict) and isinstance(d.get("cloud_run_job"), str)]
           found = {}
           if mode:
               # every account the register names for a service; one account list (it must hold repo-admin itself),
@@ -239,6 +259,12 @@ jobs:
                                     *(d.get("also_deployed_by") or []), *(d.get("invokers") or [])]:
                               if n not in wanted:
                                   wanted.append(n)
+              for d in jobs:
+                  if d.get("starter") is not None:
+                      # the starter and every account that may attach it, so that the one list answers for them
+                      for n in [d["cloud_run_job"] + "-invoker", *d["starter"]["attached_by"]]:
+                          if n not in wanted:
+                              wanted.append(n)
               found = repos_wait.wait_for_accounts(project, os.environ["SERVICE_ACCOUNT"], wanted, wait=not ro)
               for n in wanted:
                   if n not in found:
@@ -277,10 +303,29 @@ jobs:
                           print("::warning::%s: the policy carries an IAM condition; repos-deploy-scope reads a "
                                 "conditional line as if it had no condition" % gar)
                       state["gar_repositories"][gar] = {"iam": iam(pol)}
+          if jobs:
+              state["cloud_run_jobs"] = {}
+          for d in jobs:
+              job, region = d["cloud_run_job"], d["region"]
+              account = read_job(job, region)
+              if account is not None:
+                  pol = gcloud("run", "jobs", "get-iam-policy", job, "--region", region)
+                  if not isinstance(pol, dict) or "etag" not in pol:
+                      sys.exit("error: register: gcloud run jobs get-iam-policy %s gave no readable policy" % job)
+                  if conditional(pol):
+                      refuse_condition(job)
+                  state["cloud_run_jobs"][job] = {"service_account": account, "iam": iam(pol)}
+              starter = "%s-invoker" % job
+              if d.get("starter") is not None and starter in found:
+                  pol = read_account_policy(starter)
+                  if conditional(pol):
+                      refuse_condition(starter)
+                  state["service_accounts"][starter]["iam"] = iam(pol)
           json.dump(state, open("state.json", "w"), indent=2)
-          print("live state written: %d service(s), %d runtime SA(s), %d GAR repo(s)" % (
+          print("live state written: %d service(s), %d runtime SA(s), %d GAR repo(s)%s" % (
               len(state["cloud_run_services"]), len(state["service_accounts"]),
-              len(state["gar_repositories"])))
+              len(state["gar_repositories"]),
+              ", %d Cloud Run job(s)" % len(state["cloud_run_jobs"]) if jobs else ""))
           PY
 
       - name: Plan
@@ -318,15 +363,18 @@ jobs:
           else
             first="Examined **${examined}** repo(s); **$(jq length plan.json)** plan entr(ies)."
           fi
+          missing=$(jq '[.[] | select(.action=="job-missing")] | length' plan.json)
           {
             echo "## repos-deploy-scope"
             echo
             echo "$first"
+            if [ "$missing" != "0" ]; then echo; echo "**${missing}** Cloud Run job(s) do not exist yet."; fi
             echo
             echo "| repo | action | details |"
             echo "|---|---|---|"
             jq -r '.[] | "| \(.repo) | \(.action) | `\(.details | tostring)` |"' plan.json
           } >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.[] | select(.action=="job-missing") | "::warning::\(.repo): Cloud Run job \(.details.job) was not found in \(.details.region); no line is written on it until a run finds it"' plan.json
           jq -r '.[] | select(.action=="unsupported") | "::warning::\(.repo): \(.details.key): \(.details.reason)"' plan.json
           jq -r '.[] | select(.action=="needs-jgd") | "::warning::\(.repo): needs an access-provisioning change on \(.details.resource): \(.details.needs)"' plan.json
           jq -r '.[] | select(.action=="drift" and .details.would=="remove-public-invoker") | "::warning::\(.repo): Cloud Run service \(.details.resource) is PUBLIC (allUsers roles/run.invoker) but its register entry has no public: true; F7 never removes it, a person must"' plan.json
@@ -342,7 +390,7 @@ jobs:
           # k8s verb any more), a role/resource pair outside the allow-list, a member that is not a
           # service account, or a name of the wrong shape fails with nothing applied. The one
           # non-SA member is `public: true`'s exact shape: allUsers roles/run.invoker on a run.service.
-          bad=$(jq '[.[] | select(.action as $a | ["in-sync","skip","drift","unsupported","needs-jgd","unregistered-binding","create-service","add-resource-binding"] | index($a) | not)] | length' plan.json)
+          bad=$(jq '[.[] | select(.action as $a | ["in-sync","skip","drift","unsupported","needs-jgd","unregistered-binding","job-missing","create-service","add-resource-binding"] | index($a) | not)] | length' plan.json)
           [ "$bad" = "0" ] || { echo "::error::plan holds $bad action(s) outside the allow-list; nothing applied"; exit 1; }
           # An act-as line (iam.serviceAccount) and a caller line (roles/run.invoker for a service account) are
           # judged by owned.json below; this check does not let them through on its own.
@@ -352,6 +400,11 @@ jobs:
                   and ((.details.region // "") | test("\\A[a-z]+-[a-z]+[0-9]\\z"))
                   and ((.details.role=="roles/run.developer" and (.details.member | startswith("serviceAccount:")))
                        or (.details.role=="roles/run.invoker" and (.details.member=="allUsers" or (.details.member | startswith("serviceAccount:"))))))
+              or (.details.resource_type=="run.job"
+                  and (.details.resource | test("\\A[a-z]([-a-z0-9]{0,61}[a-z0-9])?\\z"))
+                  and ((.details.region // "") | test("\\A[a-z]+-[a-z]+[0-9]\\z"))
+                  and (.details.role=="roles/run.jobsExecutor" or .details.role=="roles/run.jobsExecutorWithOverrides")
+                  and (.details.member | startswith("serviceAccount:")))
               or (.details.resource_type=="artifactregistry.repository" and .details.role=="roles/artifactregistry.writer"
                   and (.details.member | startswith("serviceAccount:"))) | not)] | length' plan.json)
           [ "$badbind" = "0" ] || { echo "::error::refusing $badbind binding(s) outside the role/resource allow-list; nothing applied"; exit 1; }
@@ -367,8 +420,9 @@ jobs:
               and (.details.runtime_service_account | test("\\A[a-z][a-z0-9-]{4,28}[a-z0-9]\\z")) | not)] | length' plan.json)
           [ "$badsvc" = "0" ] || { echo "::error::refusing $badsvc create-service action(s) with a malformed name or region; nothing applied"; exit 1; }
           # The mode (owned.json carries `act_as`): an act-as line must be one the register asks for on an account
-          # that carries the marker, and a caller line for a service account one that the service's `invokers`
-          # lists. No file, `{}` or no key: such a line is never allowed. An unreadable file is an error, never "no file".
+          # that carries the marker, a caller line for a service account one that the service's `invokers`
+          # lists, and a Job's line exactly the role, member and region of `jobs`. No file, `{}` or no key: such a line is
+          # never allowed. An unreadable file is an error, never "no file".
           waits=0
           if [ -f owned.json ]; then
             jq -e 'type == "object"' owned.json >/dev/null || { echo "::error::owned.json is not a JSON object; nothing applied"; exit 1; }
@@ -377,14 +431,19 @@ jobs:
             echo '{}' > owned.json
           fi
           badown=$(jq --slurpfile own owned.json --arg proj "$PROJECT_ID" '[.[] | select(.action=="add-resource-binding") | .details as $d
-              | select($d.resource_type=="iam.serviceAccount" or ($d.resource_type=="run.service" and $d.role=="roles/run.invoker"
+              | select($d.resource_type=="iam.serviceAccount" or $d.resource_type=="run.job"
+                       or ($d.resource_type=="run.service" and $d.role=="roles/run.invoker"
                        and ($d.member | startswith("serviceAccount:"))))
               | select((if $d.resource_type=="iam.serviceAccount" then
                     $d.role=="roles/iam.serviceAccountUser" and ($d.resource | endswith("@" + $proj + ".iam.gserviceaccount.com"))
                     and ((($own[0].act_as // {})[$d.resource | split("@")[0]]) as $a
                          | $a != null and $a.marked == true and (($a.members // []) | index($d.member) != null))
+                  elif $d.resource_type=="run.job" then
+                    (($own[0].jobs // {})[$d.resource]) as $j
+                    | $j != null and $j.role==$d.role and $j.member==$d.member and $j.region==$d.region
                   else (((($own[0].invokers // {})[$d.resource]) // []) | index($d.member) != null) end) | not)] | length' plan.json)
-          [ "$badown" = "0" ] || { echo "::error::refusing $badown act-as or caller line(s) that the register does not ask for, or on an account without the marker; nothing applied"; exit 1; }
+          [ "$badown" = "0" ] || { echo "::error::refusing $badown act-as, caller or Job line(s) that the register does not ask for, or on an account without the marker; nothing applied"; exit 1; }
+          jq -r '.[] | select(.action=="job-missing") | "::notice::Cloud Run job \(.details.job) does not exist yet; its starter line is written by the next run after the first deploy"' plan.json
           [ "$writes" -gt 0 ] || exit 0
           # In the mode every write waits for a new account or grant (docs/repos-register.md 12.5): W1 an account
           # not found, W2 the member not known yet, W3 repo-admin may not act as <d>-run yet (a new service only).
@@ -442,6 +501,11 @@ jobs:
                         gcloud run services add-iam-policy-binding "$res" --region="$region" \
                         --member="$mem" --role="$role" --project="$PROJECT_ID" --quiet
                     fi ;;
+                  run.job)
+                    region=$(jq -r .region <<<"$d")
+                    wrap --for W2 --email "$memail" --member "$memail" -- \
+                      gcloud run jobs add-iam-policy-binding "$res" --region="$region" \
+                      --member="$mem" --role="$role" --project="$PROJECT_ID" --quiet ;;
                   artifactregistry.repository)
                     wrap --for W2 --email "$memail" --member "$memail" -- \
                       gcloud artifacts repositories add-iam-policy-binding "${res#*/}" --location="${res%%/*}" \

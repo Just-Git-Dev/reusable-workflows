@@ -7,6 +7,9 @@ project-level role, so the NEVER list cannot be violated from here.
 
 In the mode `defaults.accounts: project-owned` (docs/repos-register.md §12, docs/repos-deploy-scope.md) F7 is also the
 writer of who may act as `<d>-run` and who may call the service, and reports every other line instead of `needs-jgd`.
+There it also handles a `cloud_run_job` entry: who may attach the starter `<job>-invoker`, and the one executor role the
+starter holds on the Job. It never creates the Job (`job-missing` until the project's deploy has), and it writes nothing
+for a Job that runs as another account than `<runs_as>-run`.
 
 Usage: repos_deploy_plan.py --feature deploy-scope --register repos.yaml --state state.json
                             --repo-admin-sa-email <email> [--report-only] [--owned]
@@ -29,7 +32,9 @@ RUN_INVOKER = "roles/run.invoker"
 ALL_USERS = "allUsers"
 MIN_SA_LEN = 6
 MAX_SA_LEN = 30
-PASS_THROUGH = ("unsupported", "needs-jgd", "drift", "unregistered-binding")
+RUN_JOBS_EXECUTOR = "roles/run.jobsExecutor"
+RUN_JOBS_EXECUTOR_OVERRIDES = "roles/run.jobsExecutorWithOverrides"
+PASS_THROUGH = ("unsupported", "needs-jgd", "drift", "unregistered-binding", "job-missing")
 
 
 def act(repo, action, details):
@@ -52,9 +57,20 @@ def entries_of(repo):
     return [d for d in repo.get("deploys") or [] if isinstance(d, dict) and isinstance(d.get("cloud_run"), str)]
 
 
+def jobs_of(repo):
+    """The cloud_run_job entries of a repo, in register order."""
+    return [d for d in repo.get("deploys") or [] if isinstance(d, dict) and isinstance(d.get("cloud_run_job"), str)]
+
+
+def executor_role(starter):
+    return RUN_JOBS_EXECUTOR_OVERRIDES if starter.get("overrides") is True else RUN_JOBS_EXECUTOR
+
+
 def check_accounts(reg, state):
     """The checks before any plan in the mode: error lines, none when all is well. A register account (`<d>-run`,
-    `<d>-deployer`) must exist and carry the marker; any other name is only a member, so it must exist and nothing more."""
+    `<d>-deployer`) must exist and carry the marker; any other name is only a member, so it must exist and nothing more.
+    After the services: each starter `<job>-invoker` likewise, its `attached_by` members, and that a live Job runs as
+    its `runs_as` account."""
     live, project, errors = state.get("service_accounts") or {}, state.get("project_id"), []
     registered = {"%s-%s" % (d["cloud_run"], k) for r in reg.get("repos") or [] if isinstance(r, dict)
                   for d in entries_of(r) for k in ("run", "deployer")}
@@ -87,6 +103,34 @@ def check_accounts(reg, state):
                 msg = need(repo["name"], acct, key, dep)
                 if msg:
                     errors.append(msg)
+    jobs = state.get("cloud_run_jobs") or {}
+    for repo in reg.get("repos") or []:
+        if not isinstance(repo, dict):
+            continue
+        name = repo.get("name")
+        for d in jobs_of(repo):
+            job, starter = d["cloud_run_job"], d.get("starter")
+            if starter is not None:
+                invoker = "%s-invoker" % job
+                a = live.get(invoker) or {}
+                if not a.get("exists"):
+                    errors.append("error: %s: service account %s does not exist: run F6 (repos-service-accounts) first"
+                                  % (name, invoker))
+                elif not repos_protected.is_marked(a.get("description")):
+                    errors.append("error: %s: %s is not marked [project-owned]: F7 writes no policy for an account "
+                                  "that F6 did not create" % (name, invoker))
+                for acct in starter.get("attached_by") or []:
+                    if acct in registered or (name, acct) in seen:
+                        continue
+                    seen.add((name, acct))
+                    if not (live.get(acct) or {}).get("exists"):
+                        errors.append("error: %s: %s does not exist in %s: the access-provisioning side declares it "
+                                      "(starter.attached_by of %s)" % (name, acct, project, job))
+            wanted = "%s-run@%s.iam.gserviceaccount.com" % (d.get("runs_as"), project)
+            if job in jobs and jobs[job].get("service_account") != wanted:
+                errors.append("error: %s: Cloud Run job %s runs as %s, the register says %s-run: F7 writes no line "
+                              "for a Job that runs as another account"
+                              % (name, job, jobs[job].get("service_account"), d.get("runs_as")))
     return errors
 
 
@@ -95,8 +139,17 @@ def owned_state(reg, state, admin_email):
     state, never from the plan."""
     project = state.get("project_id")
     live = state.get("service_accounts") or {}
-    act_as, invokers = {}, {}
+    act_as, invokers, jobs, has_job = {}, {}, {}, False
     for repo in reg.get("repos") or []:
+        for d in jobs_of(repo):
+            has_job = True
+            job, starter = d["cloud_run_job"], d.get("starter")
+            if starter is None:
+                continue
+            invoker = job + "-invoker"
+            act_as[invoker] = {"marked": repos_protected.is_marked((live.get(invoker) or {}).get("description")),
+                               "members": [sa_member(n, project) for n in starter["attached_by"]]}
+            jobs[job] = {"role": executor_role(starter), "member": sa_member(invoker, project), "region": d["region"]}
         for d in entries_of(repo):
             dep = d["cloud_run"]
             members = ["serviceAccount:%s" % admin_email, sa_member(dep + "-deployer", project)]
@@ -105,7 +158,10 @@ def owned_state(reg, state, admin_email):
                                     "members": members}
             if d.get("invokers"):
                 invokers[dep] = [sa_member(n, project) for n in d["invokers"]]
-    return {"act_as": act_as, "invokers": invokers}
+    out = {"act_as": act_as, "invokers": invokers}
+    if has_job:                 # without a Job entry the file is byte for byte what it was
+        out["jobs"] = jobs
+    return out
 
 
 def plan_repo(repo, mode, state, errors, admin_email, on=False, front=None):
@@ -236,6 +292,42 @@ def plan_repo(repo, mode, state, errors, admin_email, on=False, front=None):
                 writes.append(("needs-jgd", {
                     "resource_type": "iam.serviceAccount", "resource": runtime_email,
                     "role": SA_USER, "member": mem, "needs": need}))
+
+    for d in jobs_of(repo) if on else []:
+        job, region, starter = d["cloud_run_job"], d["region"], d.get("starter")
+        live_job = (state.get("cloud_run_jobs") or {}).get(job)
+        wanted = None               # the one (role, member) the Job should hold; none without `starter`
+        if starter is not None:
+            invoker = "%s@%s.iam.gserviceaccount.com" % (job + "-invoker", project)
+            wanted = (executor_role(starter), "serviceAccount:" + invoker)
+            policy = ((state.get("service_accounts") or {}).get(job + "-invoker") or {}).get("iam") or []
+            attached = [sa_member(n, project) for n in starter["attached_by"]]
+            for mem in attached:
+                if not held(policy, SA_USER, mem):
+                    front.append(("add-resource-binding", {"resource_type": "iam.serviceAccount",
+                                                           "resource": invoker, "role": SA_USER, "member": mem}))
+            for e in policy:
+                for mem in e.get("members") or []:
+                    if e.get("role") != SA_USER or mem not in attached:
+                        extras.append(("unregistered-binding", {
+                            "resource_type": "iam.serviceAccount", "resource": invoker,
+                            "role": e.get("role"), "member": mem}))
+        if live_job is None:
+            writes.append(("job-missing", {
+                "job": job, "region": region,
+                "reason": "the Job does not exist yet: the project's own deploy creates it; run "
+                          "repos-deploy-scope again afterwards"}))
+            continue
+        iam = live_job.get("iam")
+        if wanted and not held(iam, *wanted):
+            writes.append(("add-resource-binding", {"resource_type": "run.job", "resource": job, "region": region,
+                                                    "role": wanted[0], "member": wanted[1]}))
+        for e in iam or []:
+            for mem in e.get("members") or []:
+                if (e.get("role"), mem) != wanted:
+                    extras.append(("unregistered-binding", {
+                        "resource_type": "run.job", "resource": job, "region": region,
+                        "role": e.get("role"), "member": mem}))
 
     def emit(items):
         res = []

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """What the register derives instead of listing (docs/repos-register.md sections 13 and 14). Pure: no
-network, no clock, no environment. One derived account today: the test sign-in account `<d>-tester`.
+network, no clock, no environment. Two derived accounts: the test sign-in account `<d>-tester` and the starter
+`<job>-invoker` of a Cloud Run job.
 
     derive(reg) -> list of dicts, one per `test_signin` entry, in register order:
 
@@ -15,6 +16,10 @@ network, no clock, no environment. One derived account today: the test sign-in a
 
 The list is empty outside `accounts: project-owned`. Call it on a register that
 `repos_plan.validate_core` and `repos_plan.validate_accounts_mode` accept; it judges nothing itself.
+
+    derive_starters(reg) -> list of dicts, one per `cloud_run_job` entry that has `starter`, in register order:
+        "name" (`<job>-invoker`), "job", "region", "runs_as", "declared_in", "overrides" (bool), "attached_by",
+        "mode" (that of `declared_in`), "description" (without the marker). Empty outside the mode, as `derive`.
 
 Section 14, not gated on the mode:
 
@@ -31,6 +36,23 @@ import repos_env_plan
 import repos_plan
 
 DESCRIPTION = "Test sign-in account of {} (standard kind test_signin; derived by the register, do not edit)"
+STARTER_DESCRIPTION = "Starter account of Cloud Run job {} (standard kind starter; derived by the register, do not edit)"
+
+
+def derive_starters(reg):
+    if not repos_plan.accounts_mode(reg):
+        return []
+    repos = {r["name"]: r for r in reg["repos"] if isinstance(r, dict) and isinstance(r.get("name"), str)}
+    out = []
+    for who, _i, dep in repos_plan._deploy_entries(reg):
+        job, starter = dep.get("cloud_run_job"), dep.get("starter")
+        if not isinstance(job, str) or not isinstance(starter, dict):
+            continue
+        out.append({"name": f"{job}-invoker", "job": job, "region": dep.get("region"), "runs_as": dep.get("runs_as"),
+                    "declared_in": who, "overrides": starter.get("overrides") is True,
+                    "attached_by": list(starter.get("attached_by") or []),
+                    "mode": repos_plan.mode_of(reg, repos[who]), "description": STARTER_DESCRIPTION.format(job)})
+    return out
 
 
 def derive(reg):

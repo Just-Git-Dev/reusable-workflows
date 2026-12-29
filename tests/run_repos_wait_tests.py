@@ -138,6 +138,8 @@ def final(email, reason):
 
 R_RUN = "the account is not found (has F6 created it?)"
 R_OTHER = "the account is not found (the access-provisioning side declares it)"
+R_INVOKER = ("the account is not found (a job's own starter: has F6 created it? a shared account: the "
+             "access-provisioning side declares it)")
 R_BOTH = "the account is not found (has F6 created it?), or repo-admin lacks the permission for this call"
 
 
@@ -221,6 +223,9 @@ def cases():
     deployer = f"payments-api-deployer@{PROJECT}.iam.gserviceaccount.com"
     rc, out, err, calls = run_cli([NOT_FOUND], "run", "--for", "W1", "--email", deployer, "--", "cmd", "x")
     check("W1, a -deployer account", final(deployer, R_RUN) in err, err[-300:])
+    starter = f"nightly-sweep-invoker@{PROJECT}.iam.gserviceaccount.com"
+    rc, out, err, calls = run_cli([NOT_FOUND], "run", "--for", "W1", "--email", starter, "--", "cmd", "x")
+    check("W1, a -invoker account: the text names both sides", final(starter, R_INVOKER) in err, err[-300:])
     tester = f"payments-api-tester@{PROJECT}.iam.gserviceaccount.com"
     rc, out, err, calls = run_cli([NOT_FOUND], "run", "--for", "W1", "--email", tester, "--", "cmd", "x")
     check("W1, a -tester account (F6 creates it)", final(tester, R_RUN) in err, err[-300:])
