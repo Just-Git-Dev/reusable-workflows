@@ -374,6 +374,7 @@ jobs:
             echo "|---|---|---|"
             jq -r '.[] | "| \(.repo) | \(.action) | `\(.details | tostring)` |"' plan.json
           } >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.[] | select(.action=="job-missing") | "::warning::\(.repo): Cloud Run job \(.details.job) was not found in \(.details.region); no line is written on it until a run finds it"' plan.json
           jq -r '.[] | select(.action=="unsupported") | "::warning::\(.repo): \(.details.key): \(.details.reason)"' plan.json
           jq -r '.[] | select(.action=="needs-jgd") | "::warning::\(.repo): needs an access-provisioning change on \(.details.resource): \(.details.needs)"' plan.json
           jq -r '.[] | select(.action=="drift" and .details.would=="remove-public-invoker") | "::warning::\(.repo): Cloud Run service \(.details.resource) is PUBLIC (allUsers roles/run.invoker) but its register entry has no public: true; F7 never removes it, a person must"' plan.json
@@ -420,7 +421,7 @@ jobs:
           [ "$badsvc" = "0" ] || { echo "::error::refusing $badsvc create-service action(s) with a malformed name or region; nothing applied"; exit 1; }
           # The mode (owned.json carries `act_as`): an act-as line must be one the register asks for on an account
           # that carries the marker, a caller line for a service account one that the service's `invokers`
-          # lists, and a Job's line exactly the role and member of `jobs`. No file, `{}` or no key: such a line is
+          # lists, and a Job's line exactly the role, member and region of `jobs`. No file, `{}` or no key: such a line is
           # never allowed. An unreadable file is an error, never "no file".
           waits=0
           if [ -f owned.json ]; then
@@ -439,7 +440,7 @@ jobs:
                          | $a != null and $a.marked == true and (($a.members // []) | index($d.member) != null))
                   elif $d.resource_type=="run.job" then
                     (($own[0].jobs // {})[$d.resource]) as $j
-                    | $j != null and $j.role==$d.role and $j.member==$d.member
+                    | $j != null and $j.role==$d.role and $j.member==$d.member and $j.region==$d.region
                   else (((($own[0].invokers // {})[$d.resource]) // []) | index($d.member) != null) end) | not)] | length' plan.json)
           [ "$badown" = "0" ] || { echo "::error::refusing $badown act-as, caller or Job line(s) that the register does not ask for, or on an account without the marker; nothing applied"; exit 1; }
           jq -r '.[] | select(.action=="job-missing") | "::notice::Cloud Run job \(.details.job) does not exist yet; its starter line is written by the next run after the first deploy"' plan.json

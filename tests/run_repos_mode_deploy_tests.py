@@ -58,7 +58,13 @@ elif [ "$k" = "run services get-iam-policy" ]; then
   if [ -f "$STUB_DIR/svcpol-$4.json" ]; then cat "$STUB_DIR/svcpol-$4.json"; else echo '{"etag": "e"}'; fi
 elif [ "$k" = "run jobs describe" ]; then
   [ -n "${JOB_DENIED:-}" ] && { echo "ERROR: (gcloud.run.jobs.describe) PERMISSION_DENIED: Permission 'run.jobs.get' denied" >&2; exit 1; }
+  [ -n "${JOB_ERR:-}" ] && { echo "$JOB_ERR" >&2; exit 1; }
   if [ -f "$STUB_DIR/job-$4.json" ]; then cat "$STUB_DIR/job-$4.json"; else echo "ERROR: (gcloud.run.jobs.describe) Cannot find job [$4]" >&2; exit 1; fi
+elif [ "$k" = "run jobs add-iam-policy-binding" ]; then
+  n=$(cat "$STUB_DIR/jobbind.count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STUB_DIR/jobbind.count"
+  if [ "$n" -le "${JOB_BIND_FAIL_N:-0}" ]; then
+    echo "ERROR: Service account nightly-sweep-invoker@example-proj.iam.gserviceaccount.com does not exist." >&2; exit 1
+  fi
 elif [ "$k" = "run jobs get-iam-policy" ]; then
   if [ -f "$STUB_DIR/jobpol-$4.json" ]; then cat "$STUB_DIR/jobpol-$4.json"; else echo '{"etag": "e"}'; fi
 elif [ "$k" = "artifacts repositories get-iam-policy" ]; then
@@ -674,6 +680,11 @@ def job_fetch_cases():
     check("job-fetch-describe-denied-fails: exit 1 with the text, nothing written", r["rc"] == 1 and (
         f"error: register: gcloud run jobs describe {JOB} failed: ERROR: (gcloud.run.jobs.describe) PERMISSION_DENIED"
     ) in r["out"] and "state.json" not in r["files"], (r["rc"], r["out"][-300:]))
+    other = "ERROR: (gcloud.run.jobs.describe) NOT_FOUND: Resource 'projects/example-proj' was not found"
+    r = fetch(job_reg(), synced_stubs(), env={"JOB_ERR": other})
+    check("job-fetch: another 'not found' text is an error, not a missing Job", r["rc"] == 1 and (
+        f"error: register: gcloud run jobs describe {JOB} failed: {other}") in r["out"]
+        and "state.json" not in r["files"], (r["rc"], r["out"][-300:]))
     for label, answer in (("empty", ""), ("not JSON", "x"), ("a list", "[]"), ("no account", {"spec": {"template": {}}})):
         r = fetch(job_reg(), synced_stubs(extra={f"job-{JOB}.json": answer}))
         check(f"job-fetch: a describe answer that is {label} is a failed read", r["rc"] == 1 and (
@@ -735,6 +746,14 @@ def job_apply_cases():
         return wf.run(APPLY, files=f)
     refuse = ("::error::refusing 1 act-as, caller or Job line(s) that the register does not ask for, or on an account "
               "without the marker; nothing applied")
+    r = wf.run(APPLY, files=files, env={"JOB_BIND_FAIL_N": "2"})
+    check("job-apply-waits-for-the-starter: a member not known yet is retried on the Job line",
+          r["rc"] == 0 and len(calls_of(r, "run", "jobs", "add-iam-policy-binding")) == 3, (r["rc"], r["out"][-300:]))
+    moved = job_line()
+    moved["details"]["region"] = "us-central1"
+    r = ap([moved])
+    check("job-apply-refuses-a-line-the-register-does-not-ask-for: another region",
+          r["rc"] == 1 and refuse in r["out"] and not r["calls"], (r["rc"], r["out"][-300:], r["calls"]))
     other_job = job_line()
     other_job["details"]["resource"] = "other-job"
     for label, plan_, own in (("another member", [job_line(member=m("intruder"))], owned),
@@ -763,6 +782,11 @@ def job_apply_cases():
           and [l for l in r["out"].splitlines() if l.startswith("::notice")] == [notice], (r["rc"], r["out"][-300:]))
     for ro in ("false", "true"):
         r = wf.run(REPORT, files={"plan.json": json.dumps([missing])}, env={"REPORT_ONLY": ro})
+        warning = (f"::warning::{PAY}: Cloud Run job {JOB} was not found in europe-west1; no line is written on it "
+                   "until a run finds it")
+        check(f"Report (report_only={ro}) warns once per missing Job, with its region, and stays green",
+              r["rc"] == 0 and [l for l in r["out"].splitlines() if l.startswith("::warning")] == [warning],
+              (r["rc"], r["out"]))
         check(f"Report (report_only={ro}) names the number of missing Jobs",
               r["rc"] == 0 and "**1** Cloud Run job(s) do not exist yet." in r["summary"], (r["rc"], r["summary"]))
 

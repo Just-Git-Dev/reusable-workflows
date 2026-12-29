@@ -293,6 +293,16 @@ def starter_description_is_the_fixtures():
     assert (got["name"], got["description"]) == (want["name"], want["description"])
 
 
+@case
+def starter_takes_its_repos_mode():
+    r = job_register()
+    r["defaults"]["mode"] = "enforce"
+    for repo in r["repos"]:
+        repo["mode"] = "report"
+    got = [s["mode"] for s in starters(r)]
+    assert got and set(got) == {"report"}, got
+
+
 def main():
     failed = []
     for fn in CASES:

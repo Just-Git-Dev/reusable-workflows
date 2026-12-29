@@ -149,7 +149,7 @@ def owned_state(reg, state, admin_email):
             invoker = job + "-invoker"
             act_as[invoker] = {"marked": repos_protected.is_marked((live.get(invoker) or {}).get("description")),
                                "members": [sa_member(n, project) for n in starter["attached_by"]]}
-            jobs[job] = {"role": executor_role(starter), "member": sa_member(invoker, project)}
+            jobs[job] = {"role": executor_role(starter), "member": sa_member(invoker, project), "region": d["region"]}
         for d in entries_of(repo):
             dep = d["cloud_run"]
             members = ["serviceAccount:%s" % admin_email, sa_member(dep + "-deployer", project)]

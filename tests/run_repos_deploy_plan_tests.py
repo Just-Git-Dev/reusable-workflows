@@ -862,6 +862,43 @@ def job_other_executor_role_is_extra():
 
 
 @case
+def job_second_account_with_the_same_role_is_extra():
+    other = member("ledger-api-run")
+    assert_job_plan(job_register(), job_state([policy(EXEC_OVER, member(STARTER), other)], STARTER_HELD),
+                    job_extra(EXEC_OVER, other))
+
+
+def starter_extra(role, mem):
+    return ("unregistered-binding", {"resource_type": "iam.serviceAccount", "resource": email(STARTER),
+                                     "role": role, "member": mem})
+
+
+@case
+def job_stranger_on_starter_is_extra():
+    other = member("ledger-api-run")
+    assert_job_plan(job_register(), job_state(JOB_HELD, STARTER_HELD + (policy(SA_USER, other),)),
+                    starter_extra(SA_USER, other))
+
+
+@case
+def job_attached_account_with_another_role_is_extra():
+    role = "roles/iam.serviceAccountTokenCreator"
+    assert_job_plan(job_register(), job_state(JOB_HELD, STARTER_HELD + (policy(role, member(SHARED)),)),
+                    starter_extra(role, member(SHARED)))
+
+
+@case
+def job_owned_state_reads_the_marker():
+    # the CLI refuses an unmarked account before it gets here, so the second check is asked directly
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import repos_deploy_plan
+    st = job_state()
+    st["service_accounts"][STARTER] = account(marked=False)
+    own = repos_deploy_plan.owned_state(job_register(), st, ADMIN_EMAIL)
+    assert own["act_as"][STARTER]["marked"] is False and own["act_as"]["payments-api-run"]["marked"] is True, own
+
+
+@case
 def job_without_starter_reports_every_line():
     assert_job_plan(job_register(starter=False), job_state(JOB_HELD), job_extra(EXEC_OVER, member(STARTER)))
 
@@ -910,7 +947,7 @@ def job_owned_state():
         "act_as": {"payments-api-run": service,
                    STARTER: {"marked": True, "members": [member(SHARED), member("payments-api-run")]}},
         "invokers": {},
-        "jobs": {JOB: {"role": EXEC_OVER, "member": member(STARTER)}}}
+        "jobs": {JOB: {"role": EXEC_OVER, "member": member(STARTER), "region": "europe-west1"}}}
     assert owned(job_register(starter=False)) == {"act_as": {"payments-api-run": service}, "invokers": {}, "jobs": {}}
     assert owned(job_register(job=False)) == {"act_as": {"payments-api-run": service}, "invokers": {}}
 
