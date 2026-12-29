@@ -6,7 +6,7 @@ Runs in the project repo (`<org>/project`) only. It never creates a repo or an e
 prints a value, and fails loudly on an empty source or a missing target.
 
 ```yaml
-uses: Just-Git-Dev/reusable-workflows/.github/workflows/distribute-env-secrets.yml@v8.8.2
+uses: Just-Git-Dev/reusable-workflows/.github/workflows/distribute-env-secrets.yml@v8.9.0
 ```
 
 ## When to use it, and when not
@@ -200,7 +200,7 @@ permissions:
 
 jobs:
   distribute:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/distribute-env-secrets.yml@v8.8.2
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/distribute-env-secrets.yml@v8.9.0
     with:
       client_id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       dry_run: ${{ inputs.dry_run }}
@@ -233,7 +233,7 @@ permissions:
 
 jobs:
   distribute:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/distribute-env-secrets.yml@v8.8.2
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/distribute-env-secrets.yml@v8.9.0
     with:
       mapping_file: .github/distribute-repository-secrets.yaml
       environment: secrets-writer
