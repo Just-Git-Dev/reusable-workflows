@@ -606,6 +606,6 @@ jobs:
           done <<<"$logins"
           if [ "${#assign[@]}" -gt 0 ]; then
             if gh api "${create[@]}" "${assign[@]}" >/dev/null; then exit 0; fi
-            echo "::warning::could not open the issue for the watch itself with assignees; opened without"
+            echo "::warning::could not open the issue for the watch itself with assignees; sending it without them"
           fi
           gh api "${create[@]}" >/dev/null

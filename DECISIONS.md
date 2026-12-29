@@ -2,8 +2,9 @@
 
 ## Index
 
-230 entries total — 96 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+231 entries total — 97 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-30` — [watch-scheduled: one issue per scheduled workflow that failed or never started (not released)](#2026-12-30--watch-scheduled-one-issue-per-scheduled-workflow-that-failed-or-never-started-not-released)
 - `2026-12-30` — [github_environment on promote-image and rollback-service; image_digest on promote-image (not released)](#2026-12-30--github_environment-on-promote-image-and-rollback-service-image_digest-on-promote-image-not-released)
 - `2026-12-29` — [A register may say who starts a Cloud Run job (cloud_run_job, derived starter), and F6 never strips a marker outside the mode (minor)](#2026-12-29--a-register-may-say-who-starts-a-cloud-run-job-cloud_run_job-derived-starter-and-f6-never-strips-a-marker-outside-the-mode-minor)
 - `2026-12-29` — [distribute-env-secrets: a repository secret as an explicit second target kind](#2026-12-29--distribute-env-secrets-a-repository-secret-as-an-explicit-second-target-kind)
@@ -234,6 +235,27 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-30 — watch-scheduled: one issue per scheduled workflow that failed or never started (not released)
+
+**Decision.** A new reusable workflow, `watch-scheduled`: a repo schedules it, it reads that repo's own Actions API and keeps one issue per scheduled workflow. Not released.
+
+- **What:** an issue for a scheduled workflow that failed, was cancelled, timed out, is stuck, is switched off or never started; closed when a later scheduled run is green.
+- **Why:** a red or missing scheduled run reaches nobody, and a notify job inside a run cannot see a run that never started (retro items 3 and 6).
+- **Four designs:** a notify job per workflow (cannot see a cancelled run or a missing one), a scheduled watch in the repo (chosen), an event-driven notifier (no event where there is no run), an observer outside the repo (ruled out). Only the chosen one is allowed and sees a run that never started; one caller covers every scheduled workflow, present and future.
+- **Consistent with "Do not build consumer monitoring" (2026-08-11):** the watch runs in the caller's repo, with the caller's job token, and reads that one repo.
+- **Inline script, no inner `uses:`:** a new inner call would make this a release change (README, "Cutting a release").
+- **Four inputs.** Cut on 2026-12-30: `max_age_hours`, watching files without a schedule, `workflows`, `close_when_green`, `remind_hours` and the outputs; the owner asked for scheduled jobs only.
+- **Candidates come from the branch's directory,** not the workflows list, which keeps deleted and branch-only files as active.
+- **Only scheduled runs are read,** so a hand-started run neither opens nor closes; a green run closes only when it began at or after the problem.
+- **Stuck is the oldest waiting run,** not the newest: with a daily schedule the newest is never 24 hours old.
+- **Only issues and comments by `github-actions[bot]` count;** anybody can write the marker on a public repo.
+- **A failed write makes the run red;** problems alone do not. Each call has 60 seconds and the whole watch 8 minutes, so a hanging run fails before the job is cancelled and can still be reported.
+- **`pull-requests: read`** is for the merge time of a new file; without it every slow merge gives a false "missed".
+- **The default branch name** appears once, in the "it landed on" text, as the spec's text has it.
+- **What it cannot see:** first that the watch itself never starts, a known limit; all fourteen points are in `docs/watch-scheduled.md`.
+- **No contract block:** none exists in any workflow yet and the catalog gate refuses a first one without a checker.
+- **Not proven:** no run on GitHub. That needs a release, then a dry run and one real failed run in a consumer's repo, which also settles the bot's login, PyYAML and the zone database on the runner, and `GITHUB_WORKFLOW_REF`.
 
 ## 2026-12-30 — github_environment on promote-image and rollback-service; image_digest on promote-image (not released)
 
