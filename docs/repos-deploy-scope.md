@@ -44,6 +44,63 @@ Order per deployable: the service, then the other bindings, then the `needs-jgd`
 workflow never grants a project-level role, never deletes anything and never creates a
 service-account key.
 
+## Cloud Run Jobs
+
+> Added in v8.9.0 (not released yet). Only in the mode `accounts: project-owned`. Nothing here has
+> been run against a real project. Keys, rules and plan shapes:
+> [repos-register.md §15](repos-register.md#15-cloud-run-jobs-cloud_run_job).
+
+A `cloud_run_job: <job>` entry makes F7 say who may start that Job. Example: `nightly-sweep-invoker`
+may start the Job `nightly-sweep`, and `shared-releaser` may attach `nightly-sweep-invoker` to a
+Scheduler job. The project's own deploy creates the Job. F7 never creates it.
+
+**What it reads**, for each entry: `gcloud run jobs describe <job>` and
+`gcloud run jobs get-iam-policy <job>`, both with the register's region. It never lists the Jobs.
+With `starter`, it also reads the policy of `<job>-invoker`, and it looks up every `attached_by`
+account in the account list. The job summary counts the Jobs read.
+
+A Job is missing only when the describe fails with `Cannot find job [`.
+
+**What F7 writes**, only when the entry has `starter`:
+
+1. `roles/iam.serviceAccountUser` **on `<job>-invoker`**, one line for each `attached_by` account.
+   These go with the other act-as lines, first.
+2. On the Job, one role for `<job>-invoker`: `roles/run.jobsExecutor`, or
+   `roles/run.jobsExecutorWithOverrides` with `overrides: true`
+   (`gcloud run jobs add-iam-policy-binding`).
+
+Nothing else, and never a removal. `repo-admin` gets no line on the starter. An entry without
+`starter` writes nothing.
+
+**When the Job does not exist yet**, the plan holds a `job-missing` entry with the reason
+`the Job does not exist yet: the project's own deploy creates it; run repos-deploy-scope again afterwards`.
+The apply step writes nothing for it and prints
+`::notice::Cloud Run job <job> does not exist yet; its starter line is written by the next run after the first deploy`.
+It is not a finding, in a `report_only` run too. The job summary counts the missing Jobs.
+
+**Extra lines are reported, never removed.** Every line on the Job other than the wanted one, and every
+line on the starter other than `roles/iam.serviceAccountUser` for an `attached_by` account, is an
+`unregistered-binding`. A `report_only` run fails on it. An entry without `starter` reports every line
+on its Job.
+
+**Refusals** (exit `1`, nothing written, in both modes):
+
+| Found | Error |
+|---|---|
+| `<job>-invoker` is missing | `error: <repo>: service account <job>-invoker does not exist: run F6 (repos-service-accounts) first` |
+| `<job>-invoker` has no marker | `error: <repo>: <job>-invoker is not marked [project-owned]: F7 writes no policy for an account that F6 did not create` |
+| an outside account in `attached_by` does not exist | `error: <repo>: <name> does not exist in <project>: the access-provisioning side declares it (starter.attached_by of <job>)` |
+| the live Job runs as another account than `<runs_as>-run`, with or without `starter` | `error: <repo>: Cloud Run job <job> runs as <account>, the register says <runs_as>-run: F7 writes no line for a Job that runs as another account` |
+| the describe fails in another way | `error: register: gcloud run jobs describe <job> failed: <first 300 chars of stderr>` |
+| the describe answer names no account | `error: register: gcloud run jobs describe <job> gave no readable answer; nothing was changed` |
+| the Job's policy carries an IAM condition | `error: <job>: the policy carries an IAM condition; repos-deploy-scope cannot manage conditional bindings, nothing was changed` |
+
+A policy answer for the Job is read by the same rules as a service's: without an `etag` it is a failed
+read. A condition on the starter's policy stops the run as it does on `<d>-run`.
+
+The project's `repo-admin` role must hold `run.jobs.get`, `run.jobs.getIamPolicy` and
+`run.jobs.setIamPolicy`. Without them the fetch step fails with gcloud's denial.
+
 ## In the mode `accounts: project-owned`
 
 > Added in v8.2.0. Without the key everything above holds: no service-account policy is written,
@@ -52,7 +109,8 @@ service-account key.
 > [repos-register.md §12](repos-register.md#12-the-opt-in-mode-accounts-project-owned).
 
 F7 is the only writer of two more things: who may act as `<d>-run`, and which accounts may call the
-service. It never emits `needs-jgd` and never waits for an access-side change.
+service. Added in v8.9.0 (not released yet): it also writes the lines of a
+[Cloud Run Job's starter](#cloud-run-jobs). It never emits `needs-jgd` and never waits for an access-side change.
 
 **Checks before any plan** (exit `1`, no plan, nothing written, in both modes):
 
@@ -116,8 +174,13 @@ Without the key it writes `{}`. The apply step checks the whole plan before the 
 `<d>-run@<project>...` whose `<d>-run` is in `act_as` and marked, and a member from its list. A
 `roles/run.invoker` line for a service account must have its member in that service's `invokers`. Else
 nothing is applied:
-`::error::refusing <n> act-as or caller line(s) that the register does not ask for, or on an account without the marker; nothing applied`.
+`::error::refusing <n> act-as, caller or Job line(s) that the register does not ask for, or on an account without the marker; nothing applied`.
 No file, `{}`, or a missing key means such a line is never allowed. All of today's checks stay.
+
+Added in v8.9.0 (not released yet): `owned.json` also holds the starter under `act_as`, and
+`jobs.<job>` with the one `role` and `member`. A `run.job` line must have exactly that role and member.
+The role must be `roles/run.jobsExecutor` or `roles/run.jobsExecutorWithOverrides`, for a
+`serviceAccount:` member.
 
 `marked` repeats the planner's own marker check: the planner stops on an unmarked account before it
 writes `owned.json`, so `marked` is never `false` in a file the Plan step wrote. It is kept as a guard
@@ -130,7 +193,8 @@ public service without `public: true` keeps its own report (`remove-public-invok
 twice. The exit code stays `0` in a normal run; a weekly
 [`report_only`](repos-register.md#128-report_only-and-the-weekly-run) run fails on it. Taking a name out of `also_deployed_by` or `invokers` therefore does
 not take the right away: F7 reports it until a person removes the line. Registries are shared, so
-their extra lines are not reported.
+their extra lines are not reported. The same holds for a Job and its starter
+([Cloud Run Jobs](#cloud-run-jobs)).
 
 **It waits for new accounts and new grants.** Three refusals are tried 22 times, 20 seconds apart (7
 minutes), then the job fails with a message that names propagation: account not found, member not
@@ -171,6 +235,9 @@ it. It is built, with its own tests, the day a project moves to GKE.
 
 ## What it reads
 
+Added in v8.9.0 (not released yet): for a `cloud_run_job` entry, also `gcloud run jobs describe` and
+`gcloud run jobs get-iam-policy`, and the starter's account policy ([Cloud Run Jobs](#cloud-run-jobs)).
+
 Only these read calls, all resource-level: `gcloud run services describe` and `get-iam-policy`
 (the region is the register's `region`, never a lookup, so no `run.services.list` is needed),
 `gcloud iam service-accounts get-iam-policy` on each runtime SA, and
@@ -193,7 +260,7 @@ The planner validates the register against `schemas/repos.v1.json` (the same che
 plans: a service name, region, repository or SA name of the wrong shape, or any such value
 starting with `-` (for example `--ingress=all`), is an error and nothing is planned or applied. The
 Apply step then re-checks the whole plan again before its first write (allowed verbs, the three
-role/resource pairs, a `serviceAccount:` member, name and region shapes).
+role/resource pairs (added in v8.9.0, not released yet: and the two `run.job` roles), a `serviceAccount:` member, name and region shapes).
 
 ## Caller example
 
