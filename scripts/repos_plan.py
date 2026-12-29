@@ -193,6 +193,8 @@ PROJECT_OWNED = "project-owned"
 ACCOUNT_RE = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")    # the saName pattern; fullmatch, `$` takes a newline
 ACCOUNT_KEYS = ("also_deployed_by", "invokers")              # lists of account names: rules 2-5, 11 and 18; F7 reads them
 MODE_ENTRY_KEYS = ACCOUNT_KEYS + ("test_signin",)           # every deploys key that needs the mode: rules 2 and 3
+# J10: keys of a service that mean nothing on a cloud_run_job entry (`environment` is refused by the E rules already)
+SERVICE_ENTRY_KEYS = ("env_secret", "public", "image_repository", "runtime_service_account")
 ENVIRONMENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")   # the schema's envName; fullmatch
 TEAM_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,99}")     # a team in `writers`; fullmatch
 SUBJECT_LIMIT_BYTES = 127                                   # Google's limit for a workload identity subject
@@ -442,6 +444,14 @@ def _job_errors(reg, entries, deployables, sa_names):
         if "cloud_run" in dep:
             errs.extend(err(who, f"deploys[{i}].{key} belongs to a cloud_run_job entry")
                         for key in dep if key in ("runs_as", "starter"))
+    for who, i, dep, job in jobs:
+        # the account keys and `test_signin` are rule 3's; the schema, which would refuse these, is not run by F6
+        errs.extend(err(who, f"deploys[{i}].{key} belongs to a cloud_run entry")            # J10
+                    for key in dep if key in SERVICE_ENTRY_KEYS)
+        if "gke" in dep:                                                                    # J11
+            errs.append(err(who, f"deploys[{i}].gke belongs to a gke entry"))
+        if not isinstance(dep.get("region"), str) or not dep["region"]:                     # J12
+            errs.append(err(who, f"deploys[{i}].cloud_run_job {job} needs region"))
     return errs
 
 
@@ -541,6 +551,9 @@ def validate_accounts_mode(reg):
                     if name.endswith("-tester"):
                         errs.append(err(who, f"deploys[{i}].{k} holds {name}: a test sign-in account reads one "
                                              "secret and nothing else"))
+                    elif name.endswith("-invoker"):
+                        errs.append(err(who, f"deploys[{i}].{k} holds {name}: a starter account starts one Cloud Run "
+                                             "job and nothing else"))
     first = {}                                                                  # rule 19
     for who, i, dep, _ts in signins:
         d = dep.get("cloud_run")

@@ -1877,6 +1877,49 @@ def owned_names_hold_the_starter():
     assert "nightly-sweep-invoker" in json.loads(p.stdout)["names"], p.stdout
 
 
+@case
+def rule18_starter_is_no_deploy_account():
+    r = mode_reg()
+    r["repos"][0]["deploys"][0]["also_deployed_by"] = ["nightly-sweep-invoker"]
+    job_refused(r, "payments-api: deploys[0].also_deployed_by holds nightly-sweep-invoker: a starter account starts one "
+                   "Cloud Run job and nothing else")
+
+
+@case
+def rule18_starter_is_no_caller():
+    r = mode_reg()
+    r["repos"][1]["deploys"][0]["invokers"] = ["nightly-sweep-invoker"]
+    job_refused(r, "ledger-worker: deploys[0].invokers holds nightly-sweep-invoker: a starter account starts one "
+                   "Cloud Run job and nothing else")
+
+
+@case
+def job_entry_service_keys_refused():
+    values = {"env_secret": True, "public": True, "image_repository": "europe-west1/example-repo",
+              "runtime_service_account": "payments-api-run", "environment": "stage"}
+    for key, value in values.items():
+        job_refused(job_reg(job_entry(**{key: value})), f"payments-api: deploys[1].{key} belongs to a cloud_run entry")
+
+
+@case
+def job_entry_misspelt_key_refused():
+    bad = job_entry(starter=None, startr={"attached_by": ["payments-api-run"]})
+    assert schema_errors("deploy", job_entry(starter=None)) == []
+    assert schema_errors("deploy", bad)
+    assert "startr" in refused("register", job_reg(bad))
+
+
+@case
+def job_J10_gke_refused():
+    gke = {"cluster": "europe-west1/main", "namespace": "apps", "workload": "nightly-sweep"}
+    job_refused(job_reg(job_entry(gke=gke)), "payments-api: deploys[1].gke belongs to a gke entry")
+
+
+@case
+def job_J11_region_needed():
+    job_refused(job_reg(job_entry(region=None)), "payments-api: deploys[1].cloud_run_job nightly-sweep needs region")
+
+
 # ---------------------------------------------------------------- runner
 
 def main():

@@ -133,6 +133,7 @@
         {
           "required": ["cloud_run_job", "region", "runs_as"],
           "not": {"anyOf": [{"required": ["cloud_run"]}, {"required": ["gke"]}]},
+          "additionalProperties": false,
           "properties": {
             "cloud_run_job": {"$ref": "#/$defs/serviceName"},
             "region": {"$ref": "#/$defs/regionName"},
