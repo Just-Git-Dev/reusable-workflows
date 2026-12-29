@@ -221,6 +221,9 @@ def cases():
     deployer = f"payments-api-deployer@{PROJECT}.iam.gserviceaccount.com"
     rc, out, err, calls = run_cli([NOT_FOUND], "run", "--for", "W1", "--email", deployer, "--", "cmd", "x")
     check("W1, a -deployer account", final(deployer, R_RUN) in err, err[-300:])
+    starter = f"nightly-sweep-invoker@{PROJECT}.iam.gserviceaccount.com"
+    rc, out, err, calls = run_cli([NOT_FOUND], "run", "--for", "W1", "--email", starter, "--", "cmd", "x")
+    check("W1, a -invoker account (the account step makes it)", final(starter, R_RUN) in err, err[-300:])
     tester = f"payments-api-tester@{PROJECT}.iam.gserviceaccount.com"
     rc, out, err, calls = run_cli([NOT_FOUND], "run", "--for", "W1", "--email", tester, "--", "cmd", "x")
     check("W1, a -tester account (F6 creates it)", final(tester, R_RUN) in err, err[-300:])
