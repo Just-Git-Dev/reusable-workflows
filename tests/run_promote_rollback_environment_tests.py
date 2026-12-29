@@ -220,7 +220,7 @@ def g10():
         check(f"G10 {p}: the section", "\n## Running in a GitHub Environment\n" in raw)
         check(f"G10 {p}: says the subject form is not verified for newer repositories, and where to print it",
               "not verified" in text and "created after 2026-07-15" in text
-              and "deploy-cloud-run.md#printing-and-requiring-the-sign-in-subject" in text)
+              and "deploy-cloud-run.md#the-sign-in-subject-is-printed-and-can-be-required" in text)
         check(f"G10 {p}: says reviewers and wait timers need a plan on a private repository",
               "Required reviewers and wait timers" in text and "private repositor" in text)
     check("G10 promote-image.md names image_digest", "`image_digest`" in joined("promote-image.md"))

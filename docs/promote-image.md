@@ -19,10 +19,8 @@ rebuild that could drift.
 
 For the build-and-deploy step itself, use `deploy-cloud-run` / `deploy-gke-service`.
 
-> **This workflow cannot run in a GitHub Environment.** It has no `github_environment` input (its
-> `environment` input is only the label of a Deployment record). So it is not for a job whose sign-in
-> account accepts an Environment only. Use
-> [deploy-cloud-run](deploy-cloud-run.md#a-release-deploy-started-on-the-base-branch) there.
+> **It can run in a GitHub Environment** (input `github_environment`; needs the first release after v8.9.0, not released yet).
+> See [Running in a GitHub Environment](#running-in-a-github-environment).
 
 ## Inputs
 
@@ -46,6 +44,7 @@ For the build-and-deploy step itself, use `deploy-cloud-run` / `deploy-gke-servi
 | `run_project` / `run_region` / `run_service` | `gar_project` / `gcp_region` / — | Cloud Run target (`deploy_target=cloud-run`) |
 | `commit_sha` | `''` | source commit of the promoted image; stamped as the live commit. Empty ⇒ `github.sha` (the released commit on a tag-triggered promote) |
 | `environment` | `''` | when set, also record a GitHub Deployment marking this env's live commit |
+| `github_environment` | `''` | the calling repo's GitHub Environment the job runs in; empty = none. Not `environment`, which is a label. See [Running in a GitHub Environment](#running-in-a-github-environment). Needs the first release after v8.9.0 (not released yet) |
 | `record_github_deployment` | `true` | record the Deployment (needs `environment` + `deployments: write`) |
 | `enforce_forward_only` | `false` | reject an out-of-order (older) release — see below. Requires `environment` |
 | `source_wait_seconds` | `0` | wait up to N seconds for `:source_tag` to appear in GAR before failing — see "Racing the build" below. Must be `< timeout_minutes * 60` |
@@ -53,6 +52,18 @@ For the build-and-deploy step itself, use `deploy-cloud-run` / `deploy-gke-servi
 | `rollout_timeout_seconds` | `300` | `deploy_target=gke`: longest wait for the new pods to come up, in seconds. `0` = do not wait: green with a warning, nothing is ever put back. A healthy service that needs longer than this must raise it. See [What a green run means](#what-a-green-run-means) |
 | `undo_on_failure` | `true` | `deploy_target=gke`, **kubectl only.** When the rollout is proven failed, put the earlier image and `APP_VERSION` back. `false` = go red and leave the workload as it is. No effect on helm |
 | `dry_run` | `false` | print the retag + roll commands without executing |
+
+## Outputs
+
+| Name | Value |
+|---|---|
+| `image` | the promoted image reference, `…:<target_tag>` |
+| `image_digest` | `sha256:<64 hex>` of what the promoted tag points at after the retag; on a dry run, of the source. Needs the first release after v8.9.0, not released yet |
+
+`image_digest` is empty, with a warning, when the registry could not be read within 60 seconds. The run stays
+green, so a job that needs the digest must refuse an empty value ([release-live-check](release-live-check.md)
+does). Every caller gets this one extra registry read between the retag and the roll, whether or not it uses the
+output.
 
 ## Racing the build (CI → CD handoff)
 
@@ -352,6 +363,42 @@ refuses; only a successfully read, empty history counts as a first deploy. The g
 (`contents: read` + `deployments: read`, both already granted); it needs no cloud
 auth.
 
+## Running in a GitHub Environment
+
+> **Not released yet**: needs the first release after v8.9.0.
+
+| Input | What it is |
+|---|---|
+| `github_environment` | **Where the job runs**: a GitHub Environment of the calling repo, with its rules and secrets |
+| `environment` | **A label** on the GitHub Deployment record this workflow writes. It puts the job nowhere |
+
+- **Empty (the default) = as before.** The job is in no Environment, and Google sees the subject
+  `repo:<owner>/<repo>:ref:refs/...`.
+- **Set = the subject is `repo:<owner>/<repo>:environment:<name>`.** The Google side must already trust it for the
+  account that signs in; if it does not, the sign-in step fails before anything is changed. This workflow neither
+  prints nor checks the subject. Whether every repository's token has this form is **not verified**: GitHub says
+  repositories created after 2026-07-15 use a subject that holds ids. [deploy-cloud-run prints the
+  subject](deploy-cloud-run.md#the-sign-in-subject-is-printed-and-can-be-required): check the line it prints for
+  your repository.
+- **Rules apply before any step**, and are compared with the ref that *started* the run. A promote started by a `v*` tag needs a tag rule.
+- **The Environment must already exist with its rule** ([repos-environments](repos-environments.md)): GitHub
+  creates a missing one with no rule at all.
+- **Required reviewers and wait timers** exist on private repositories only with a paid plan that offers them:
+  GitHub's documentation says that on GitHub Free, Pro and Team they are only available for public repositories.
+- **Secrets (key-based callers).** `registry_credentials` and `cluster_credentials` may be kept in the
+  Environment and passed by name, with no secret of the same name on the repository or organisation. This has not
+  been run for this workflow. With an empty `wif_provider` no token is requested, so the Environment gives its
+  rules and secrets only.
+- **Variables of the Environment do not arrive**: `vars.X` under `with:` is read in the calling job, which is in
+  no Environment.
+- **GitHub's own deployment record is switched off** (`deployment: false`), so an Environment with a *custom
+  protection rule app* does not work: GitHub fails the job.
+- **With `enforce_forward_only`, `environment` and `github_environment` must differ**, ignoring case. Equal
+  names are refused before login: `::error::environment and github_environment are both '<name>'. Forward-only
+  would read GitHub's own deployments as live. Use another label for environment.`
+
+The full rules are in [deploy-cloud-run](deploy-cloud-run.md#running-in-a-github-environment).
+
 ## Concurrency
 
 Keyed on `<gar_project>-<image_name>-<environment>` when `environment` is set — the
@@ -359,3 +406,7 @@ Keyed on `<gar_project>-<image_name>-<environment>` when `environment` is set �
 rollback for one environment are mutually exclusive. Falls back to the legacy
 `<gar_project>-<image_name>-<target_tag>` key when `environment` is empty (unchanged
 for existing callers). `cancel-in-progress: false`.
+
+The key has no service in it and no `github_environment`. One image rolled onto several services under one label
+waits in one queue, and GitHub keeps one waiting run per key: a third run cancels the second. A run that waits for an Environment approval holds the key (inferred from GitHub's rules, not observed), so a
+rollback of the same image and label waits behind it: reject the waiting promote first.
