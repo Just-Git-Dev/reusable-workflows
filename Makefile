@@ -250,6 +250,7 @@ step-bodies-ops: venv
 	$(PY) tests/run_cleanup_live_projects_tests.py
 	$(PY) tests/run_deploy_split_tests.py
 	$(PY) tests/run_promote_rollback_environment_tests.py
+	$(PY) tests/run_watch_scheduled_tests.py
 
 release-gate: venv
 	$(PY) tests/run_check_release_gate_tests.py

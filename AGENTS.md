@@ -65,6 +65,7 @@ noticed. Dependabot turns that into a PR you can merge or ignore.
 | Sweep old images / revisions | `cleanup-gar-images`, `cleanup-cloud-run-revisions` |
 | Alert on Cloud Run / GoFr / app metrics without writing policies | `service-alerts` (+ [`docs/alertspec.md`](docs/alertspec.md)) |
 | Apply hand-written alerts / dashboards | `bootstrap-alerts`, `bootstrap-dashboards` |
+| Be told when a scheduled workflow fails or stops | `watch-scheduled` |
 
 One reusable per **target type**. Two different targets ⇒ two jobs, not one workflow with a
 `target:` switch.

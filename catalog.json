@@ -6722,6 +6722,52 @@
       "path": ".github/workflows/verify-metrics-arrival.yml",
       "secrets": {},
       "workflow": "verify-metrics-arrival.yml"
+    },
+    "watch-scheduled": {
+      "contract": null,
+      "inputs": {
+        "assignees": {
+          "default": "",
+          "description": "GitHub logins assigned to a new issue, separated by commas or newlines.",
+          "required": false,
+          "type": "string"
+        },
+        "dry_run": {
+          "default": false,
+          "description": "Read everything, write nothing, print what would be written.",
+          "required": false,
+          "type": "boolean"
+        },
+        "exclude": {
+          "default": "",
+          "description": "File names in .github/workflows that are never watched, separated by commas or newlines.",
+          "required": false,
+          "type": "string"
+        },
+        "grace_minutes": {
+          "default": 120,
+          "description": "How late a scheduled start may be before it counts as missed. 0 to 1440.",
+          "required": false,
+          "type": "number"
+        }
+      },
+      "jobs": {
+        "watch": {
+          "conditional": false,
+          "declared_permissions": {
+            "actions": "read",
+            "contents": "read",
+            "issues": "write",
+            "pull-requests": "read"
+          },
+          "permissions_source": "job"
+        }
+      },
+      "name": "Reusable: Watch scheduled workflows",
+      "outputs": {},
+      "path": ".github/workflows/watch-scheduled.yml",
+      "secrets": {},
+      "workflow": "watch-scheduled.yml"
     }
   }
 }
