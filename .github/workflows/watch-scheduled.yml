@@ -1,0 +1,611 @@
+name: "Reusable: Watch scheduled workflows"
+
+# Open one issue per scheduled workflow of the calling repo that failed, was cancelled, timed out, is
+# stuck, is switched off or did not start, and close it when a later scheduled run is green. The caller
+# schedules this watch itself; it reads and writes the calling repo only, with the job's own token.
+# See docs/watch-scheduled.md.
+on:
+  workflow_call:
+    inputs:
+      exclude:
+        description: 'File names in .github/workflows that are never watched, separated by commas or newlines.'
+        type: string
+        required: false
+        default: ''
+      grace_minutes:
+        description: 'How late a scheduled start may be before it counts as missed. 0 to 1440.'
+        type: number
+        required: false
+        default: 120
+      assignees:
+        description: 'GitHub logins assigned to a new issue, separated by commas or newlines.'
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: 'Read everything, write nothing, print what would be written.'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: watch-scheduled-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  # Stamped by scripts/stamp_version.py at release time; CI asserts it matches
+  # the tag. A called workflow cannot discover its own ref at runtime.
+  WORKFLOW_VERSION: v8.9.0
+
+jobs:
+  watch:
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    name: watch scheduled workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Watch scheduled workflows
+        id: watch
+        shell: bash
+        env:
+          EXCLUDE: ${{ inputs.exclude }}
+          GRACE_MINUTES: ${{ inputs.grace_minutes }}
+          ASSIGNEES: ${{ inputs.assignees }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 <<'PY'
+          import json, os, re, subprocess, sys, time
+          from datetime import datetime, timedelta, timezone
+          from urllib.parse import quote, unquote
+          from zoneinfo import ZoneInfo
+
+          import yaml
+
+          REPO, RUN_URL = os.environ["REPO"], os.environ["RUN_URL"]
+          NOW = int(os.environ.get("NOW") or time.time())  # NOW: the tests' clock
+          # A hanging watch has to end red before the job's limit, so that the next step can report it.
+          CALL_TIMEOUT = float(os.environ.get("GH_CALL_TIMEOUT") or 60)
+          BUDGET = float(os.environ.get("GH_BUDGET") or 8 * 60)
+          START = time.monotonic()
+
+          BOT = "github-actions[bot]"
+          DIR = ".github/workflows/"
+          REPEAT_AFTER = 23 * 3600  # a day, less the start jitter of a twice-daily watch
+          STUCK_AFTER = 24 * 3600
+          SEARCH_DAYS = 366
+          BAD = ("failure", "cancelled", "timed_out", "startup_failure", "action_required", "stale")
+          MARK = "<!-- watch-scheduled:v1 workflow=%s -->"
+          MARK_LINE = re.compile(r"<!-- watch-scheduled:v1 workflow=(\S+) -->")
+          REPORT_LINE = re.compile(r"<!-- watch-scheduled:v1 report kind=([a-z]+) fact=([A-Za-z0-9._-]+) "
+                                   r"after=([0-9]+) at=([0-9]+) -->")
+          FOOTER = ("Reported by %s. The watch comments here while the problem lasts and closes the issue "
+                    "when a scheduled run is green again." % RUN_URL)
+          SELF_GREEN = "The watch ran green again: %s. Closing." % RUN_URL
+
+
+          def esc(text):
+              return str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+          def error(message):
+              print("::error::" + esc(message))
+
+
+          def warning(message):
+              print("::warning::" + esc(message))
+
+
+          def die(message):
+              error(message)
+              sys.exit(1)
+
+
+          # Text from a file, shown in an issue: nothing in it may mention anybody or end a comment.
+          def code(text, extra=""):
+              return "`" + re.sub(r"[^A-Za-z0-9 */,_+:%s-]" % extra, "?", str(text)) + "`"
+
+
+          def named(name):
+              return code(name, ".")
+
+
+          def utc(t):
+              return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+          def epoch(text):
+              return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
+
+
+          # ---------------------------------------------------------------- GitHub
+
+          def gh(*args):
+              """(exit code, stdout) of one gh api call; 124 when it, or the whole watch, ran out of time."""
+              if time.monotonic() - START >= BUDGET:
+                  return 124, ""
+              try:
+                  p = subprocess.run(["gh", "api", *args], capture_output=True, encoding="utf-8",
+                                     errors="replace", timeout=CALL_TIMEOUT)
+              except subprocess.TimeoutExpired:
+                  return 124, ""
+              if p.returncode:
+                  print("gh: " + esc(p.stderr.strip()))
+              return p.returncode, p.stdout
+
+
+          # A read that does not answer is a failure, never a pass.
+          def read(what, *args):
+              status, out = gh(*args)
+              if status:
+                  die("could not read %s (gh exit %d): not checked, so not green" % (what, status))
+              return out
+
+
+          def values(out):
+              """The JSON values of an answer, one after the other (--jq prints one per result)."""
+              decoder, out, i = json.JSONDecoder(), out.strip(), 0
+              while i < len(out):
+                  value, i = decoder.raw_decode(out, i)
+                  yield value
+                  while i < len(out) and out[i].isspace():
+                      i += 1
+
+
+          # ---------------------------------------------------------------- schedules
+
+          class Unreadable(Exception):
+              def __init__(self, fact, shown):
+                  super().__init__(fact)
+                  self.fact, self.shown = fact, shown
+
+
+          FIELDS = ((0, 59, ()), (0, 23, ()), (1, 31, ()),
+                    (1, 12, "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()),
+                    (0, 6, "SUN MON TUE WED THU FRI SAT".split()))
+
+
+          def field(text, low, high, names):
+              def value(word):
+                  if re.fullmatch(r"[0-9]+", word):
+                      number = int(word)
+                  elif word.upper() in names:
+                      number = names.index(word.upper()) + low
+                  else:
+                      raise ValueError(word)
+                  if not low <= number <= high:
+                      raise ValueError(word)
+                  return number
+
+              found = set()
+              for part in text.split(","):
+                  m = re.fullmatch(r"(\*|[0-9A-Za-z]+(?:-[0-9A-Za-z]+)?)(?:/([0-9]+))?", part)
+                  if not m:
+                      raise ValueError(part)
+                  span, step = m.group(1), m.group(2)
+                  if span == "*":
+                      first, last = low, high
+                  elif "-" in span:
+                      first, last = (value(w) for w in span.split("-"))
+                  else:
+                      first = value(span)
+                      last = high if step else first  # a/n means a-<maximum>/n
+                  step = int(step) if step else 1
+                  if step < 1 or first > last:
+                      raise ValueError(part)
+                  found.update(range(first, last + 1, step))
+              return found
+
+
+          def read_entry(entry):
+              cron = entry.get("cron") if isinstance(entry, dict) else None
+              words = cron.split() if isinstance(cron, str) else []
+              shown = code(cron if isinstance(cron, str) else entry)
+              if len(words) != 5:
+                  raise Unreadable("cron-fields", shown)
+              try:
+                  sets = [field(word, *limits) for word, limits in zip(words, FIELDS)]
+              except ValueError:
+                  raise Unreadable("cron-value", shown) from None
+              zone, name = timezone.utc, entry.get("timezone")
+              if name is not None:
+                  try:
+                      zone = ZoneInfo(name)
+                  except Exception:
+                      raise Unreadable("timezone", code(name)) from None
+              either = words[2] != "*" and words[4] != "*"
+              text = shown + (" in " + code(name) if name is not None else "")
+              return {"sets": sets, "either": either, "zone": zone, "shown": text}
+
+
+          def matches(entry, local):
+              minutes, hours, days, months, weekdays = entry["sets"]
+              if local.minute not in minutes or local.hour not in hours or local.month not in months:
+                  return False
+              day, weekday = local.day in days, local.isoweekday() % 7 in weekdays
+              return (day or weekday) if entry["either"] else (day and weekday)
+
+
+          def fires(entry, t):
+              zone = entry["zone"]
+              local = datetime.fromtimestamp(t, zone)
+              wall = local.replace(tzinfo=None)
+              if not local.fold and matches(entry, wall):  # the repeated autumn hour counts once
+                  return True
+              if zone is not timezone.utc:  # times that a spring clock change skips fire right after the gap
+                  skipped = datetime.fromtimestamp(t - 60, zone).replace(tzinfo=None) + timedelta(minutes=1)
+                  while skipped < wall:
+                      if matches(entry, skipped):
+                          return True
+                      skipped += timedelta(minutes=1)
+              return False
+
+
+          def last_due(entries, limit):
+              """The latest minute at or before limit at which any entry fires, or None."""
+              newest = limit // 60 * 60
+              for t in range(newest, newest - SEARCH_DAYS * 86400, -60):
+                  if any(fires(entry, t) for entry in entries):
+                      return t
+              return None
+
+
+          def schedule_of(text):
+              """The schedule list of a workflow file, None when it has none; Unreadable when it is not YAML."""
+              try:
+                  doc = yaml.safe_load(text)
+              except Exception as exc:
+                  mark = getattr(exc, "problem_mark", None)
+                  raise Unreadable("yaml", mark.line + 1 if mark else "?") from None
+              if not isinstance(doc, dict):
+                  return None
+              on = doc.get("on", doc.get(True))  # PyYAML reads `on` as True
+              entries = on.get("schedule") if isinstance(on, dict) else None
+              return entries if isinstance(entries, list) and entries else None
+
+
+          # ---------------------------------------------------------------- A. the inputs, before any read
+
+          def listed(text):
+              return [part.strip() for part in re.split(r"[,\n]", text) if part.strip()]
+
+
+          grace_text = os.environ["GRACE_MINUTES"]
+          if not re.fullmatch(r"[0-9]{1,4}", grace_text) or int(grace_text) > 1440:
+              die("grace_minutes must be a whole number from 0 to 1440 (got '%s')" % grace_text)
+          GRACE = int(grace_text)
+          EXCLUDE = listed(os.environ["EXCLUDE"])
+          ASSIGNEES = listed(os.environ["ASSIGNEES"])
+          for login in ASSIGNEES:
+              if not re.fullmatch(r"[A-Za-z0-9-]+", login):
+                  die("assignees holds '%s', which is not a GitHub login" % login)
+          DRY_RUN = os.environ["DRY_RUN"] == "true"
+
+          # ---------------------------------------------------------------- B. every read, then C. the watched set
+
+          branch = read("the default branch", "repos/%s" % REPO, "--jq", ".default_branch").strip()
+          ref = quote(branch, safe="")
+          listing = {w["path"]: w for w in values(read(
+              "the list of workflows", "--paginate", "repos/%s/actions/workflows?per_page=100" % REPO,
+              "--jq", ".workflows[] | {id, path, state}"))}
+          # The branch's directory says which files exist: the list above keeps deleted and branch-only files.
+          candidates = sorted(p for p in read(
+              "the files in .github/workflows", "repos/%s/contents/.github/workflows?ref=%s" % (REPO, ref),
+              "--jq", '.[] | select(.type == "file") | .path').splitlines() if p.endswith((".yml", ".yaml")))
+
+          caller = re.search(r"/\.github/workflows/([^@]+)@", os.environ.get("GITHUB_WORKFLOW_REF", ""))
+          caller = DIR + caller.group(1) if caller else None
+          if caller is None:
+              warning("could not tell which workflow called the watch; it is watched like the others")
+          for name in EXCLUDE:
+              if DIR + name not in candidates:
+                  warning("exclude names %s, which is not in .github/workflows on %s" % (name, branch))
+
+          watched = {}  # path -> {"entries": [...]} or {"unreadable": Unreadable}
+          for path in candidates:
+              name = path[len(DIR):]
+              text = read(name, "-H", "Accept: application/vnd.github.raw+json",
+                          "repos/%s/contents/%s?ref=%s" % (REPO, quote(path, safe="/"), ref))
+              if path == caller or name in EXCLUDE:  # a failed watch is reported by the next step
+                  continue
+              try:
+                  entries = schedule_of(text)
+                  if entries is None:
+                      continue
+                  watched[path] = {"entries": [read_entry(e) for e in entries]}
+              except Unreadable as exc:
+                  watched[path] = {"unreadable": exc}
+
+          unread_merges = 0
+          for path, item in watched.items():
+              name = path[len(DIR):]
+              entry = listing.get(path)
+              if not entry or entry["state"] != "active":
+                  continue
+              # Scheduled runs only: a hand-started run (it may only preview) says nothing about the schedule.
+              runs = json.loads(read("the runs of %s" % name,
+                                     "repos/%s/actions/workflows/%d/runs?event=schedule&per_page=100" % (REPO, entry["id"])))
+              item["runs"] = sorted(runs["workflow_runs"], key=lambda r: epoch(r["created_at"]), reverse=True)
+              if item["runs"]:
+                  continue
+              commit = next(values(read(
+                  "the newest commit of %s" % name,
+                  "repos/%s/commits?path=%s&sha=%s&per_page=1" % (REPO, quote(path, safe="/"), ref),
+                  "--jq", ".[0] | {sha, date: .commit.committer.date}")))
+              item["start"] = epoch(commit["date"]) if commit["date"] else 0
+              if not commit["sha"]:
+                  continue
+              # The one read that may fail: without it the file's start is its commit date alone.
+              status, out = gh("repos/%s/commits/%s/pulls" % (REPO, commit["sha"]),
+                               "--jq", ".[] | select(.merged_at != null) | {merged_at, base: .base.ref}")
+              if status:
+                  unread_merges += 1
+              else:
+                  merged = [epoch(p["merged_at"]) for p in values(out) if p["base"] == branch]
+                  item["start"] = max([item["start"]] + merged)
+
+          mine = {}  # marker ("self" or a path) -> the watch's open issues, lowest number first
+          found = values(read("the open issues", "--paginate", "repos/%s/issues?state=open&per_page=100" % REPO,
+                              "--jq", ".[]"))
+          for issue in sorted(found, key=lambda i: i["number"]):
+              # Only the bot's own issues: anybody may write this marker on a public repository.
+              if "pull_request" in issue or (issue.get("user") or {}).get("login") != BOT:
+                  continue
+              m = MARK_LINE.fullmatch((issue.get("body") or "").split("\n")[0].rstrip("\r"))
+              if m:
+                  mine.setdefault(unquote(m.group(1)), []).append(issue)
+
+          for issue in [i for group in mine.values() for i in group]:
+              texts = [issue["body"]]
+              for comment in values(read("the comments of issue #%d" % issue["number"], "--paginate",
+                                         "repos/%s/issues/%d/comments?per_page=100" % (REPO, issue["number"]),
+                                         "--jq", ".[]")):
+                  if (comment.get("user") or {}).get("login") == BOT:
+                      texts.append(comment.get("body") or "")
+              last = {"kind": "", "fact": "", "after": epoch(issue["created_at"]), "at": 0}
+              for line in "\n".join(texts).split("\n"):
+                  m = REPORT_LINE.fullmatch(line.rstrip("\r"))
+                  if m and last["at"] <= int(m.group(4)) <= NOW:
+                      last = {"kind": m.group(1), "fact": m.group(2), "after": int(m.group(3)), "at": int(m.group(4))}
+              issue["last"] = last
+
+
+          # ---------------------------------------------------------------- E. the verdict per watched file
+
+          def verdict_of(path, item):
+              """(verdict, fact, after, text of the problem or of the repair). The first row that matches wins."""
+              name, file = path[len(DIR):], named(path[len(DIR):])
+              entry = listing.get(path)
+              if not entry or entry["state"] != "active":
+                  state = entry["state"] if entry else "unlisted"
+                  if state == "disabled_inactivity":
+                      text = ("GitHub reports %s as disabled_inactivity, so its schedule does not fire. GitHub switches a "
+                              "schedule off after 60 days without activity in a public repository. Switch it on again: %s"
+                              % (file, named("gh workflow enable %s" % name)))
+                  elif state == "unlisted":
+                      text = ("GitHub lists no workflow for %s, so its schedule does not fire. The file may be new, or "
+                              "GitHub may have refused it." % file)
+                  else:
+                      text = ("GitHub reports %s as %s, so its schedule does not fire. If that is intended, add the file "
+                              "to the watch's exclude input." % (file, state))
+                  return "disabled", state, NOW, text
+
+              if "unreadable" in item:
+                  bad = item["unreadable"]
+                  if bad.fact == "yaml":
+                      text = "The watch could not read %s: it is not valid YAML (line %s)." % (file, bad.shown)
+                  elif bad.fact == "timezone":
+                      text = ("The watch could not read a schedule of %s: the timezone %s is not known."
+                              % (file, bad.shown))
+                  else:
+                      why = "does not have five fields" if bad.fact == "cron-fields" else "holds a value it does not know"
+                      text = "The watch could not read a schedule of %s: %s %s." % (file, bad.shown, why)
+                  return "unreadable", bad.fact, NOW, text + " It is reported, not skipped."
+
+              def created(r):
+                  return epoch(r["created_at"])
+
+              def started(r):
+                  return epoch(r["run_started_at"] or r["created_at"])
+
+              runs = item["runs"]  # newest first
+              newest = runs[0] if runs else None
+              done = next((r for r in runs if r["status"] == "completed"), None)
+              if done and done["conclusion"] in BAD:
+                  return ("failed", "%d.%d" % (done["id"], done["run_attempt"]), started(done),
+                          "The scheduled run %s of %s ended as %s (attempt %d, started %s)."
+                          % (done["html_url"], file, done["conclusion"], done["run_attempt"], utc(started(done))))
+              # The oldest waiting run: with a daily schedule the newest one is never a day old.
+              waiting = [r for r in runs if r["status"] != "completed" and (not done or created(r) > created(done))]
+              if waiting and NOW - started(waiting[-1]) >= STUCK_AFTER:
+                  old = waiting[-1]
+                  return ("stuck", "%d.%d" % (old["id"], old["run_attempt"]), started(old),
+                          "The scheduled run %s of %s has not finished since %s (status %s). It may be waiting for a "
+                          "runner or for an approval." % (old["html_url"], file, utc(started(old)), old["status"]))
+              due = last_due(item["entries"], NOW - GRACE * 60)
+              if due is not None and (created(newest) < due if newest else due > item["start"]):
+                  since = utc(created(newest)) if newest else "it landed on %s (%s)" % (branch, utc(item["start"]))
+                  return ("missed", str(newest["id"]) if newest else "none", due,
+                          "No scheduled run of %s has started since %s. Its schedule (%s) was due at %s and the watch "
+                          "allows %d minutes." % (file, since, ", ".join(e["shown"] for e in item["entries"]),
+                                                  utc(due), GRACE))
+              if done and done["conclusion"] == "success":
+                  # Only a run that began at or after the problem repairs it.
+                  if path in mine and started(done) < mine[path][0]["last"]["after"]:
+                      return "no-verdict", None, 0, None
+                  return ("green", str(done["id"]), 0,
+                          "Green again: the scheduled run %s of %s ended as success. Closing." % (done["html_url"], file))
+              return "no-verdict", None, 0, None
+
+
+          verdicts = {path: verdict_of(path, watched[path]) for path in sorted(watched)}
+
+          # ---------------------------------------------------------------- F. the writes
+
+          count = {"opened": 0, "commented": 0, "closed": 0, "failed": 0}
+
+
+          def dry(what, file, kind):
+              if DRY_RUN:
+                  print("DRY RUN - would %s %s: %s" % (what, file, kind))
+              return DRY_RUN
+
+
+          def refused(what, file, status):
+              error("could not %s %s (gh exit %d)" % (what, file, status))
+              count["failed"] += 1
+              return False
+
+
+          def comment(number, file, kind, body):
+              what = "comment on #%d for" % number
+              if dry(what, file, kind):
+                  return True
+              status, _ = gh("-X", "POST", "repos/%s/issues/%d/comments" % (REPO, number), "-f", "body=" + body)
+              if status:
+                  return refused(what, file, status)
+              count["commented"] += 1
+              return True
+
+
+          def close(number, file, kind, reason="completed"):
+              what = "close #%d for" % number
+              if dry(what, file, kind):
+                  return
+              status, _ = gh("-X", "PATCH", "repos/%s/issues/%d" % (REPO, number),
+                             "-f", "state=closed", "-f", "state_reason=" + reason)
+              if status:
+                  refused(what, file, status)
+              else:
+                  count["closed"] += 1
+
+
+          def open_issue(file, kind, title, body):
+              what = "open an issue for"
+              if dry(what, file, kind):
+                  return
+              args = ["-X", "POST", "repos/%s/issues" % REPO, "-f", "title=" + title, "-f", "body=" + body]
+              logins = ", ".join(ASSIGNEES)
+              status, out = gh(*args, *[a for login in ASSIGNEES for a in ("-f", "assignees[]=" + login)])
+              without = bool(status and ASSIGNEES)
+              if without:
+                  status, out = gh(*args)
+              if status:
+                  refused(what, file, status)
+                  return
+              count["opened"] += 1
+              if without:
+                  warning("could not open the issue for %s with assignees %s; opened without" % (file, logins))
+                  return
+              answer = json.loads(out)
+              got = {a["login"].lower() for a in answer.get("assignees") or []}
+              missing = [login for login in ASSIGNEES if login.lower() not in got]
+              if missing:  # GitHub drops an assignee without push access silently
+                  warning("%s could not be assigned to #%d" % (", ".join(missing), answer["number"]))
+
+
+          for path, (kind, fact, after, text) in verdicts.items():
+              name = path[len(DIR):]
+              issue = mine[path][0] if path in mine else None
+              if kind == "no-verdict" or (kind == "green" and not issue):
+                  continue
+              body = "%s\n\n%s\n\n<!-- watch-scheduled:v1 report kind=%s fact=%s after=%d at=%d -->" % (
+                  text, FOOTER, kind, fact, after, NOW)
+              if not issue:
+                  open_issue(name, kind, "Scheduled workflow %s needs attention" % name,
+                             MARK % quote(path, safe="/") + "\n\n" + body)
+                  continue
+              last = issue["last"]
+              same = (last["kind"], last["fact"]) == (kind, fact)
+              if kind == "green":
+                  # The same green already reported: an earlier close failed, so only close.
+                  if same or comment(issue["number"], name, kind, body):
+                      close(issue["number"], name, kind)
+              elif not same or NOW - last["at"] >= REPEAT_AFTER:
+                  comment(issue["number"], name, kind, body)
+
+
+          def file_of(marker):
+              return "the watch itself" if marker == "self" else marker.rsplit("/", 1)[-1]
+
+
+          for marker in sorted(mine):  # duplicates
+              for other in mine[marker][1:]:
+                  if comment(other["number"], file_of(marker), "duplicate", "Duplicate of #%d." % mine[marker][0]["number"]):
+                      close(other["number"], file_of(marker), "duplicate", "not_planned")
+
+          for marker in sorted(mine):  # no longer watched
+              if marker != "self" and marker not in watched:
+                  number = mine[marker][0]["number"]
+                  if comment(number, file_of(marker), "unwatched",
+                             "%s is no longer watched (removed, excluded or without a schedule). Closing."
+                             % named(file_of(marker))):
+                      close(number, file_of(marker), "unwatched")
+
+          if watched and not count["failed"] and "self" in mine:
+              number = mine["self"][0]["number"]
+              if comment(number, file_of("self"), "green", SELF_GREEN):
+                  close(number, file_of("self"), "green")
+
+          # ---------------------------------------------------------------- G. the summary and the exit code
+
+          kinds = [v[0] for v in verdicts.values()]
+          green, none = kinds.count("green"), kinds.count("no-verdict")
+          lines = ["verdict: %s %s %s" % (esc(path[len(DIR):]), kind, fact or "-")
+                   for path, (kind, fact, _, _) in verdicts.items()]
+          lines.append("watched %d workflows: %d with a problem, %d green, %d without a verdict; issues opened %d, "
+                       "commented %d, closed %d; write failures %d; merge time unread %d"
+                       % (len(kinds), len(kinds) - green - none, green, none, count["opened"], count["commented"],
+                          count["closed"], count["failed"], unread_merges))
+          print("\n".join(lines))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("```\n%s\n```\n" % "\n".join(lines))
+
+          if not watched:
+              die("nothing to watch: no workflow besides the watch itself has a schedule on %s" % branch)
+          sys.exit(1 if count["failed"] else 0)
+          PY
+
+      - name: Report a failed watch
+        if: ${{ failure() }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ASSIGNEES: ${{ inputs.assignees }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "DRY RUN - would report the failed watch"
+            exit 0
+          fi
+          mark='<!-- watch-scheduled:v1 workflow=self -->'
+          text="The watch run $RUN_URL failed: scheduled workflows were not checked in that run, or a notice could not be written. Read its log. Until a watch run is green again, a failed or missing scheduled run may go unreported."
+          numbers=$(gh api --paginate "repos/$REPO/issues?state=open&per_page=100" \
+            --jq '.[] | select(.pull_request == null and .user.login == "github-actions[bot]") | select((.body // "") | startswith("<!-- watch-scheduled:v1 workflow=self -->")) | .number')
+          if [ -n "$numbers" ]; then
+            numbers=$(sort -n <<<"$numbers")
+            gh api -X POST "repos/$REPO/issues/${numbers%%$'\n'*}/comments" -f "body=$text" >/dev/null
+            exit 0
+          fi
+          create=(-X POST "repos/$REPO/issues" -f "title=The scheduled-workflow watch failed" -f "body=$mark"$'\n\n'"$text")
+          assign=()
+          logins=$(tr ',' '\n' <<<"$ASSIGNEES")
+          while read -r login; do
+            if [ -n "$login" ]; then assign+=(-f "assignees[]=$login"); fi
+          done <<<"$logins"
+          if [ "${#assign[@]}" -gt 0 ]; then
+            if gh api "${create[@]}" "${assign[@]}" >/dev/null; then exit 0; fi
+            echo "::warning::could not open the issue for the watch itself with assignees; opened without"
+          fi
+          gh api "${create[@]}" >/dev/null

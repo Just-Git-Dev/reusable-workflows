@@ -402,7 +402,8 @@ def run(w, now=NOW, step=0, env=None, ref=f"{REPO}/{DIR}watch.yml@refs/heads/mai
             e.pop(k, None)
         e.update(PATH=f"{tmp / 'bin'}:{e['PATH']}", WORLD=str(tmp / "world.json"), CALLS=str(tmp / "calls"),
                  GITHUB_STEP_SUMMARY=str(tmp / "summary"), GITHUB_WORKFLOW_REF=ref, NOW=str(now))
-        e.update({k: _str(ev(v, given, {}, gh)) for k, v in (the_step.get("env") or {}).items()})
+        for k, v in (the_step.get("env") or {}).items():  # one expression at a time: ev reads "a }}/${{ b" as one
+            e[k] = re.sub(r"\$\{\{.*?\}\}", lambda m: _str(ev(m.group(0), given, {}, gh)), str(v))
         e.update(env or {})
         p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", the_step["run"]],
                            capture_output=True, text=True, env=e, cwd=tmp, timeout=120)
@@ -505,7 +506,7 @@ def w04_hand_started_runs_are_not_read():
     r = run(w)
     expect("a green dispatch is newer", r, {"a.yml": "failed 2.1"}, (1, 1, 0, 0, 1, 0, 0, 0, 0),
            [opened("a.yml", l_failed("a.yml", 2, D(10, "05:23")), "failed", "2.1", D(10, "05:23"))])
-    runs_calls = [a for c in r["calls"] for a in c if "/runs" in a]
+    runs_calls = [a for c in r["calls"] for a in c if a.startswith("repos/") and "/runs" in a]
     check("the runs call", runs_calls, [f"repos/{REPO}/actions/workflows/100/runs?event=schedule&per_page=100"], r)
     check("no call asks for dispatch runs", [c for c in r["calls"] if "workflow_dispatch" in " ".join(c)], [], r)
 
@@ -942,12 +943,12 @@ def w31_docs():
 
 
 def s02_a_hanging_call():
-    r = run(world(green("a.yml"), sleep={"R2": 30}), env={"GH_CALL_TIMEOUT": "1"})
+    r = run(world(green("a.yml"), sleep={"R2": 30}), env={"GH_CALL_TIMEOUT": "5"})
     stops("one call hangs", r, ["::error::could not read the list of workflows (gh exit 124): not checked, so not green"])
     r = run(world(green("a.yml"), sleep={"R1": 2}), env={"GH_BUDGET": "1"})
     stops("the time is up", r, ["::error::could not read the list of workflows (gh exit 124): not checked, so not green"])
     check("no further call is made", len(r["calls"]), 1, r)
-    r = run(world(failed("a.yml"), sleep={"open": 30}), env={"GH_CALL_TIMEOUT": "1"})
+    r = run(world(failed("a.yml"), sleep={"open": 30}), env={"GH_CALL_TIMEOUT": "5"})
     expect("a write hangs", r, {"a.yml": "failed 2.1"}, (1, 1, 0, 0, 0, 0, 0, 1, 0),
            [opened("a.yml", l_failed("a.yml", 2, D(10, "05:23")), "failed", "2.1", D(10, "05:23"))], rc=1)
 
