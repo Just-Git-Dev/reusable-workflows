@@ -27,6 +27,7 @@ here. Nothing on this page is implemented until that page exists.
 12. [The opt-in mode `accounts: project-owned`](#12-the-opt-in-mode-accounts-project-owned) (added in v8.2.0)
 13. [Test sign-in accounts (`test_signin`)](#13-test-sign-in-accounts-test_signin) (added in v8.5.0)
 14. [One sign-in Environment for a deployer (`environment`, `main_only`)](#14-one-sign-in-environment-for-a-deployer-environment-main_only) (added in v8.8.0)
+15. [Cloud Run Jobs (`cloud_run_job`)](#15-cloud-run-jobs-cloud_run_job) (added in v8.9.0, not released yet)
 
 Sections 1 to 11 describe the default layout. A register that sets `defaults.accounts: project-owned`
 follows section 12 wherever the two differ.
@@ -101,6 +102,7 @@ repos:
 | `defaults.accounts` | F1, F5, F6, F7, F8, env-up | added in v8.2.0: `project-owned`, or absent (today's layout) ([§12](#12-the-opt-in-mode-accounts-project-owned)) |
 | `repos[].deploys[].also_deployed_by` | F7, env-up | added in v8.2.0, only in `accounts: project-owned`: shared deploy accounts that may also act as `<d>-run` |
 | `repos[].deploys[].invokers` | F7, env-up | added in v8.2.0, only in `accounts: project-owned`: service accounts that may call this service |
+| `repos[].deploys[].cloud_run_job`, `runs_as`, `starter` | F1, F5, F6, F7, F8 (F5 and F8 validation only) | added in v8.9.0 (not released yet), only in `accounts: project-owned`: a Cloud Run Job, the account it must run as, and who may start it ([§15](#15-cloud-run-jobs-cloud_run_job)); the entry's `region` is the Job's |
 | `repos[].deploys[].test_signin` | F1, F5, F6, F7 (validation), F8, env-up | added in v8.5.0, only in `accounts: project-owned`: derives the account `<d>-tester` ([§13](#13-test-sign-in-accounts-test_signin)) |
 | `defaults.environment`, `repos[].deploys[].environment` | F1, F5, F6, F7, F8 (validation), env-up | added in v8.8.0, in both layouts: the one GitHub Environment whose jobs may sign in as `<d>-deployer` ([§14](#14-one-sign-in-environment-for-a-deployer-environment-main_only)) |
 | `repos[].environments[].main_only` | F9, F5, env-up | added in v8.8.0, in both layouts: `true` = this Environment allows the default branch only ([§14.5](#145-main_only)) |
@@ -148,6 +150,9 @@ F1 validates against it; every planner validates the parts it reads before plann
     string). Secrets never go here.
   - `gcp` (object): `service_accounts` (array of SA names, pattern below, unique)
   - `deploys` (array). Each item has **exactly one** of:
+    - (added in v8.9.0, not released yet) `cloud_run_job` (string, a Cloud Run job name), with
+      `region` and `runs_as` required and `starter` optional
+      ([§15](#15-cloud-run-jobs-cloud_run_job));
     - `cloud_run` (string, the service name) — then `region` (string) and
       are required, `image_repository` (`<location>/<repository>`) is optional.
       `runtime_service_account` is optional and **derived**: the runtime SA is always
@@ -564,7 +569,8 @@ A register with no `service_accounts`, or an empty list, yields `[]`. Errors are
 
 A Cloud Run service whose key is absent from `cloud_run_services` does not exist. `iam` is a list
 of `{"role", "members"}` policy entries. `service_accounts` is keyed by runtime SA name and holds
-that SA's own policy. F7 reads no project-level IAM and no cluster. A deployer name longer than 30
+that SA's own policy. Added in v8.9.0 (not released yet): `cloud_run_jobs`, one
+`{"service_account", "iam"}` per live registered Job ([§15.4](#154-live-state-and-plan-shapes)). F7 reads no project-level IAM and no cluster. A deployer name longer than 30
 characters is an error (`error: <repo>: ...`).
 
 **F9 live state** — one entry per repo the workflow looked up, keyed by repo name. A repo with
@@ -663,6 +669,7 @@ partial plan:** one error refuses the whole run.
 | `in-sync` | `{}` — emitted once per examined repo (or SA) with nothing to do, so a summary can list every repo examined |
 | `skip` | `{"reason": string}` — e.g. `"exists"`, `"rename already done"` |
 | `drift` | `{"would": <write verb>, ...that verb's details}` — a difference in `report` mode; and in ANY mode: (F3) every `visibility` difference, because visibility is never written, and (F7) `would: "remove-public-invoker"` for a public service whose entry has no `public: true`, because F7 never removes a grant |
+| `job-missing` | `{"job": string, "region": string, "reason": string}`: F7, added in v8.9.0 (not released yet): a registered Cloud Run Job does not exist yet. Emitted in both modes, exit `0`, not a finding ([§15.4](#154-live-state-and-plan-shapes)) |
 | `unsupported` | `{"key": string, "reason": string}` — something this org, plan or feature cannot honour: branch protection, (F3) `key: "secret_scanning"` when the live repo does not return its `security_and_analysis` status (cannot-verify), or (F7) `key: "gke"`, a `deploys` entry the feature does not act on |
 | `retired-account` | `{"service_account": string, "description": string}` (the short name; the live description, marker included), the shape of `unregistered-account`. F6, added in v8.5.0: a marked `<d>-tester` whose entry says `retire: true` and whose account still exists ([§13](#13-test-sign-in-accounts-test_signin)). Reported in both modes, never changed or deleted. It is a run warning and never fails a run, a `report_only` run included ([§12.8](#128-report_only-and-the-weekly-run)) |
 | `unregistered-binding` | `{"service_account": string, "role": string, "member": string}` — F5: a binding on a registered SA that the register does not list; reported, never removed |
@@ -687,7 +694,7 @@ partial plan:** one error refuses the whole run.
 | `service-accounts` | `create-service-account` | `{"name": string, "display_name": string, "description": string}` |
 | `service-accounts` | `update-service-account` | `{"name": string, "field": "description"\|"display_name", "from": string, "to": string}` |
 | `deploy-scope` | `create-service` | `{"service": string, "region": string, "runtime_service_account": string (derived `<service>-run`), "image": "placeholder"}` |
-| `deploy-scope` | `add-resource-binding` | `{"resource_type": "run.service"\|"artifactregistry.repository", "resource": string, "role": string, "member": string}`; a `run.service` binding adds `"region": string` (from the register). `member` is a `serviceAccount:` except for one shape: `public: true` gives `run.service` + `roles/run.invoker` + `"allUsers"`; the apply refuses every other non-SA member |
+| `deploy-scope` | `add-resource-binding` | `{"resource_type": "run.service"\|"artifactregistry.repository"\|"run.job", "resource": string, "role": string, "member": string}`; a `run.service` binding adds `"region": string` (from the register), and so does a `run.job` binding (added in v8.9.0, not released yet). `member` is a `serviceAccount:` except for one shape: `public: true` gives `run.service` + `roles/run.invoker` + `"allUsers"`; the apply refuses every other non-SA member |
 | `secrets` | `create-secret` | `{"secret": string (`<d>-env`), "labels": {"managed-by": "repos-secrets", "deployable": string}}` |
 | `secrets` | `add-secret-binding` | `{"secret": string, "role": one of the four F8 roles, "member": "serviceAccount:<d>-run@..." or "serviceAccount:<d>-deployer@..."}`; also `<d>-tester` (added in v8.5.0) |
 | `environments` | `create-environment` | `{"environment": string}` — created with custom deployment policies on; its policies follow as `add-branch-policy` actions |
@@ -990,6 +997,9 @@ Why rule 5: a service's own deployer must never be able to run code as another s
 shared account the access side declares may be added. An `invokers` name that does not end in `-run`
 or `-deployer` is such an outside account too; F7 checks that it exists.
 
+The rules for `cloud_run_job` entries (added in v8.9.0, not released yet) are J1 to J9 in
+[§15.3](#153-validator-rules).
+
 ### 12.3 The marker
 
 F6 writes every account it creates with a description that starts with exactly these 16 bytes
@@ -1015,7 +1025,9 @@ In code, all in `scripts/repos_protected.py`:
   `<d>-run`; widening it would remove that guard from every register, also those without the key.
 
 - The marker is how F5, F6 and F7 tell the project's account from one the access side declared.
-  Neither side reads the other's config, and the access side never writes the marker.
+  Neither side reads the other's config. The access side writes the marker in one case only, a
+  hand-over of accounts that already exist (added in v8.9.0, not released yet,
+  [§12.7](#127-turning-it-on-or-off)). F6 still never adopts an account.
 - It is a mistake-guard, not a barrier. `repo-admin` can write any description and any account policy
   in the project. What it cannot do unseen is add an account: an unmarked one is an orphan in the
   access side's audit, and a marked one that is not in the register is in F6's report.
@@ -1083,11 +1095,12 @@ F7's act-as line and caller line use the existing verb:
 F7's report of a line the register does not ask for (F5's shape is unchanged):
 
 ```json
-{"action": "unregistered-binding", "details": {"resource_type": "iam.serviceAccount" or "run.service",
+{"action": "unregistered-binding", "details": {"resource_type": "iam.serviceAccount" or "run.service" or "run.job",
   "resource": string, "role": string, "member": string}}
 ```
 
-with `"region"` added for a `run.service`. In the mode F7 and F8 never emit `needs-jgd`.
+with `"region"` added for a `run.service` and for a `run.job` (`run.job` added in v8.9.0, not released
+yet). In the mode F7 and F8 never emit `needs-jgd`.
 
 **`in-sync` in F7.** A repo gets `in-sync` only when the plan holds no other entry for it. An act-as line
 that was moved to the front counts, and so does an `unregistered-binding`, as in F5
@@ -1280,6 +1293,18 @@ changes.**
 | F7: registry grant, only with `image_repository` | `artifactregistry.repositories.getIamPolicy`, `setIamPolicy` | `repoAdmin` |
 | F8 | `secretmanager.secrets.create`, `get`, `getIamPolicy`, `setIamPolicy` | `repoAdmin` |
 
+**Cloud Run Jobs** (added in v8.9.0, not released yet). A register with a
+[`cloud_run_job`](#15-cloud-run-jobs-cloud_run_job) entry needs three more permissions, so here the
+sentence above about `repoAdmin` does not hold:
+
+| Step | Permissions | Held through |
+|---|---|---|
+| F7: read a Job and its policy | `run.jobs.get`, `run.jobs.getIamPolicy` | `repoAdmin` must hold them |
+| F7: the Job line | `run.jobs.setIamPolicy` | `repoAdmin` must hold it |
+
+Without them the fetch step fails with gcloud's denial. A register with no such entry needs none of
+the three.
+
 ### 12.7 Turning it on or off
 
 - **On, for a project that starts empty:** set the key in the register before the first bring-up. The
@@ -1290,11 +1315,35 @@ changes.**
   `report_only` they do not wait and fail at once. env-up's A5 check refuses such a register.
   Set `defaults.mode: enforce` from the start. Review the register PR with F1 instead; nothing live
   can be changed by mistake, because nothing unmarked is ever touched.
-- **On, for a project that already runs:** not supported in v8.2.0. Its accounts are unmarked, so F6
-  refuses the first one by name and changes nothing. Nothing here adds the marker to an existing
-  account, on purpose: that would be adopting an account another side may own.
+- **On, for a project that already runs:** supported through a hand-over (added in v8.9.0, not
+  released yet; before that it is not supported). The steps, in order:
+  1. The access side marks each existing account with the register's exact text: the description, at
+     most 240 bytes, and a display name only if the register gives one.
+  2. The register turns the mode on.
+  3. F6 then finds every account marked and in sync.
+
+  F6 itself still never adds the marker. An account that was not handed over is unmarked, so F6
+  refuses it by name and changes nothing.
+
+  What both sides hold to, shown for the accounts of `payments-api`, `ledger-api`, `reports-api` and
+  the Job `nightly-sweep`:
+
+  | Case | The register holds | Live |
+  |---|---|---|
+  | normal | a description and a display name | `[project-owned] ` plus the description; the display name as given |
+  | no display name | a description only | `[project-owned] ` plus the description; the live display name is left alone |
+  | non-ASCII text | a description and a display name with non-ASCII characters | both as given, the description with the marker; UTF-8 is unchanged |
+  | trailing newline | a YAML block text that ends in a newline | written and compared without the newline |
+  | exactly 240 bytes | a description of 240 bytes | accepted; 256 bytes live, Google's limit |
+  | 241 bytes | a description of 241 bytes | refused by both sides, never cut |
+  | derived starter | a `cloud_run_job` entry with `starter`; no line for the account | `[project-owned] ` plus the fixed text of [§15.2](#152-what-is-made) |
+  | withdrawn hand-over | the description, without the mode | the description with no marker |
+
 - **Off again:** not supported either. Without the key F6 refuses the `<d>-run` entries with today's
-  error, and changes nothing.
+  error, and changes nothing. Added in v8.9.0 (not released yet): without the key, F6 also refuses a
+  listed account that is still marked, so a routine run cannot undo a hand-over. It does so in
+  `report`, in `enforce` and with `report_only`, and plans nothing:
+  `error: <name>: the live account is marked [project-owned] but the register does not set defaults.accounts: project-owned: F6 does not remove the marker. Set the key, or have the access-provisioning side withdraw the hand-over`
 - **An account that was deleted.** Google lets you create a new account with the name of a deleted
   one, also within the 30 days in which the old one could be undeleted. So F6 simply creates it again.
   It is a new identity: it holds none of the old roles, and the old one can no longer be undeleted
@@ -1459,8 +1508,8 @@ Numbered for the builders. "Off" cases run on the existing fixtures and expect t
     line, or an `unregistered-binding`, gets no `in-sync`.
 15. A condition on `<d>-deployer`, `<d>-run` or the service: in the mode exit `1` before the plan. On a
     registry: a warning and the plan. Off, for all four: no warning, today's plan.
-16. F7's apply: an act-as or caller line not in `owned.json`, an unmarked target, and such a line with
-    no `owned.json` each refuse the whole plan. F5's apply: a link not in `owned.json`, or on an
+16. F7's apply: an act-as, caller or Job line not in `owned.json`, an unmarked target, and such a line
+    with no `owned.json` each refuse the whole plan. F5's apply: a link not in `owned.json`, or on an
     unmarked account, refuses the plan; with no file today's checks decide.
 17. F7: `gcloud run deploy` refused twice with the act-as text, then accepted = one service, exit `0`.
 18. F8 in the mode: an account without the marker is the error `<repo>: <account> is not marked [project-owned]: F8 writes no policy for an account that F6 did not create`, before any write; a missing `<d>-run` is the "run F6" error; the summary counts N and M, and M
@@ -1476,6 +1525,24 @@ Numbered for the builders. "Off" cases run on the existing fixtures and expect t
 22. No sleep when an account is missing: one read, exit `1`.
 23. F6, off, with a marked live account: the warning of
     [repos-service-accounts.md](repos-service-accounts.md#report_only), exit unchanged.
+
+**Cloud Run Jobs and the hand-over** (added in v8.9.0, not released yet; check names in
+[§15.8](#158-tests-by-unit))
+
+24. Each rule J1 to J9 of [§15.3](#153-validator-rules) alone gives its text and exit `1`. A listed
+    `<job>-invoker` is refused by rule 8.
+25. F6: a starter is created with the marker and its fixed description; in `report` it is a `drift`;
+    unmarked, it is refused; with `starter` taken out, it is an `unregistered-account`.
+26. F7: a live Job gets the act-as lines, then the Job line; `overrides` picks the role; an entry
+    without `starter` writes nothing.
+27. F7: no Job gives `job-missing` and exit `0`, in a `report_only` run too.
+28. F7: any other line on the Job or the starter is one `unregistered-binding`, never removed; a
+    `report_only` run fails on it.
+29. F7: a Job that runs as another account, a missing or unmarked starter, a missing outside account
+    and a policy with a condition each stop the run.
+30. Hand-over: each case of the table in [§12.7](#127-turning-it-on-or-off) is in sync, except 241
+    bytes, which is refused.
+31. F6 without the mode: a listed account that is marked is refused; unmarked, the plan is unchanged.
 
 ## 13. Test sign-in accounts (`test_signin`)
 
@@ -2264,3 +2331,203 @@ Written before the code, each failing first. Names are the contract.
 
 - `subject_line_printed_claim_only`
 - `require_environment_subject_fails_on_another_form`
+
+## 15. Cloud Run Jobs (`cloud_run_job`)
+
+> **Added in v8.9.0** (not released yet). Only in the mode of
+> [§12](#12-the-opt-in-mode-accounts-project-owned).
+> Nothing here has been run against a real project.
+
+A project often has a Cloud Run Job that something else must start, for example a Cloud Scheduler job
+that runs `nightly-sweep` every night. This kind gives that start an account of its own,
+`nightly-sweep-invoker`. It can start this one Job and nothing else. The register also says who may
+attach the account to a Scheduler job or a task.
+
+The project's own deploy creates the Job. Nothing here creates it.
+
+### 15.1 The keys
+
+```yaml
+deploys:
+  - cloud_run: payments-api
+    region: europe-west1
+  - cloud_run_job: nightly-sweep          # the project's own deploy creates the Job; F7 never does
+    region: europe-west1
+    runs_as: payments-api                 # a cloud_run name of this register: the Job must run as payments-api-run
+    starter:                              # optional; derives the account nightly-sweep-invoker
+      overrides: true                     # optional; only `true`; absent = plain start
+      attached_by: [shared-releaser, payments-api-run]   # required in `starter`: who may attach the starter to a Scheduler job or a task
+```
+
+An entry with `cloud_run_job` has neither `cloud_run` nor `gke`.
+
+| Name | Type | Default | Rule |
+|---|---|---|---|
+| `cloud_run_job` | string, a Cloud Run name (the schema's `serviceName`) | none; required for the kind | one entry per Job in the whole register |
+| `region` | string (`regionName`) | none; required | |
+| `runs_as` | string, a `cloud_run` name of this register | none; required | the live Job must run as `<runs_as>-run` |
+| `starter` | mapping, keys `attached_by` and `overrides` only | absent = no starter, nothing is written for the Job | |
+| `starter.attached_by` | non-empty list of unique short account names | none; required inside `starter` | never `repo-admin`, never a name ending `-deployer`, `-tester` or `-invoker`; a name ending `-run` must be in `service_accounts` |
+| `starter.overrides` | the constant `true` | absent | `true` gives `roles/run.jobsExecutorWithOverrides`, absent gives `roles/run.jobsExecutor` |
+
+### 15.2 What is made
+
+`<job>` is the entry's `cloud_run_job` name.
+
+| Part | Value | Writer | Read back by |
+|---|---|---|---|
+| account | `<job>-invoker`, 6 to 30 characters, description `[project-owned] Starter account of Cloud Run job <job> (standard kind starter; derived by the register, do not edit)` | F6 | F6 |
+| act-as lines | on the policy of `<job>-invoker`: `roles/iam.serviceAccountUser` for each `attached_by` account | F7 | F7; any other line is `unregistered-binding` |
+| Job line | on the Job: one executor role for `<job>-invoker` | F7 | F7; any other line is `unregistered-binding` |
+
+F7 writes nothing else and never removes a line. The starter is not written under
+`service_accounts:`. It has no GitHub sign-in and no project role. `repo-admin` gets no line on it.
+
+**Mode.** As for a [test sign-in account](#13-test-sign-in-accounts-test_signin), the starter is
+planned in the mode of the repo whose `deploys` holds the entry.
+
+### 15.3 Validator rules
+
+The rules are checked in this order after rule 20 of [§14.2](#142-validator-rules). J1 is checked
+with rule 2. `<i>` is the entry's index, `<v>` is the value as JSON. The error is
+`error: <repo>: ` then this text, and the exit code is `1`.
+
+| Rule | When | Text after `error: <repo>: ` |
+|---|---|---|
+| J1 | mode off and an entry has `cloud_run_job` | `deploys[<i>].cloud_run_job needs defaults.accounts: project-owned` |
+| J2 | `cloud_run_job` is not a string that `SERVICE_RE` fullmatches (a trailing newline included) | `deploys[<i>].cloud_run_job must be a Cloud Run job name` |
+| J3 | a second entry, anywhere in the register, names the same Job | `cloud_run_job <job> is also declared by <first repo>: a Job belongs to exactly one entry` (reported on the second repo) |
+| J4 | `runs_as` is not the `cloud_run` name of an entry of this register | `deploys[<i>].runs_as holds <v>: want the cloud_run name of a service in this register (the Job runs as its <name>-run account)` |
+| J5 | `starter` is not a mapping, or holds a key other than `attached_by` and `overrides` | `deploys[<i>].starter holds <v>: want {attached_by: [...]} and optionally overrides: true` |
+| J6 | `starter.overrides` is present and not `true` | `deploys[<i>].starter.overrides must be true (a plain start omits the key)` |
+| J7 | `starter.attached_by` is not a list of unique short account names | `deploys[<i>].starter.attached_by holds <v>: want a non-empty list of unique short service account names` |
+| J8 | an `attached_by` name is `repo-admin` or ends `-deployer`, `-tester` or `-invoker` | `deploys[<i>].starter.attached_by holds <name>: name a <d>-run account of this register or a shared account the access-provisioning side declares` |
+| J8 | an `attached_by` name ends `-run` and is not in `service_accounts` | `deploys[<i>].starter.attached_by holds <name>, which is not in service_accounts` |
+| J9 | `starter` is present and `<job>-invoker` is shorter than 6 or longer than 30 characters | `deploys[<i>].cloud_run_job <job>: the starter account <job>-invoker is <n> chars, must be 6-30` |
+| J9 | an entry with `cloud_run` holds `runs_as` or `starter` | `deploys[<i>].<key> belongs to a cloud_run_job entry` |
+
+Rule 8 of [§12.2](#122-keys-and-validator-rules) refuses a `<job>-invoker` listed under
+`service_accounts`.
+
+### 15.4 Live state and plan shapes
+
+F7's live state gains one key, and each starter in `service_accounts`:
+
+```json
+{"cloud_run_jobs": {"nightly-sweep": {"service_account": "payments-api-run@example-proj.iam.gserviceaccount.com", "iam": []}},
+ "service_accounts": {"nightly-sweep-invoker": {"exists": true,
+   "description": "[project-owned] Starter account of Cloud Run job nightly-sweep (standard kind starter; derived by the register, do not edit)",
+   "iam": []}}}
+```
+
+`service_account` is the email the Job runs as. A Job whose key is absent does not exist.
+
+F7's plan for a live Job with `overrides: true` and nothing written yet:
+
+```json
+{"action": "add-resource-binding", "details": {"resource_type": "iam.serviceAccount",
+  "resource": "nightly-sweep-invoker@example-proj.iam.gserviceaccount.com",
+  "role": "roles/iam.serviceAccountUser", "member": "serviceAccount:shared-releaser@example-proj.iam.gserviceaccount.com"}}
+{"action": "add-resource-binding", "details": {"resource_type": "run.job", "resource": "nightly-sweep",
+  "region": "europe-west1", "role": "roles/run.jobsExecutorWithOverrides",
+  "member": "serviceAccount:nightly-sweep-invoker@example-proj.iam.gserviceaccount.com"}}
+```
+
+The act-as lines go first, with the other act-as lines.
+
+| Entry | When | `details` |
+|---|---|---|
+| `job-missing` | the Job does not exist yet; in both modes; exit `0`; not a finding | `{"job", "region", "reason"}`; the reason is `the Job does not exist yet: the project's own deploy creates it; run repos-deploy-scope again afterwards` |
+| `unregistered-binding` | every other line on the Job or on the starter; never removed; a failure in a `report_only` run | `{"resource_type": "run.job", "resource", "region", "role", "member"}`, or `resource_type: "iam.serviceAccount"` without `region` |
+
+In `report` mode, and with `report_only`, each missing line is a `drift`.
+
+The second check before writing (`owned.json`) gains:
+
+```json
+{"act_as": {"nightly-sweep-invoker": {"marked": true, "members": [
+   "serviceAccount:shared-releaser@example-proj.iam.gserviceaccount.com",
+   "serviceAccount:payments-api-run@example-proj.iam.gserviceaccount.com"]}},
+ "jobs": {"nightly-sweep": {"role": "roles/run.jobsExecutorWithOverrides",
+   "member": "serviceAccount:nightly-sweep-invoker@example-proj.iam.gserviceaccount.com"}}}
+```
+
+`cloud_run_jobs` and `jobs` are written only when the register has a `cloud_run_job` entry. So
+for every other register both files hold what they held before.
+
+### 15.5 What each feature does
+
+| Feature | What it does with a `cloud_run_job` entry |
+|---|---|
+| F1 | validates it ([§15.3](#153-validator-rules)) |
+| F5 | nothing |
+| F6 | creates and marks `<job>-invoker`, only when the entry has `starter` ([F6](repos-service-accounts.md#starter-accounts-of-cloud-run-jobs)) |
+| F7 | writes and checks the act-as lines and the Job line ([F7](repos-deploy-scope.md#cloud-run-jobs)) |
+| F8 | nothing |
+| F9 | nothing |
+| env-up | the verdict does not check a starter or a Job line ([env-up](env-up.md#the-verdict)) |
+
+**The first run.** The Job is usually not there yet, because the project's first deploy creates it.
+F7 then plans the act-as lines and one `job-missing`, and the run prints
+`::notice::Cloud Run job <job> does not exist yet; its starter line is written by the next run after the first deploy`.
+Run `repos-deploy-scope` again after that deploy. The weekly `report_only` runs of F6 and F7
+([§12.8](#128-report_only-and-the-weekly-run)) are the check afterwards.
+
+### 15.6 Taking a starter out
+
+There is no `retire` for a starter and no verb that removes a line. Take `starter` out of the
+entry. F6 then reports the account as `unregistered-account`, and F7 reports its lines as
+`unregistered-binding`. A person removes the lines and the account.
+
+### 15.7 Limits
+
+- Cloud Tasks queues are not built.
+- Nothing removes a line.
+- The Job is never created here.
+- The project's `repo-admin` role must hold `run.jobs.get`, `run.jobs.getIamPolicy` and
+  `run.jobs.setIamPolicy`. Without them the fetch step fails with gcloud's denial.
+- Only a register in the mode can use the kind.
+
+### 15.8 Tests, by unit
+
+Written before the code, each failing first. Names are the contract.
+
+**`tests/run_repos_plan_tests.py`**
+
+- `schema-job-entry-accepted`, `schema-job-and-service-in-one-entry-refused`,
+  `schema-starter-unknown-key-refused`, `schema-starter-without-attached-by-refused`
+- `job-J1` to `job-J9b`, one per rule row; `job-valid-register-passes`,
+  `job-rules-reported-in-order`, `rule8-listed-starter-refused`, `owned-names-hold-the-starter`
+
+**`tests/run_repos_derive_tests.py`**
+
+- `starters-empty-outside-the-mode`, `starters-one-per-entry-with-starter`,
+  `starter-description-is-the-fixture's`, `derive-unchanged-by-job-entries`
+
+**`tests/run_repos_sa_plan_tests.py`**
+
+- `starter-created-marked`, `starter-report-is-drift`, `starter-live-marked-in-sync`,
+  `starter-live-unmarked-refused`, `starter-key-removed-reports-unregistered-account`
+- `handover-fixture-checksum`, `handover-fixture-<id>-in-sync`,
+  `handover-fixture-derived-starter-in-sync`, `handover-fixture-241-bytes-refused`,
+  `handover-fixture-withdrawn-deployer-in-sync`
+- `marked-deployer-outside-the-mode-refused`, `unmarked-deployer-outside-the-mode-unchanged`
+
+**`tests/run_repos_deploy_plan_tests.py`**
+
+- `job-both-lines-planned`, `job-plain-start-role`, `job-in-sync`, `job-missing`,
+  `job-report-mode-is-drift`
+- `job-extra-line-on-job`, `job-extra-line-on-starter`, `job-other-executor-role-is-extra`,
+  `job-without-starter-reports-every-line`
+- `job-runs-as-another-account-refused`, `job-starter-missing-refused`,
+  `job-starter-unmarked-refused`, `job-attached-outside-account-missing-refused`
+- `job-owned-state`, `job-other-planners-ignore-the-entry`, `no-job-entry-no-change`
+
+**`tests/run_repos_mode_deploy_tests.py`**
+
+- `job-fetch-reads-describe-and-policy`, `job-fetch-reads-attached-accounts`,
+  `job-fetch-missing-job`, `job-fetch-describe-denied-fails`, `job-fetch-condition-stops`
+- `job-apply-writes-both-lines-in-order`, `job-apply-refuses-a-line-the-register-does-not-ask-for`,
+  `job-apply-refuses-a-role-outside-the-allow-list`
+- `job-report-only-fails-on-an-extra-line`, `job-report-only-passes-when-the-job-is-missing`,
+  `no-job-entry-no-new-call`
