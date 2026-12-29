@@ -19,6 +19,8 @@ vars the bodies read: MAPPING_FILE, DRY_RUN, ONLY, SOURCES_JSON, ORG, GH_TOKEN.
 Usage:  python3 tests/run_distribute_env_tests.py
 """
 
+import base64
+import hashlib
 import json
 import os
 import stat
@@ -442,6 +444,236 @@ def environment_only_failure_prints_no_not_written_line():
     r = run_steps_full(fail_on="R2_SECRET_ACCESS_KEY")
     assert r["rc"] == 1, "rc=%d out=%s" % (r["rc"], r["out"][-300:])
     assert "already written" in r["out"] and "not written" not in r["out"], r["out"][-300:]
+
+
+# Repository rows: fixtures.
+
+
+def repo_row(repo, name="LIB_READER_KEY", source="LIB_READER_KEY", **extra):
+    return dict({"source": source, "repo": repo, "scope": "repository", "name": name}, **extra)
+
+
+def mapping_of(*rows):
+    return {"distribute": list(rows)}
+
+
+REPO_MAPPING = mapping_of(*[repo_row(r) for r in ("service-a", "service-b", "service-c")])
+MIXED_MAPPING = mapping_of(*(MAPPING["distribute"] + REPO_MAPPING["distribute"]))
+
+
+def fake_key():
+    """A PEM-shaped value built at run time: no key material is committed."""
+    block, data = b"not-a-key", b""
+    while len(data) < 1200:
+        block = hashlib.sha256(block).digest()
+        data += block
+    body = base64.b64encode(data[:1200]).decode()
+    lines = ["-----BEGIN " + "RSA PRIVATE" + " KEY-----"]
+    lines += [body[i:i + 64] for i in range(0, len(body), 64)]
+    lines.append("-----END " + "RSA PRIVATE" + " KEY-----")
+    return "\n".join(lines) + "\n"
+
+
+FAKE_KEY = fake_key()
+REPO_SOURCES = dict(SOURCES, LIB_READER_KEY=FAKE_KEY)
+OLD_TS = "2025-06-01T10:00:00Z"
+NEW_TS = "2026-01-02T00:00:00Z"
+
+
+def lines_starting(out, prefix):
+    return [line for line in out.splitlines() if line.startswith(prefix)]
+
+
+def refused(mapping, text, **kwargs):
+    """The mapping is refused in validation: rc 1, the text, and gh never called."""
+    r = run_steps_full(mapping=mapping, sources=kwargs.pop("sources", REPO_SOURCES), **kwargs)
+    assert r["rc"] == 1 and text in r["out"], "expected %r: rc=%d out=%s" % (text, r["rc"], r["out"][-250:])
+    assert r["calls"] == [], r["calls"]
+    return r
+
+
+def planned(mapping=REPO_MAPPING, sources=REPO_SOURCES, **kwargs):
+    kwargs.setdefault("dry_run", "true")
+    r = run_steps_full(mapping=mapping, sources=sources, **kwargs)
+    assert r["rc"] == 0, "rc=%d out=%s" % (r["rc"], r["out"][-300:])
+    return r
+
+
+def workflow_doc():
+    return yaml.safe_load(WORKFLOW.read_text())
+
+
+# Validation, the contract and source_value.
+
+
+@case
+def workflow_declares_only_repo_and_source_value():
+    doc = workflow_doc()
+    call = doc.get("on", doc.get(True))["workflow_call"]
+    ins, secs = call["inputs"], call["secrets"]
+    assert "only_repo" in ins, "missing input only_repo"
+    assert ins["only_repo"]["type"] == "string" and ins["only_repo"]["default"] == ""
+    assert ins["only_repo"].get("required") is not True
+    assert set(secs) == {"app_key", "github-token", "sources_json", "source_value"}, sorted(secs)
+    assert secs["source_value"].get("required") is not True
+    assert secs["sources_json"].get("required") is True
+
+
+@case
+def two_mints_each_narrowed_to_its_kind():
+    steps = workflow_doc()["jobs"][JOB]["steps"]
+    by_id = {s["id"]: s for s in steps if "id" in s}
+    assert "token_repo" in by_id, "no step with id token_repo"
+    env_mint, repo_mint = by_id["token"], by_id["token_repo"]
+    assert steps.index(repo_mint) == steps.index(env_mint) + 1
+    assert repo_mint["name"] == "Mint App token for repository secrets"
+    assert repo_mint["uses"] == env_mint["uses"]
+    common = {"client-id": "${{ inputs.client_id }}", "private-key": "${{ secrets.app_key }}",
+              "owner": "${{ github.repository_owner }}", "permission-metadata": "read"}
+    for step, output, permissions in (
+            (env_mint, "repos", {"permission-environments": "write", "permission-actions": "read"}),
+            (repo_mint, "repository_repos",
+             {"permission-secrets": "${{ inputs.dry_run && 'read' || 'write' }}"})):
+        cond = "${{inputs.client_id!=''&&steps.validate.outputs.%s!=''}}" % output
+        assert "".join(step["if"].split()) == cond, step["if"]
+        want = dict(common, repositories="${{ steps.validate.outputs.%s }}" % output, **permissions)
+        assert step["with"] == want, step["with"]
+    envs = {s["name"]: s.get("env", {}) for s in steps}
+    assert envs["Distribute secrets"].get("REPO_GH_TOKEN") == \
+        "${{ steps.token_repo.outputs.token || secrets.github-token }}"
+    assert envs["Validate mapping"].get("ONLY_REPO") == "${{ inputs.only_repo }}"
+    for name in ("Validate mapping", "Distribute secrets"):
+        assert envs[name].get("SOURCE_VALUE") == "${{ secrets.source_value }}", name
+
+
+@case
+def repository_row_is_accepted_and_planned():
+    r = planned()
+    assert secret_sets(r["calls"]) == [], r["calls"]
+    for repo in ("service-a", "service-b", "service-c"):
+        line = "would create LIB_READER_KEY in %s/%s as a repository secret (from LIB_READER_KEY)" % (ORG, repo)
+        assert r["out"].splitlines().count(line) == 1, r["out"][-400:]
+    assert not [c for c in r["calls"] if "--env" in c or "environments" in c], r["calls"]
+
+
+@case
+def row_with_scope_and_environment_is_refused():
+    refused(mapping_of(repo_row("service-a", environment="prod")),
+            "entry 0 names both scope and environment: a repository secret has no environment, remove one")
+
+
+@case
+def scope_other_than_repository_is_refused():
+    for scope in ("environment", "repo", "Repository"):
+        refused(mapping_of(dict(repo_row("service-a"), scope=scope)),
+                'entry 0: scope must be "repository" (for an Environment secret, drop scope and name the environment)')
+
+
+@case
+def repository_row_with_wrong_keys_is_refused():
+    no_name = repo_row("service-a")
+    del no_name["name"]
+    for row in (repo_row("service-a", visibility="all"), no_name, dict(repo_row("service-a"), name=5),
+                dict(repo_row("service-a"), source="")):
+        refused(mapping_of(row),
+                "entry 0 with scope: repository must have exactly non-empty string keys source, repo, scope, name")
+
+
+@case
+def invalid_repository_secret_names_are_refused():
+    for name in ("GITHUB_KEY", "github_key", "1KEY", "LIB-KEY", "LIB KEY", "LIB_KEY\n"):
+        refused(mapping_of(repo_row("service-a", name=name)),
+                "entry 0: %r is not a valid repository secret name" % name)
+    for name in ("_KEY", "lib_key"):
+        planned(mapping_of(repo_row("service-a", name=name)))
+
+
+@case
+def repo_outside_this_organisation_is_refused():
+    for repo in ("other-org/service-a", "service a", "service-a\n", ".", ".."):
+        refused(mapping_of(repo_row(repo)),
+                "entry 0: repo %r must be a bare repository name in this organisation" % repo)
+
+
+@case
+def duplicate_repository_secret_ignores_case():
+    r = refused(mapping_of(repo_row("service-a"), repo_row("Service-A", name="lib_reader_key")),
+                "duplicate repository secret: Service-A/lib_reader_key")
+    assert "validated" not in r["out"], r["out"]
+
+
+@case
+def same_name_in_both_kinds_warns_and_continues():
+    env_row = MAPPING["distribute"][0]
+    r = planned(mapping_of(env_row, repo_row("api", name="R2_ACCESS_KEY_ID")))
+    warning = ("::warning::api: R2_ACCESS_KEY_ID is written as a repository secret and as a secret of "
+               "Environment prod; jobs that name prod read the Environment one")
+    assert r["out"].splitlines().count(warning) == 1, r["out"][-400:]
+
+
+@case
+def only_repo_filters_both_kinds():
+    r = planned(MIXED_MAPPING, only_repo="service-b")
+    created = lines_starting(r["out"], "would create")
+    assert len(created) == 1 and "/service-b " in created[0], created
+    assert not lines_starting(r["out"], "would set"), r["out"][-300:]
+    assert not [c for c in r["calls"] if "/api/" in c], r["calls"]
+    refused(MIXED_MAPPING, "zero targets examined (mapping has 5 entries, only='R2_ACCESS_KEY_ID', "
+            "only_repo='service-b')", only_repo="service-b", only="R2_ACCESS_KEY_ID", dry_run="true")
+
+
+@case
+def only_still_filters_by_source_across_kinds():
+    r = planned(MIXED_MAPPING, only="LIB_READER_KEY")
+    assert len(lines_starting(r["out"], "would create")) == 3, r["out"][-400:]
+    assert not lines_starting(r["out"], "would set"), r["out"][-300:]
+
+
+@case
+def validate_outputs_split_repos_by_kind():
+    three = "service-a\nservice-b\nservice-c"
+    for mapping, env_repos, repo_repos in ((MIXED_MAPPING, "api", three), (REPO_MAPPING, "", three),
+                                           (MAPPING, "api", "")):
+        got = planned(mapping)["github_output"]
+        want = "repos<<EOF\n%s\nEOF\nrepository_repos<<EOF\n%s\nEOF\n" % (env_repos, repo_repos)
+        assert got == want, repr(got)
+
+
+@case
+def mixed_mapping_with_a_missing_environment_writes_nothing():
+    r = run_steps_full(mapping=MIXED_MAPPING, sources=REPO_SOURCES, existing=())
+    assert r["rc"] == 1 and "missing environment api/prod" in r["out"], r["out"][-300:]
+    assert secret_sets(r["calls"]) == [], r["calls"]
+
+
+@case
+def source_value_is_accepted_for_the_one_selected_source():
+    r = planned(sources={}, source_value=FAKE_KEY)
+    assert len(lines_starting(r["out"], "would create")) == 3, r["out"][-400:]
+    r = planned(MAPPING, sources={}, only="R2_ACCESS_KEY_ID", source_value=SECRET_VALUE, dry_run="false")
+    assert secret_sets(r["calls"]) == ["secret set R2_ACCESS_KEY_ID --env prod --repo %s/api" % ORG], r["calls"]
+    assert SECRET_VALUE in r["stdin"] and SECRET_VALUE not in r["out"], r["out"][-300:]
+
+
+@case
+def source_value_together_with_sources_json_is_refused():
+    r = refused(REPO_MAPPING, "::error::pass source_value or sources_json, not both", source_value=FAKE_KEY)
+    assert not [line for line in FAKE_KEY.splitlines() if line in r["out"]], "value printed"
+
+
+@case
+def source_value_with_two_selected_sources_is_refused():
+    refused(MIXED_MAPPING, "source_value needs exactly one source, got: LIB_READER_KEY, R2_ACCESS_KEY_ID, "
+            "R2_SECRET_ACCESS_KEY", sources={}, source_value="x-VALUE-1234567")
+    planned(MIXED_MAPPING, sources={}, source_value="x-VALUE-1234567", only="LIB_READER_KEY")
+
+
+@case
+def empty_or_placeholder_source_value_is_refused_like_any_source():
+    refused(REPO_MAPPING, "empty or absent source value(s), nothing written: LIB_READER_KEY",
+            sources={}, source_value="")
+    refused(REPO_MAPPING, "placeholder source value(s), nothing written: LIB_READER_KEY",
+            sources={}, source_value="changeme")
 
 
 def main():
