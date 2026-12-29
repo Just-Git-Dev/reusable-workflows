@@ -820,6 +820,47 @@ def facts_cases():
     check("accounts on a register of the wrong shape never says project-owned", rc == 0 and out == "", (rc, out))
 
 
+def job_facts_cases():
+    print("project-owned: a cloud_run_job entry changes no register fact (env-up checks no starter or Job line)")
+    without = ts_register(also=("shared-releaser",), invokers=("shared-caller", "issuer-run"))
+    for repo in without["repos"][1:]:
+        repo["gcp"] = {"service_accounts": [repo["deploys"][0]["cloud_run"] + "-deployer"]}
+        repo["deploys"][0]["environment"] = "stage"
+    with_job = json.loads(json.dumps(without))
+    with_job["repos"][2]["deploys"].append({
+        "cloud_run_job": "nightly-sweep", "region": "europe-west1", "runs_as": "issuer",
+        "starter": {"attached_by": ["sweep-caller", "issuer-run"], "overrides": True}})
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import repos_plan
+    for r in (without, with_job):
+        repos_plan.validate_core(r)
+        repos_plan.validate_accounts_mode(r)
+    env_reg = env_register()
+    answer = json.dumps({"branch_policies": [{"name": "v*", "type": "tag"}]})
+
+    def every(reg):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, e = Path(tmp) / "r.yaml", Path(tmp) / "env.yaml"
+            r.write_text(json.dumps(reg))
+            e.write_text(json.dumps(env_reg))
+            out = {}
+            for cmd, args in (("services", [r]), ("accounts", [r]), ("act-as", [r]), ("outside-accounts", [r]),
+                              ("test-signin", [r, e]), ("deployer-signin", [r, e]), ("live-rule", [e, "api"]),
+                              ("org", [r]), ("a5", [e, r, "stage", "api", "ui"])):
+                p = subprocess.run([sys.executable, "-I", str(ACT / "register_facts.py"), cmd, *map(str, args)],
+                                   input=answer, capture_output=True, text=True)
+                out[cmd] = (p.returncode, p.stdout, p.stderr)
+            return out
+
+    a, b = every(without), every(with_job)
+    # a5 prints nothing when both registers pass, every other subcommand must have something to compare
+    empty = [c for c, v in a.items() if c != "a5" and not v[1]]
+    check(f"job facts: all {len(a)} subcommands ran on the register without the entry, none empty but a5",
+          len(a) == 9 and not empty and all(v[0] == 0 for v in a.values()), (empty, a))
+    for cmd in a:
+        check(f"job facts: {cmd} prints the same bytes with one cloud_run_job entry", a[cmd] == b[cmd], (a[cmd], b[cmd]))
+
+
 def mode_doctor_cases():
     print("project-owned: the doctor (cases 22 to 25)")
     empty = [{"m": "service-accounts list", "out": acct_list(("shared-releaser", "shared-caller"))},
@@ -1328,6 +1369,7 @@ def project_owned_cases():
     test_signin_structure_cases()
     mode_off_cases()
     facts_cases()
+    job_facts_cases()
     mode_doctor_cases()
     mode_verdict_cases()
     mode_structure_cases()
