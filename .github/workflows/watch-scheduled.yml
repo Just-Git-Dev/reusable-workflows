@@ -222,7 +222,8 @@ jobs:
                       zone = ZoneInfo(name)
                   except Exception:
                       raise Unreadable("timezone", code(name)) from None
-              either = words[2] != "*" and words[4] != "*"
+              # As Vixie cron: a day field that starts with a star (*/2 too) does not restrict, and then both must match.
+              either = not words[2].startswith("*") and not words[4].startswith("*")
               text = shown + (" in " + code(name) if name is not None else "")
               return {"sets": sets, "either": either, "zone": zone, "shown": text}
 
@@ -300,9 +301,9 @@ jobs:
           # The branch's directory says which files exist: the list above keeps deleted and branch-only files.
           candidates = sorted(p for p in read(
               "the files in .github/workflows", "repos/%s/contents/.github/workflows?ref=%s" % (REPO, ref),
-              "--jq", '.[] | select(.type == "file") | .path').splitlines() if p.endswith((".yml", ".yaml")))
+              "--jq", '.[] | select(.type == "file") | .path').split("\n") if p.endswith((".yml", ".yaml")))
 
-          caller = re.search(r"/\.github/workflows/([^@]+)@", os.environ.get("GITHUB_WORKFLOW_REF", ""))
+          caller = re.search(r"/\.github/workflows/([^/]+\.ya?ml)@", os.environ.get("GITHUB_WORKFLOW_REF", ""))
           caller = DIR + caller.group(1) if caller else None
           if caller is None:
               warning("could not tell which workflow called the watch; it is watched like the others")
@@ -496,7 +497,7 @@ jobs:
               args = ["-X", "POST", "repos/%s/issues" % REPO, "-f", "title=" + title, "-f", "body=" + body]
               logins = ", ".join(ASSIGNEES)
               status, out = gh(*args, *[a for login in ASSIGNEES for a in ("-f", "assignees[]=" + login)])
-              without = bool(status and ASSIGNEES)
+              without = bool(status and status != 124 and ASSIGNEES)  # 124: GitHub may have made the first one
               if without:
                   status, out = gh(*args)
               if status:

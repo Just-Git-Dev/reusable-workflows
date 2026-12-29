@@ -116,6 +116,11 @@ def main(argv):
     if key is None:
         sys.exit("fake gh: unknown call " + method + " " + path)
 
+    known = {"R2": "per_page", "R3": "ref", "R4": "ref", "R5": "event per_page", "R6": "path sha per_page",
+             "R8": "state per_page", "R9": "per_page"}
+    if set(q) - set(known.get(key, "").split()):
+        sys.exit("fake gh: a query filter it does not honour: " + path)
+
     counts = w.setdefault("counts", {})
     counts[key] = counts.get(key, 0) + 1
     def save():
@@ -165,7 +170,9 @@ def main(argv):
     elif key == "R7":
         data = w["pulls"].get(rest[1], [])
     elif key == "R8":
-        opened = [{k: v for k, v in i.items() if k != "comments"} for i in w["issues"] if i["state"] == "open"]
+        wanted = q.get("state", "open")  # GitHub's default
+        opened = [{k: v for k, v in i.items() if k != "comments"} for i in w["issues"]
+                  if wanted in ("all", i["state"])]
         pages, wrap = opened, lambda p: p
     elif key == "R9":
         issue = [i for i in w["issues"] if i["number"] == int(rest[1])][0]
@@ -940,6 +947,100 @@ def w31_docs():
     check("the limits", [p for p in points if p not in limits], [])
     check("fourteen numbered points", len(re.findall(r"^\d+\. ", DOC.read_text().split("## What it cannot see")[-1]
                                                      .split("\n## ")[0], re.M)), 14)
+
+
+def w11_a_star_with_a_step_counts_as_a_star():
+    due("a day of month with a step", ["0 3 */2 * 1"], D(1, "03:00"))
+    due("a weekday with a step", ["0 3 10 * */2"], at(5, 10, "03:00"))
+
+
+def w11_a_search_of_almost_a_year():
+    due("the first of September, asked in June", ["0 0 1 9 *"], at(9, 1, year=2025))
+
+
+def w08_missed_looks_at_when_the_schedule_fired():
+    w = world(wf("a.yml", runs=[a_run(5, D(8, "05:23"), started=D(10, "08:00"), attempt=2)]))
+    expect("an old run re-run today", run(w), {"a.yml": "missed 5"}, (1, 1, 0, 0, 1, 0, 0, 0, 0),
+           [opened("a.yml", l_missed("a.yml", utc(D(8, "05:23")), f"`{DAILY}`", D(10, "05:23")),
+                   "missed", "5", D(10, "05:23"))])
+
+
+def w14_a_waiting_run_older_than_a_finished_one():
+    w = world(wf("a.yml", runs=[a_run(6, D(10, "05:23")), a_run(3, D(8, "05:23"), status="waiting")]))
+    expect("overtaken by a green run", run(w), {"a.yml": "green 6"}, (1, 0, 1, 0, 0, 0, 0, 0, 0), [])
+
+
+def w14_stuck_counts_from_the_latest_attempt():
+    w = world(wf("a.yml", cron="23 5 * * 1", runs=[
+        a_run(3, D(8, "05:23"), status="in_progress", started=D(10, "08:00"), attempt=2)]))
+    expect("re-run an hour ago", run(w), {"a.yml": "no-verdict -"}, (1, 0, 0, 1, 0, 0, 0, 0, 0), [])
+
+
+def w15_a_closed_issue_is_not_the_open_one():
+    by_hand = dict(issue(1, "a.yml"), state="closed")
+    expect("closed by hand while it lasts", run(world(failed("a.yml"), issues=[by_hand])), {"a.yml": "failed 2.1"},
+           (1, 1, 0, 0, 1, 0, 0, 0, 0),
+           [opened("a.yml", l_failed("a.yml", 2, D(10, "05:23")), "failed", "2.1", D(10, "05:23"))])
+
+
+def w16_an_issue_with_no_report_line_dates_from_its_creation():
+    w = world(green("a.yml"), issues=[issue(1, "a.yml", body=mark("a.yml") + "\n\nedited by hand")])
+    expect("younger than the green run", run(w), {"a.yml": "no-verdict -"}, (1, 0, 0, 1, 0, 0, 0, 0, 0), [])
+
+
+def w19_no_close_after_a_failed_comment():
+    w = world(green("a.yml"), issues=[issue(1, "a.yml")], fail={"comment": 1})
+    expect("a repair", run(w), {"a.yml": "green 1"}, (1, 0, 1, 0, 0, 0, 0, 1, 0),
+           [commented(1, note(l_green("a.yml", 1), "green", 1, 0))], rc=1)
+    w = world(failed("a.yml"), issues=[issue(3, "a.yml"), issue(4, "a.yml")], fail={"comment": 1})
+    expect("a duplicate", run(w), {"a.yml": "failed 2.1"}, (1, 1, 0, 0, 0, 0, 0, 1, 0),
+           [commented(4, "Duplicate of #3.")], rc=1)
+
+
+def w19_the_self_issue_stays_open_after_a_failed_write():
+    w = world(failed("a.yml"), issues=[issue(7, "self")], fail={"open": 1})
+    expect("a failed open", run(w), {"a.yml": "failed 2.1"}, (1, 1, 0, 0, 0, 0, 0, 1, 0),
+           [opened("a.yml", l_failed("a.yml", 2, D(10, "05:23")), "failed", "2.1", D(10, "05:23"))], rc=1)
+
+
+def w20_no_second_open_after_a_timeout():
+    r = run(world(failed("a.yml"), sleep={"open": 30}), env={"GH_CALL_TIMEOUT": "5"}, assignees="al")
+    expect("GitHub may have made the first", r, {"a.yml": "failed 2.1"}, (1, 1, 0, 0, 0, 0, 0, 1, 0),
+           [opened("a.yml", l_failed("a.yml", 2, D(10, "05:23")), "failed", "2.1", D(10, "05:23"), assignees=("al",))],
+           rc=1)
+
+
+def w21_the_marker_is_the_first_line():
+    quoted = [issue(5, "a.yml", body="Quoting:\n" + mark("a.yml")), issue(6, "a.yml", body="See " + mark("a.yml"))]
+    r = run(world(failed("a.yml"), issues=quoted))
+    expect("a quoted marker", r, {"a.yml": "failed 2.1"}, (1, 1, 0, 0, 1, 0, 0, 0, 0),
+           [opened("a.yml", l_failed("a.yml", 2, D(10, "05:23")), "failed", "2.1", D(10, "05:23"))])
+
+
+def w21_a_pull_request_is_not_an_issue():
+    pr = dict(issue(5, "a.yml"), pull_request={})
+    expect("a pull request with the marker", run(world(failed("a.yml"), issues=[pr])), {"a.yml": "failed 2.1"},
+           (1, 1, 0, 0, 1, 0, 0, 0, 0),
+           [opened("a.yml", l_failed("a.yml", 2, D(10, "05:23")), "failed", "2.1", D(10, "05:23"))])
+
+
+def w23_a_caller_with_an_at_in_its_name():
+    r = run(world(failed("w@x.yml"), green("a.yml")), ref=f"{REPO}/{DIR}w@x.yml@refs/heads/main")
+    expect("left out", r, {"a.yml": "green 1"}, (1, 0, 1, 0, 0, 0, 0, 0, 0), [])
+
+
+def w26_an_encoded_marker_is_found_again():
+    w = world(failed("a b.yml"), issues=[issue(1, "a b.yml")])
+    expect("its open issue", run(w), {"a b.yml": "failed 2.1"}, (1, 1, 0, 0, 0, 0, 0, 0, 0), [])
+
+
+def w26_a_unicode_line_separator_in_a_name():
+    name, shown = "a" + chr(0x2028) + "b.yml", "a?b.yml"
+    line = l_failed(shown, 2, D(10, "05:23"))
+    r = run(world(failed(name)))
+    expect("one file", r, {name: "failed 2.1"}, (1, 1, 0, 0, 1, 0, 0, 0, 0),
+           [("POST", f"repos/{REPO}/issues", {"title": f"Scheduled workflow {name} needs attention",
+                                             "body": f"{mark(name)}\n\n{note(line, 'failed', '2.1', D(10, '05:23'))}"})])
 
 
 def s02_a_hanging_call():

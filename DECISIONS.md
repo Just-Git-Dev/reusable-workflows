@@ -250,7 +250,7 @@
 - **Only scheduled runs are read,** so a hand-started run neither opens nor closes; a green run closes only when it began at or after the problem.
 - **Stuck is the oldest waiting run,** not the newest: with a daily schedule the newest is never 24 hours old.
 - **Only issues and comments by `github-actions[bot]` count;** anybody can write the marker on a public repo.
-- **A failed write makes the run red;** problems alone do not. Each call has 60 seconds and the whole watch 8 minutes, so a hanging run fails before the job is cancelled and can still be reported.
+- **A failed write makes the run red;** problems alone do not. Each call of the watch step has 60 seconds and the step 8 minutes, so a hanging run fails before the job is cancelled and can still be reported.
 - **`pull-requests: read`** is for the merge time of a new file; without it every slow merge gives a false "missed".
 - **The default branch name** appears once, in the "it landed on" text, as the spec's text has it.
 - **What it cannot see:** first that the watch itself never starts, a known limit; all fourteen points are in `docs/watch-scheduled.md`.

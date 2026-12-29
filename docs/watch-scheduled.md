@@ -79,7 +79,7 @@ A watch run that fails opens, or comments on, the issue `The scheduled-workflow 
 
 ## Schedules it understands
 
-Five fields (minute, hour, day of month, month, day of week) with `*`, numbers, lists, ranges, `*/n`, `a-b/n` and `a/n` (from `a` to the field's maximum), and the names `JAN` to `DEC` and `SUN` to `SAT` in any case. Weekdays are 0 to 6. When both day fields are something other than `*`, a time matches if either matches. `@daily` and the like are reported as unreadable.
+Five fields (minute, hour, day of month, month, day of week) with `*`, numbers, lists, ranges, `*/n`, `a-b/n` and `a/n` (from `a` to the field's maximum), and the names `JAN` to `DEC` and `SUN` to `SAT` in any case. Weekdays are 0 to 6. When neither day field starts with a star, a time matches if either matches; otherwise both must match (so a star with a step counts as a star, as in Vixie cron; GitHub does not document this case). `@daily` and the like are reported as unreadable.
 
 A `timezone` on a schedule entry is honoured; without one the schedule is in UTC. A time that a spring clock change skips is due at the first minute after the gap. A time that occurs twice in autumn is due at its first occurrence.
 

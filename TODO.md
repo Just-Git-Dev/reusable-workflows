@@ -309,8 +309,6 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
 ## Waiting / blocked
 
 **On a consumer (live proofs)**
-- [ ] Belongs elsewhere: infra-provisioning calls `watch-scheduled` once it is released (covers
-      `distribute-github-app-key.yml`, which has no notify job, and every "never started").
 - [ ] Fleet API 5xx standard (`logs.gofr_app_5xx`, v6.4.0; closed here 2026-12-08, see TODO-ARCHIVE):
       each consumer adopts it, with a positive control per GoFr version, waiting several minutes
       after the policy is created (DECISIONS "Fleet API 5xx alerting standard").
