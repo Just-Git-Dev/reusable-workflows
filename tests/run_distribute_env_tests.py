@@ -73,6 +73,7 @@ if [ "$1" = "secret" ] && [ "$2" = "set" ]; then
     if [ -f "$f" ]; then cp "$f" "$f.before"; else rm -f "$f.before"; fi
     echo "$READBACK_LAG" > "$f.lag"
   fi
+  [ -z "$READBACK_UNREADABLE" ] || touch "$f.unreadable"
   if [ -n "$HIDE_AFTER_WRITE" ]; then rm -f "$f"
   elif [ -z "$STALE_READBACK" ]; then echo "2026-01-02T00:00:00Z" > "$f"
   fi
@@ -103,6 +104,9 @@ if [ "$1" = "api" ]; then
       echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
     repos/*/*/actions/secrets/*)
       rest="${path#repos/*/}"; repo="${rest%%/actions/*}"; name="${rest##*/}"
+      if [ "$NET_FAIL" = "secret" ] || [ -f "$STUB_DIR/state/$repo/$name.unreadable" ]; then
+        echo "Get \"https://api.github.com/$path\": dial tcp: lookup api.github.com: no such host" >&2; exit 1
+      fi
       [ -z "$DENY_SECRET_READ" ] || fail 403 "Resource not accessible by integration"
       f="$STUB_DIR/state/$repo/$name"
       if [ -f "$f.lag" ] && [ "$(cat "$f.lag")" -gt 0 ]; then
@@ -114,6 +118,9 @@ if [ "$1" = "api" ]; then
     repos/*/*/*) ;;
     repos/*/*)
       repo="${path##*/}"
+      if [ "$NET_FAIL" = "repo" ]; then
+        echo "Get \"https://api.github.com/$path\": dial tcp: lookup api.github.com: no such host" >&2; exit 1
+      fi
       if [ -f "$STUB_DIR/repos.txt" ]; then
         state=$(awk -v r="$repo" '$1 == r { print $2 }' "$STUB_DIR/repos.txt")
       else
@@ -123,6 +130,7 @@ if [ "$1" = "api" ]; then
         private) answer '{"private":true,"archived":false}' ;;
         public) answer '{"private":false,"archived":false}' ;;
         archived) answer '{"private":true,"archived":true}' ;;
+        error) fail 500 "Server Error" ;;
         *) fail 404 "Not Found" ;;
       esac ;;
   esac
@@ -149,7 +157,7 @@ def step_body(name):
 def run_steps_full(mapping=MAPPING, sources=SOURCES, existing=("api/prod",), dry_run="false", only="",
                    fail_on="", only_repo="", source_value="", repo_state=None, already_set=None,
                    stale_readback=False, hide_after_write=False, readback_lag=0, deny_secret_read=False,
-                   fail_repo=""):
+                   fail_repo="", net_fail="", readback_unreadable=False):
     """Run the steps in order in one temp dir; return everything the stubs and the bodies recorded."""
     bodies = [step_body(n) for n in STEPS]
     with tempfile.TemporaryDirectory(dir=str(ROOT / ".scratch") if (ROOT / ".scratch").is_dir() else None) as d:
@@ -180,13 +188,15 @@ def run_steps_full(mapping=MAPPING, sources=SOURCES, existing=("api/prod",), dry
             "FAIL_REPO": fail_repo, "STALE_READBACK": "1" if stale_readback else "",
             "HIDE_AFTER_WRITE": "1" if hide_after_write else "", "READBACK_LAG": str(readback_lag),
             "DENY_SECRET_READ": "1" if deny_secret_read else "",
+            "NET_FAIL": net_fail, "READBACK_UNREADABLE": "1" if readback_unreadable else "",
             "GITHUB_REPOSITORY_OWNER": ORG, "GITHUB_OUTPUT": str(d / "out"), "GITHUB_STEP_SUMMARY": str(d / "summary"),
         })
         out, rc = "", 0
         for body in bodies:
             p = subprocess.run(["bash", "-eo", "pipefail", "-c", body], cwd=str(d), env=env,
-                               capture_output=True, text=True)
-            out += p.stdout + p.stderr
+                               capture_output=True)
+            # Not text mode: universal newlines would hide a CR left on a mask line.
+            out += p.stdout.decode() + p.stderr.decode()
             if p.returncode != 0:
                 rc = p.returncode
                 break
@@ -908,6 +918,83 @@ def mixed_mapping_writes_both_kinds_in_file_order():
     assert not [c for c in r["calls"] if "service-a" in c or "service-c" in c or "/api/" in c], r["calls"]
     sets = secret_sets(written(MIXED_MAPPING, only="LIB_READER_KEY")["calls"])
     assert len(sets) == 3 and not [c for c in sets if "--env" in c], sets
+
+
+# Errors that are not a 404, blank sources, and masking edges.
+
+UNREADABLE_REPO = "svc-404"
+UNREADABLE_MAPPING = mapping_of(repo_row(UNREADABLE_REPO))
+UNREADABLE_SET = {UNREADABLE_REPO + "/LIB_READER_KEY": OLD_TS}
+
+
+@case
+def a_network_error_on_a_repo_named_like_a_404_is_not_a_missing_repository():
+    r = stopped("::error::cannot read repository svc-404: ", mapping=UNREADABLE_MAPPING,
+                repo_state={UNREADABLE_REPO: "private"}, already_set=UNREADABLE_SET, net_fail="repo")
+    assert "missing or unreachable" not in r["out"], r["out"][-300:]
+
+
+@case
+def a_network_error_is_not_read_as_an_absent_secret():
+    stopped("::error::cannot read repository secret svc-404/LIB_READER_KEY: ", mapping=UNREADABLE_MAPPING,
+            repo_state={UNREADABLE_REPO: "private"}, already_set=UNREADABLE_SET, net_fail="secret")
+
+
+@case
+def a_server_error_on_the_repo_call_stops_the_run():
+    stopped("::error::cannot read repository service-b: ", repo_state=repo_states(b="error"))
+
+
+@case
+def a_read_back_that_cannot_read_prints_the_reason():
+    r = run_steps_full(mapping=REPO_MAPPING, sources=REPO_SOURCES, readback_unreadable=True)
+    part_way(r, "::error::cannot read back service-a/LIB_READER_KEY: Get ")
+    assert "no such host" in r["out"] and "not visible" not in r["out"], r["out"][-500:]
+    assert reads_after_each_write(r["calls"]) == [5], r["calls"]
+
+
+@case
+def a_blank_source_is_refused_for_a_repository_row():
+    for blank in (" ", " \n\t\n"):
+        refused(REPO_MAPPING, "empty or absent source value(s), nothing written: LIB_READER_KEY",
+                sources={"LIB_READER_KEY": blank})
+        refused(REPO_MAPPING, "empty or absent source value(s), nothing written: LIB_READER_KEY",
+                sources={}, source_value=blank)
+
+
+@case
+def a_blank_source_for_an_environment_row_behaves_as_before():
+    planned(MAPPING, sources=dict(SOURCES, R2_ACCESS_KEY_ID="    "))
+
+
+@case
+def the_last_line_is_masked_when_the_value_has_no_final_newline():
+    value = FAKE_KEY.rstrip("\n")
+    out = planned(sources={}, source_value=value)["out"]
+    assert "::add-mask::" + value.splitlines()[-1] in out.split("\n"), "last line not masked"
+
+
+@case
+def a_carriage_return_is_stripped_before_masking():
+    out = planned(sources={}, source_value=FAKE_KEY.replace("\n", "\r\n"))["out"]
+    lines = out.split("\n")
+    for line in key_lines():
+        assert "::add-mask::" + line in lines, "line not masked without its CR"
+
+
+@case
+def the_same_name_warning_ignores_case():
+    env_row = dict(MAPPING["distribute"][0], repo="Api", name="r2_Access_key_id")
+    r = planned(mapping_of(env_row, repo_row("API", name="R2_access_KEY_id")), existing=("Api/prod",))
+    assert len(lines_starting(r["out"], "::warning::Api: r2_Access_key_id is written")) == 1, r["out"][-400:]
+
+
+@case
+def environment_rows_count_as_written_in_a_mixed_run():
+    r = run_steps_full(mapping=MIXED_MAPPING, sources=REPO_SOURCES, fail_repo="service-b")
+    want = ("::error::not written (names only): service-b/(repository)/LIB_READER_KEY "
+            "service-c/(repository)/LIB_READER_KEY")
+    assert r["rc"] == 1 and want in r["out"].splitlines(), r["out"][-500:]
 
 
 def main():
