@@ -363,10 +363,12 @@ jobs:
           else
             first="Examined **${examined}** repo(s); **$(jq length plan.json)** plan entr(ies)."
           fi
+          missing=$(jq '[.[] | select(.action=="job-missing")] | length' plan.json)
           {
             echo "## repos-deploy-scope"
             echo
             echo "$first"
+            if [ "$missing" != "0" ]; then echo; echo "**${missing}** Cloud Run job(s) do not exist yet."; fi
             echo
             echo "| repo | action | details |"
             echo "|---|---|---|"
@@ -387,7 +389,7 @@ jobs:
           # k8s verb any more), a role/resource pair outside the allow-list, a member that is not a
           # service account, or a name of the wrong shape fails with nothing applied. The one
           # non-SA member is `public: true`'s exact shape: allUsers roles/run.invoker on a run.service.
-          bad=$(jq '[.[] | select(.action as $a | ["in-sync","skip","drift","unsupported","needs-jgd","unregistered-binding","create-service","add-resource-binding"] | index($a) | not)] | length' plan.json)
+          bad=$(jq '[.[] | select(.action as $a | ["in-sync","skip","drift","unsupported","needs-jgd","unregistered-binding","job-missing","create-service","add-resource-binding"] | index($a) | not)] | length' plan.json)
           [ "$bad" = "0" ] || { echo "::error::plan holds $bad action(s) outside the allow-list; nothing applied"; exit 1; }
           # An act-as line (iam.serviceAccount) and a caller line (roles/run.invoker for a service account) are
           # judged by owned.json below; this check does not let them through on its own.
@@ -397,6 +399,11 @@ jobs:
                   and ((.details.region // "") | test("\\A[a-z]+-[a-z]+[0-9]\\z"))
                   and ((.details.role=="roles/run.developer" and (.details.member | startswith("serviceAccount:")))
                        or (.details.role=="roles/run.invoker" and (.details.member=="allUsers" or (.details.member | startswith("serviceAccount:"))))))
+              or (.details.resource_type=="run.job"
+                  and (.details.resource | test("\\A[a-z]([-a-z0-9]{0,61}[a-z0-9])?\\z"))
+                  and ((.details.region // "") | test("\\A[a-z]+-[a-z]+[0-9]\\z"))
+                  and (.details.role=="roles/run.jobsExecutor" or .details.role=="roles/run.jobsExecutorWithOverrides")
+                  and (.details.member | startswith("serviceAccount:")))
               or (.details.resource_type=="artifactregistry.repository" and .details.role=="roles/artifactregistry.writer"
                   and (.details.member | startswith("serviceAccount:"))) | not)] | length' plan.json)
           [ "$badbind" = "0" ] || { echo "::error::refusing $badbind binding(s) outside the role/resource allow-list; nothing applied"; exit 1; }
@@ -412,8 +419,9 @@ jobs:
               and (.details.runtime_service_account | test("\\A[a-z][a-z0-9-]{4,28}[a-z0-9]\\z")) | not)] | length' plan.json)
           [ "$badsvc" = "0" ] || { echo "::error::refusing $badsvc create-service action(s) with a malformed name or region; nothing applied"; exit 1; }
           # The mode (owned.json carries `act_as`): an act-as line must be one the register asks for on an account
-          # that carries the marker, and a caller line for a service account one that the service's `invokers`
-          # lists. No file, `{}` or no key: such a line is never allowed. An unreadable file is an error, never "no file".
+          # that carries the marker, a caller line for a service account one that the service's `invokers`
+          # lists, and a Job's line exactly the role and member of `jobs`. No file, `{}` or no key: such a line is
+          # never allowed. An unreadable file is an error, never "no file".
           waits=0
           if [ -f owned.json ]; then
             jq -e 'type == "object"' owned.json >/dev/null || { echo "::error::owned.json is not a JSON object; nothing applied"; exit 1; }
@@ -422,14 +430,19 @@ jobs:
             echo '{}' > owned.json
           fi
           badown=$(jq --slurpfile own owned.json --arg proj "$PROJECT_ID" '[.[] | select(.action=="add-resource-binding") | .details as $d
-              | select($d.resource_type=="iam.serviceAccount" or ($d.resource_type=="run.service" and $d.role=="roles/run.invoker"
+              | select($d.resource_type=="iam.serviceAccount" or $d.resource_type=="run.job"
+                       or ($d.resource_type=="run.service" and $d.role=="roles/run.invoker"
                        and ($d.member | startswith("serviceAccount:"))))
               | select((if $d.resource_type=="iam.serviceAccount" then
                     $d.role=="roles/iam.serviceAccountUser" and ($d.resource | endswith("@" + $proj + ".iam.gserviceaccount.com"))
                     and ((($own[0].act_as // {})[$d.resource | split("@")[0]]) as $a
                          | $a != null and $a.marked == true and (($a.members // []) | index($d.member) != null))
+                  elif $d.resource_type=="run.job" then
+                    (($own[0].jobs // {})[$d.resource]) as $j
+                    | $j != null and $j.role==$d.role and $j.member==$d.member
                   else (((($own[0].invokers // {})[$d.resource]) // []) | index($d.member) != null) end) | not)] | length' plan.json)
-          [ "$badown" = "0" ] || { echo "::error::refusing $badown act-as or caller line(s) that the register does not ask for, or on an account without the marker; nothing applied"; exit 1; }
+          [ "$badown" = "0" ] || { echo "::error::refusing $badown act-as, caller or Job line(s) that the register does not ask for, or on an account without the marker; nothing applied"; exit 1; }
+          jq -r '.[] | select(.action=="job-missing") | "::notice::Cloud Run job \(.details.job) does not exist yet; its starter line is written by the next run after the first deploy"' plan.json
           [ "$writes" -gt 0 ] || exit 0
           # In the mode every write waits for a new account or grant (docs/repos-register.md 12.5): W1 an account
           # not found, W2 the member not known yet, W3 repo-admin may not act as <d>-run yet (a new service only).
@@ -487,6 +500,11 @@ jobs:
                         gcloud run services add-iam-policy-binding "$res" --region="$region" \
                         --member="$mem" --role="$role" --project="$PROJECT_ID" --quiet
                     fi ;;
+                  run.job)
+                    region=$(jq -r .region <<<"$d")
+                    wrap --for W2 --email "$memail" --member "$memail" -- \
+                      gcloud run jobs add-iam-policy-binding "$res" --region="$region" \
+                      --member="$mem" --role="$role" --project="$PROJECT_ID" --quiet ;;
                   artifactregistry.repository)
                     wrap --for W2 --email "$memail" --member "$memail" -- \
                       gcloud artifacts repositories add-iam-policy-binding "${res#*/}" --location="${res%%/*}" \

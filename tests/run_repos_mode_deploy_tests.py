@@ -454,7 +454,7 @@ def step_cases():
 
     def writes(r):
         return [c for c in r["calls"] if c[0] == "gcloud" or True]
-    refuse = "::error::refusing %d act-as or caller line(s) that the register does not ask for, or on an account without the marker; nothing applied"
+    refuse = "::error::refusing %d act-as, caller or Job line(s) that the register does not ask for, or on an account without the marker; nothing applied"
     r = ap([act_as, create, dev, inv], owned)
     kinds = [" ".join(c[1:4]) for c in r["calls"]]
     check("16 apply: act-as line, deploy, bindings run in plan order", r["rc"] == 0 and kinds == [
@@ -699,7 +699,96 @@ def job_fetch_cases():
           and "Cloud Run job" not in r["out"], (r["rc"], r["out"][-300:]))
 
 
+def job_line(role=EXEC_OVER, member=STARTER_M, rtype="run.job"):
+    return {"feature": "deploy-scope", "repo": PAY, "action": "add-resource-binding", "details": {
+        "resource_type": rtype, "resource": JOB, "region": "europe-west1", "role": role, "member": member}}
+
+
+def job_state(job=True):
+    """The service side is finished; the Job is live with no line, its starter has none."""
+    s = finished()
+    s["service_accounts"][STARTER] = {"exists": True, "description": MK + "x", "iam": []}
+    if job:
+        s["cloud_run_jobs"] = {JOB: {"service_account": f"payments-api-run@{DOM}", "iam": []}}
+    else:
+        s["cloud_run_jobs"] = {}
+    return s
+
+
+def job_apply_cases():
+    wf = Workflow()
+    r = wf.run(PLAN, files={"repos.yaml": job_reg(), "state.json": job_state()})
+    files = {n: r["files"].get(n, "") for n in ("plan.json", "owned.json", "public.json")}
+    owned = json.loads(files["owned.json"] or "{}")
+    r = wf.run(APPLY, files=files)
+    act_as = [["iam", "service-accounts", "add-iam-policy-binding", f"{STARTER}@{DOM}", f"--member={who}", f"--role={SAU}",
+               f"--project={PROJECT}", "--quiet"] for who in (SH_M, m("payments-api-run"))]
+    bound = ["run", "jobs", "add-iam-policy-binding", JOB, "--region=europe-west1", f"--member={STARTER_M}",
+             f"--role={EXEC_OVER}", f"--project={PROJECT}", "--quiet"]
+    check("job-apply-writes-both-lines-in-order: the act-as lines on the starter, then the line on the Job",
+          r["rc"] == 0 and [c[1:] for c in r["calls"]] == act_as + [bound], (r["rc"], r["calls"], r["out"][-300:]))
+
+    def ap(plan_, own=owned):
+        f = {"plan.json": json.dumps(plan_), "public.json": "[]"}
+        if own is not None:
+            f["owned.json"] = json.dumps(own)
+        return wf.run(APPLY, files=f)
+    refuse = ("::error::refusing 1 act-as, caller or Job line(s) that the register does not ask for, or on an account "
+              "without the marker; nothing applied")
+    other_job = job_line()
+    other_job["details"]["resource"] = "other-job"
+    for label, plan_, own in (("another member", [job_line(member=m("intruder"))], owned),
+                              ("another role", [job_line(EXEC)], owned), ("another Job", [other_job], owned),
+                              ("owned.json without jobs", [job_line()], {"act_as": {}, "invokers": {}}),
+                              ("no owned.json", [job_line()], None)):
+        r = ap(plan_, own)
+        check(f"job-apply-refuses-a-line-the-register-does-not-ask-for: {label}",
+              r["rc"] == 1 and refuse in r["out"] and not r["calls"], (r["rc"], r["out"][-300:], r["calls"]))
+    badbind = "::error::refusing 1 binding(s) outside the role/resource allow-list; nothing applied"
+    bad_region, bad_name = job_line(), job_line()
+    bad_region["details"]["region"] = "--all"
+    bad_name["details"]["resource"] = "--all"
+    for label, line_ in (("roles/run.developer", job_line("roles/run.developer")), ("allUsers", job_line(member="allUsers")),
+                         ("a malformed region", bad_region), ("a malformed name", bad_name)):
+        r = ap([line_])
+        check(f"job-apply-refuses-a-role-outside-the-allow-list: {label}",
+              r["rc"] == 1 and badbind in r["out"] and not r["calls"], (r["rc"], r["out"][-300:], r["calls"]))
+
+    missing = {"feature": "deploy-scope", "repo": PAY, "action": "job-missing",
+               "details": {"job": JOB, "region": "europe-west1", "reason": "r"}}
+    notice = (f"::notice::Cloud Run job {JOB} does not exist yet; its starter line is written by the next run after "
+              "the first deploy")
+    r = ap([missing])
+    check("job-missing writes nothing and prints one notice line", r["rc"] == 0 and not r["calls"]
+          and [l for l in r["out"].splitlines() if l.startswith("::notice")] == [notice], (r["rc"], r["out"][-300:]))
+    for ro in ("false", "true"):
+        r = wf.run(REPORT, files={"plan.json": json.dumps([missing])}, env={"REPORT_ONLY": ro})
+        check(f"Report (report_only={ro}) names the number of missing Jobs",
+              r["rc"] == 0 and "**1** Cloud Run job(s) do not exist yet." in r["summary"], (r["rc"], r["summary"]))
+
+    def report_only(stubs):
+        files, calls = {"repos.yaml": job_reg()}, []
+        for step in (FETCH, PLAN, REPORT, LAST):
+            r = wf.run(step, files=files, live=JOB_LIVE, stubs=stubs, env={"REPORT_ONLY": "true"})
+            calls += r["calls"]
+            files.update({n: v for n, v in r["files"].items() if n.endswith(".json") or n == "repos.yaml"})
+            if r["rc"] != 0:
+                break
+        writes = [c for c in calls if any(a.startswith("add-") or a == "deploy" for a in c)]
+        return step, r, writes, json.loads(files.get("plan.json") or "[]")
+
+    step, r, writes, _ = report_only(synced_stubs(job_extra=[pol("roles/run.invoker", m("someone-else"))]))
+    check("job-report-only-fails-on-an-extra-line: no write call, the last step exits 1 and names 1 extra",
+          step == LAST and r["rc"] == 1 and "0 difference(s), 1 extra" in r["out"] and not writes,
+          (step, r["rc"], r["out"][-300:], writes))
+    step, r, writes, plan_ = report_only(synced_stubs(job=False))
+    check("job-report-only-passes-when-the-job-is-missing: exit 0",
+          step == LAST and r["rc"] == 0 and not writes and any(a["action"] == "job-missing" for a in plan_),
+          (step, r["rc"], r["out"][-300:], plan_))
+
+
 def main():
+    job_apply_cases()
     job_fetch_cases()
     planner_cases()
     m1_cases()
