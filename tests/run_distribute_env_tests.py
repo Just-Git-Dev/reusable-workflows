@@ -676,6 +676,69 @@ def empty_or_placeholder_source_value_is_refused_like_any_source():
             sources={}, source_value="changeme")
 
 
+# Pass 1: every repository target is checked before any write.
+
+P1 = "::error::missing or unreachable repository %s: the token cannot see it (does it exist, is the App installed on it?)"
+P2 = ("::error::public repository %s: a repository secret is refused there; "
+      "see docs/distribute-env-secrets.md#repository-secrets")
+P3 = "::error::archived repository %s: its secrets cannot be written"
+
+
+def repo_states(**states):
+    """service-a, -b and -c, private unless named; None leaves the repo out (the stub answers 404)."""
+    repos = dict({"a": "private", "b": "private", "c": "private"}, **states)
+    return {"service-" + k: v for k, v in repos.items() if v is not None}
+
+
+def stopped(text, mapping=REPO_MAPPING, **kwargs):
+    r = run_steps_full(mapping=mapping, sources=REPO_SOURCES, **kwargs)
+    assert r["rc"] == 1 and text in r["out"], "expected %r: rc=%d out=%s" % (text, r["rc"], r["out"][-300:])
+    assert secret_sets(r["calls"]) == [], r["calls"]
+    return r
+
+
+@case
+def missing_repository_is_listed_and_nothing_is_written():
+    stopped(P1 % "service-b", repo_state=repo_states(b=None))
+
+
+@case
+def public_repository_is_refused_before_any_write():
+    for dry_run in ("false", "true"):
+        stopped(P2 % "service-b", repo_state=repo_states(b="public"), dry_run=dry_run)
+
+
+@case
+def archived_repository_is_refused_before_any_write():
+    stopped(P3 % "service-c", repo_state=repo_states(c="archived"))
+
+
+@case
+def several_bad_repositories_are_all_listed():
+    r = stopped(P2 % "service-a", repo_state=repo_states(a="public", b=None, c="archived"))
+    for line in (P2 % "service-a", P1 % "service-b", P3 % "service-c"):
+        assert r["out"].splitlines().count(line) == 1, r["out"][-500:]
+
+
+@case
+def secret_call_is_skipped_for_a_repo_that_failed_its_check():
+    r = run_steps_full(mapping=REPO_MAPPING, sources=REPO_SOURCES, dry_run="true",
+                       repo_state=repo_states(b=None, c="public"))
+    calls = r["calls"]
+    assert not [c for c in calls if "service-b/actions/secrets" in c or "service-c/actions/secrets" in c], calls
+    assert len([c for c in calls if "service-a/actions/secrets/LIB_READER_KEY" in c]) == 1, calls
+
+
+@case
+def unreadable_repository_secret_stops_the_run():
+    stopped("cannot read repository secret service-a/LIB_READER_KEY", deny_secret_read=True)
+
+
+@case
+def mixed_mapping_with_a_public_repository_writes_nothing():
+    stopped(P2 % "service-a", mapping=MIXED_MAPPING, repo_state=repo_states(a="public"))
+
+
 def main():
     failed = 0
     for fn in CASES:
