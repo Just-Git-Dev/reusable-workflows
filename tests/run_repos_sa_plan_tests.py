@@ -469,6 +469,24 @@ def fixture_checks():
           "%d cases, %s" % (len(cases), sorted(seen)))
 
 
+def outside_mode_checks():
+    """A register without the mode never strips the marker from a live account."""
+    reg = register([entry("payments-api-deployer"), entry("ledger-api-deployer")])
+    marked = state(live("payments-api-deployer", MK + DESC), live("ledger-api-deployer"))
+    msg = ("error: payments-api-deployer: the live account is marked [project-owned] but the register does not set "
+           "defaults.accounts: project-owned: F6 does not remove the marker. Set the key, or have the "
+           "access-provisioning side withdraw the hand-over")
+    for how, r, extra in (("enforce", reg, ()), ("report", dict(reg, defaults={"mode": "report"}), ()),
+                          ("report-only", reg, ("--report-only",))):
+        with tempfile.TemporaryDirectory() as t:
+            rc, out, err = run(r, marked, t, extra=extra)
+        check("marked-deployer-outside-the-mode-refused (%s)" % how, rc == 1 and out == "" and err.strip() == msg,
+              "rc=%d out=%r err=%r" % (rc, out[:120], err[:200]))
+    expect("unmarked-deployer-outside-the-mode-unchanged", reg,
+           state(live("payments-api-deployer", "old text"), live("ledger-api-deployer")),
+           [update("payments-api-deployer", "description", "old text", DESC), insync()])
+
+
 def main():
     N = "payments-api-deployer"
 
@@ -638,6 +656,7 @@ def main():
     tester_checks()
     starter_checks()
     fixture_checks()
+    outside_mode_checks()
 
     print("repos_sa_plan: %d checks, %d failed" % (COUNT[0], len(FAILURES)))
     for f in FAILURES:

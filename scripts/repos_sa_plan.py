@@ -138,6 +138,17 @@ def main(argv=None):
         return 1
 
     live = {s.get("name"): s for s in state.get("service_accounts") or []}
+    if not on:
+        # outside the mode the wanted description has no marker: planning it would undo a hand-over
+        for name, *_ in entries:
+            if name in live and repos_protected.is_marked(live[name].get("description")):
+                errors.append((name, "the live account is marked [project-owned] but the register does not set "
+                                     "defaults.accounts: project-owned: F6 does not remove the marker. Set the key, "
+                                     "or have the access-provisioning side withdraw the hand-over"))
+        if errors:
+            for who, why in dict.fromkeys(errors):
+                print("error: %s: %s" % (who, why), file=sys.stderr)
+            return 1
     if on:
         # F6 never adopts an account: a registered name held by an unmarked one refuses the whole run
         for name in [e[0] for e in entries] + [t["name"] for t in derived + starters]:   # a retired tester too
