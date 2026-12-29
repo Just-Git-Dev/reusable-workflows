@@ -147,7 +147,7 @@ def step_body(name):
 
 
 def run_steps_full(mapping=MAPPING, sources=SOURCES, existing=("api/prod",), dry_run="false", only="",
-                   fail_on="", only_repo="", source_value="", repo_state=None, repo_secrets=None,
+                   fail_on="", only_repo="", source_value="", repo_state=None, already_set=None,
                    stale_readback=False, hide_after_write=False, readback_lag=0, deny_secret_read=False,
                    fail_repo=""):
     """Run the steps in order in one temp dir; return everything the stubs and the bodies recorded."""
@@ -165,7 +165,7 @@ def run_steps_full(mapping=MAPPING, sources=SOURCES, existing=("api/prod",), dry
         (stub / "existing-envs.txt").write_text("".join(e + "\n" for e in existing))
         if repo_state is not None:
             (stub / "repos.txt").write_text("".join("%s %s\n" % kv for kv in repo_state.items()))
-        for key, updated_at in (repo_secrets or {}).items():
+        for key, updated_at in (already_set or {}).items():
             path = stub / "state" / key
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(updated_at + "\n")
@@ -791,7 +791,7 @@ def reads_after_each_write(calls):
 
 @case
 def dry_run_shows_create_or_overwrite_with_the_old_date():
-    r = planned(repo_secrets=HAS_OLD)
+    r = planned(already_set=HAS_OLD)
     out = r["out"].splitlines()
     assert ("would overwrite LIB_READER_KEY in %s/service-a as a repository secret, last updated %s "
             "(from LIB_READER_KEY)" % (ORG, OLD_TS)) in out, r["out"][-500:]
@@ -804,7 +804,7 @@ def dry_run_shows_create_or_overwrite_with_the_old_date():
 
 @case
 def repository_secret_is_written_without_env_and_read_back():
-    r = written(repo_secrets=HAS_OLD)
+    r = written(already_set=HAS_OLD)
     assert secret_sets(r["calls"]) == [repo_set(x) for x in SERVICES], r["calls"]
     assert reads_after_each_write(r["calls"]) == [1, 1, 1], r["calls"]
     assert r["sleeps"] == [], r["sleeps"]
@@ -844,7 +844,7 @@ def part_way(r, text):
 
 @case
 def read_back_with_an_unmoved_date_fails_after_five_reads():
-    r = run_steps_full(mapping=REPO_MAPPING, sources=REPO_SOURCES, repo_secrets=HAS_OLD, stale_readback=True)
+    r = run_steps_full(mapping=REPO_MAPPING, sources=REPO_SOURCES, already_set=HAS_OLD, stale_readback=True)
     part_way(r, "::error::read-back failed for service-a/LIB_READER_KEY: updated_at did not move (%s)" % OLD_TS)
     assert secret_sets(r["calls"]) == [repo_set("service-a")], r["calls"]
     assert reads_after_each_write(r["calls"]) == [5], r["calls"]
@@ -876,7 +876,7 @@ def a_failed_write_lists_written_and_not_written_targets():
 
 @case
 def rerun_after_a_partial_failure_completes():
-    r = written(repo_secrets={"service-a/LIB_READER_KEY": "2026-01-01T00:00:00Z"})
+    r = written(already_set={"service-a/LIB_READER_KEY": "2026-01-01T00:00:00Z"})
     assert len(secret_sets(r["calls"])) == 3, r["calls"]
     for repo, how in (("service-a", "overwritten"), ("service-b", "created"), ("service-c", "created")):
         assert "/%s as a repository secret (%s," % (repo, how) in r["out"], r["out"][-500:]
