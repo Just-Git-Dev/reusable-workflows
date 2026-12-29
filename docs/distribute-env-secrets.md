@@ -6,7 +6,7 @@ Runs in the project repo (`<org>/project`) only. It never creates a repo or an e
 prints a value, and fails loudly on an empty source or a missing target.
 
 ```yaml
-uses: Just-Git-Dev/reusable-workflows/.github/workflows/distribute-env-secrets.yml@v8.8.2
+uses: Just-Git-Dev/reusable-workflows/.github/workflows/distribute-env-secrets.yml@v8.9.0
 ```
 
 ## When to use it, and when not
@@ -200,7 +200,7 @@ permissions:
 
 jobs:
   distribute:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/distribute-env-secrets.yml@v8.8.2
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/distribute-env-secrets.yml@v8.9.0
     with:
       client_id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       dry_run: ${{ inputs.dry_run }}
@@ -210,8 +210,7 @@ jobs:
 ```
 
 A second caller, for repository rows whose source is held only in an Environment. `only_repo` and
-`source_value` need the first release after v8.8.2 (not released yet): the tag in this snippet has
-neither. Its mapping file, `.github/distribute-repository-secrets.yaml`, holds repository rows with
+`source_value` need v8.9.0 or later. Its mapping file, `.github/distribute-repository-secrets.yaml`, holds repository rows with
 one source:
 
 ```yaml
@@ -233,7 +232,7 @@ permissions:
 
 jobs:
   distribute:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/distribute-env-secrets.yml@v8.8.2
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/distribute-env-secrets.yml@v8.9.0
     with:
       mapping_file: .github/distribute-repository-secrets.yaml
       environment: secrets-writer

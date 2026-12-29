@@ -46,7 +46,7 @@ service-account key.
 
 ## Cloud Run Jobs
 
-> Added in v8.9.0 (not released yet). Only in the mode `accounts: project-owned`. Nothing here has
+> Added in v8.9.0. Only in the mode `accounts: project-owned`. Nothing here has
 > been run against a real project. Keys, rules and plan shapes:
 > [repos-register.md §15](repos-register.md#15-cloud-run-jobs-cloud_run_job).
 
@@ -112,7 +112,7 @@ The project's `repo-admin` role must hold `run.jobs.get`, `run.jobs.getIamPolicy
 > [repos-register.md §12](repos-register.md#12-the-opt-in-mode-accounts-project-owned).
 
 F7 is the only writer of two more things: who may act as `<d>-run`, and which accounts may call the
-service. Added in v8.9.0 (not released yet): it also writes the lines of a
+service. Added in v8.9.0: it also writes the lines of a
 [Cloud Run Job's starter](#cloud-run-jobs). It never emits `needs-jgd` and never waits for an access-side change.
 
 **Checks before any plan** (exit `1`, no plan, nothing written, in both modes):
@@ -180,7 +180,7 @@ nothing is applied:
 `::error::refusing <n> act-as, caller or Job line(s) that the register does not ask for, or on an account without the marker; nothing applied`.
 No file, `{}`, or a missing key means such a line is never allowed. All of today's checks stay.
 
-Added in v8.9.0 (not released yet): `owned.json` also holds the starter under `act_as`, and
+Added in v8.9.0: `owned.json` also holds the starter under `act_as`, and
 `jobs.<job>` with the one `role`, `member` and `region`. A `run.job` line must have exactly those.
 The role must be `roles/run.jobsExecutor` or `roles/run.jobsExecutorWithOverrides`, for a
 `serviceAccount:` member.
@@ -238,7 +238,7 @@ it. It is built, with its own tests, the day a project moves to GKE.
 
 ## What it reads
 
-Added in v8.9.0 (not released yet): for a `cloud_run_job` entry, also `gcloud run jobs describe` and
+Added in v8.9.0: for a `cloud_run_job` entry, also `gcloud run jobs describe` and
 `gcloud run jobs get-iam-policy`, and the starter's account policy ([Cloud Run Jobs](#cloud-run-jobs)).
 
 Only these read calls, all resource-level: `gcloud run services describe` and `get-iam-policy`
@@ -263,7 +263,7 @@ The planner validates the register against `schemas/repos.v1.json` (the same che
 plans: a service name, region, repository or SA name of the wrong shape, or any such value
 starting with `-` (for example `--ingress=all`), is an error and nothing is planned or applied. The
 Apply step then re-checks the whole plan again before its first write (allowed verbs, the three
-role/resource pairs (added in v8.9.0, not released yet: and the two `run.job` roles), a `serviceAccount:` member, name and region shapes).
+role/resource pairs (added in v8.9.0: and the two `run.job` roles), a `serviceAccount:` member, name and region shapes).
 
 ## Caller example
 

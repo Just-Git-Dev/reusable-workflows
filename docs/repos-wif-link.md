@@ -30,8 +30,7 @@ identity that creates SAs and sets IAM. The old `protected_service_accounts` inp
 (owner ruling 2026-10-20). The rule is a mistake-guard; the exact audit on the access-provisioning side detects a breach.
 
 The workflow never removes a binding (two exceptions: a
-[test sign-in account's own sign-in line](#test-sign-in-accounts), and, added in v8.8.0 (not released
-yet), a [paired deployer's old line](#a-deployers-one-environment) in a run with `prune: true`), grants any other role, creates a service account (a missing
+[test sign-in account's own sign-in line](#test-sign-in-accounts), and, added in v8.8.0, a [paired deployer's old line](#a-deployers-one-environment) in a run with `prune: true`), grants any other role, creates a service account (a missing
 SA is an error; use [F6](repos-service-accounts.md)), or touches the pool or provider.
 
 ## In the mode `accounts: project-owned`

@@ -178,7 +178,7 @@ concurrency:
 
 jobs:
   rotate:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/rotate-signing-keypair.yml@v8.8.2
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/rotate-signing-keypair.yml@v8.9.0
     with:
       gcp_project: my-gcp-project
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}

@@ -108,11 +108,11 @@ a pure planner. Contract: [repos-register](docs/repos-register.md).
 | [`repos-create.yml`](docs/repos-create.md) | F2: create `status: new` repos that are missing; rename only via `rename_from`. Report or enforce |
 | [`repos-settings.yml`](docs/repos-settings.md) | F3: description, visibility (never public), default branch and settings against live. Report or enforce |
 | [`repos-variables.yml`](docs/repos-variables.md) | F4: the listed NON-secret repository variables. Never deletes one. Report or enforce |
-| [`repos-wif-link.yml`](docs/repos-wif-link.md) | F5: link each repo's deployer SA to the WIF pool for that whole repo, and each test sign-in account (`test_signin`, v8.5.0) to one repo and Environment. With an `environment` key (v8.8.0, not released yet) a deployer is linked to one Environment instead of the whole repo. Report or enforce |
+| [`repos-wif-link.yml`](docs/repos-wif-link.md) | F5: link each repo's deployer SA to the WIF pool for that whole repo, and each test sign-in account (`test_signin`, v8.5.0) to one repo and Environment. With an `environment` key (v8.8.0) a deployer is linked to one Environment instead of the whole repo. Report or enforce |
 | [`repos-service-accounts.yml`](docs/repos-service-accounts.md) | F6: create the registered service accounts that are missing. Never deletes one, never creates a key. Report or enforce |
-| [`repos-deploy-scope.yml`](docs/repos-deploy-scope.md) | F7: each repo may deploy only its own service (resource-level IAM). With a `cloud_run_job` entry (v8.9.0, not released yet) it also writes who may start that Cloud Run Job. Report or enforce |
+| [`repos-deploy-scope.yml`](docs/repos-deploy-scope.md) | F7: each repo may deploy only its own service (resource-level IAM). With a `cloud_run_job` entry (v8.9.0) it also writes who may start that Cloud Run Job. Report or enforce |
 | [`repos-secrets.yml`](docs/repos-secrets.md) | F8: one `<service>-env` secret per service, its whole IAM policy written here only (runtime reads, own deployer syncs, and with `test_signin` the tester reads). Report or enforce, prune opt-in |
-| [`repos-environments`](docs/repos-environments.md) | F9 (v4.0.0): GitHub environments per repo declared in `repos.yaml` (branch rules, never deletes). `main_only` (v8.8.0, not released yet) keeps an environment to the default branch; `report_only` (same version) reads the live rules and the `writers` list and fails on a finding |
+| [`repos-environments`](docs/repos-environments.md) | F9 (v4.0.0): GitHub environments per repo declared in `repos.yaml` (branch rules, never deletes). `main_only` (v8.8.0) keeps an environment to the default branch; `report_only` (same version) reads the live rules and the `writers` list and fails on a finding |
 | [`distribute-env-secrets`](docs/distribute-env-secrets.md) | v4.0.0: copy a project-repo secret into the environment of service repos. From v6.0.0 auth is the App (`client_id` + `app_key`) **or** a `github-token` secret, never both; a row with `scope: repository` writes a repository secret instead (explicit, per row) |
 | [`deploy-env-lint`](docs/deploy-env-lint.md) | v4.0.0: lint `deploy/env.<stage>.yaml` and `deploy/secret-keys.txt` before deploy |
 | [`env-up.yml`](docs/env-up.md) | Bring one environment up in one call: a read-only doctor that stops at the first missing prerequisite with its fix, then F9 → F6 → F5 → F7 → F8 → domain mappings → Turnstile. Safe to re-run; writes nothing on a finished environment |
@@ -165,7 +165,7 @@ permissions:
 
 jobs:
   ci:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v8.8.2
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v8.9.0
     with:
       go_version_file: go.mod
       coverage_threshold: 50
@@ -183,7 +183,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.8.2
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.9.0
     with:
       gcp_project: my-project
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}
