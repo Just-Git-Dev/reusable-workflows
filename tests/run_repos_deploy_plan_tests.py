@@ -950,6 +950,9 @@ def job_owned_state():
         "jobs": {JOB: {"role": EXEC_OVER, "member": member(STARTER), "region": "europe-west1"}}}
     assert owned(job_register(starter=False)) == {"act_as": {"payments-api-run": service}, "invokers": {}, "jobs": {}}
     assert owned(job_register(job=False)) == {"act_as": {"payments-api-run": service}, "invokers": {}}
+    elsewhere = job_register()
+    elsewhere["repos"][0]["deploys"][1]["region"] = "us-central1"
+    assert owned(elsewhere)["jobs"][JOB]["region"] == "us-central1"
 
 
 @case

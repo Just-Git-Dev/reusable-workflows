@@ -76,8 +76,11 @@ def reason(kind, email, last_text):
         return "the member is not known yet"
     if "may not exist" in (last_text or "").lower():
         return "the account is not found (has F6 created it?), or repo-admin lacks the permission for this call"
-    if email.split("@")[0].endswith(("-run", "-deployer", "-tester", "-invoker")):     # F6 creates these
+    if email.split("@")[0].endswith(("-run", "-deployer", "-tester")):     # F6 creates these
         return "the account is not found (has F6 created it?)"
+    if email.split("@")[0].endswith("-invoker"):        # a derived starter, or a shared account of that name
+        return ("the account is not found (a job's own starter: has F6 created it? a shared account: the "
+                "access-provisioning side declares it)")
     return "the account is not found (the access-provisioning side declares it)"
 
 

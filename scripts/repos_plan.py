@@ -391,7 +391,7 @@ def _signin_errors(reg, signins):
 
 
 def _job_errors(reg, entries, deployables, sa_names):
-    """Rules J2-J9 over the `cloud_run_job` entries, one rule after the other (J1 goes with rule 2)."""
+    """Rules J2-J12 over the `cloud_run_job` entries, one rule after the other (J1 goes with rule 2)."""
     errs = []
     jobs = [(who, i, dep, dep["cloud_run_job"]) for who, i, dep in entries if "cloud_run_job" in dep]
     named = []                                  # the entries whose Job name passed J2
@@ -450,13 +450,16 @@ def _job_errors(reg, entries, deployables, sa_names):
                     for key in dep if key in SERVICE_ENTRY_KEYS)
         if "gke" in dep:                                                                    # J11
             errs.append(err(who, f"deploys[{i}].gke belongs to a gke entry"))
-        if not isinstance(dep.get("region"), str) or not dep["region"]:                     # J12
+        region = dep.get("region")                                                          # J12
+        if not isinstance(region, str) or not region:
             errs.append(err(who, f"deploys[{i}].cloud_run_job {job} needs region"))
+        elif not REGION_RE.fullmatch(region):                       # it reaches gcloud as an argument
+            errs.append(err(who, f"deploys[{i}].region must look like europe-west1"))
     return errs
 
 
 def validate_accounts_mode(reg):
-    """Rules 1-20 of docs/repos-register.md section 12.2, the Job rules J1-J9 and E1-E4 of section 14.2. Raises PlanError listing every broken rule, in the
+    """Rules 1-20 of docs/repos-register.md section 12.2, the Job rules J1-J12 and E1-E4 of section 14.2. Raises PlanError listing every broken rule, in the
     table's order and, within a rule, in register order. A part with the wrong shape is skipped here."""
     if not isinstance(reg, dict):
         return
@@ -544,6 +547,8 @@ def validate_accounts_mode(reg):
         for name in listed if isinstance(listed, list) else []:
             if isinstance(name, str) and name.endswith("-tester"):
                 errs.append(err(r["name"], _listed_tester(name)))
+    starters = {f"{dep['cloud_run_job']}-invoker" for _who, _i, dep in entries   # this register's own, not any -invoker
+                if isinstance(dep.get("cloud_run_job"), str)}
     for who, i, dep, keys in keyed:                                             # rule 18
         for k in keys:
             if (who, i, k) in passed:
@@ -551,7 +556,7 @@ def validate_accounts_mode(reg):
                     if name.endswith("-tester"):
                         errs.append(err(who, f"deploys[{i}].{k} holds {name}: a test sign-in account reads one "
                                              "secret and nothing else"))
-                    elif name.endswith("-invoker"):
+                    elif name in starters:
                         errs.append(err(who, f"deploys[{i}].{k} holds {name}: a starter account starts one Cloud Run "
                                              "job and nothing else"))
     first = {}                                                                  # rule 19
@@ -570,7 +575,7 @@ def validate_accounts_mode(reg):
             if broken:
                 errs.append(err(r["name"], f"writers holds {_json(bad)}: want a list of unique GitHub logins and "
                                            "<org>/<team-slug> teams"))
-    errs.extend(_job_errors(reg, entries, deployables, sa_names))               # J2-J9
+    errs.extend(_job_errors(reg, entries, deployables, sa_names))               # J2-J12
     if errs:
         raise PlanError(errs)
 

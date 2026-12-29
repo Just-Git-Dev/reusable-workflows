@@ -1879,7 +1879,7 @@ def owned_names_hold_the_starter():
 
 @case
 def rule18_starter_is_no_deploy_account():
-    r = mode_reg()
+    r = job_reg()
     r["repos"][0]["deploys"][0]["also_deployed_by"] = ["nightly-sweep-invoker"]
     job_refused(r, "payments-api: deploys[0].also_deployed_by holds nightly-sweep-invoker: a starter account starts one "
                    "Cloud Run job and nothing else")
@@ -1887,10 +1887,19 @@ def rule18_starter_is_no_deploy_account():
 
 @case
 def rule18_starter_is_no_caller():
-    r = mode_reg()
+    r = job_reg()
     r["repos"][1]["deploys"][0]["invokers"] = ["nightly-sweep-invoker"]
     job_refused(r, "ledger-worker: deploys[0].invokers holds nightly-sweep-invoker: a starter account starts one "
                    "Cloud Run job and nothing else")
+
+
+@case
+def rule18_shared_invoker_name_passes():
+    for register in (mode_reg(), job_reg()):            # no job entry, and another job's
+        register["repos"][0]["deploys"][0]["also_deployed_by"] = ["scheduler-invoker"]
+        register["repos"][1]["deploys"][0]["invokers"] = ["scheduler-invoker"]
+        assert mode_errors(register) == []
+        plan("register", register)
 
 
 @case
@@ -1910,14 +1919,21 @@ def job_entry_misspelt_key_refused():
 
 
 @case
-def job_J10_gke_refused():
+def job_J11_gke_refused():
     gke = {"cluster": "europe-west1/main", "namespace": "apps", "workload": "nightly-sweep"}
     job_refused(job_reg(job_entry(gke=gke)), "payments-api: deploys[1].gke belongs to a gke entry")
 
 
 @case
-def job_J11_region_needed():
+def job_J12_region_needed():
     job_refused(job_reg(job_entry(region=None)), "payments-api: deploys[1].cloud_run_job nightly-sweep needs region")
+
+
+@case
+def job_J12_region_shape():
+    for bad in ("--flags-file=x", "europe-west1 ", "Europe-West1", "europe"):
+        assert mode_errors(job_reg(job_entry(region=bad))) == [
+            "error: payments-api: deploys[1].region must look like europe-west1"], bad
 
 
 # ---------------------------------------------------------------- runner
