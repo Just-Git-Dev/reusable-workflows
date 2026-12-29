@@ -56,6 +56,17 @@ elif [ "$k" = "run services describe" ]; then
   if [ -f "$STUB_DIR/svc-$4.json" ]; then echo '{}'; else echo "ERROR: Cannot find service [$4]" >&2; exit 1; fi
 elif [ "$k" = "run services get-iam-policy" ]; then
   if [ -f "$STUB_DIR/svcpol-$4.json" ]; then cat "$STUB_DIR/svcpol-$4.json"; else echo '{"etag": "e"}'; fi
+elif [ "$k" = "run jobs describe" ]; then
+  [ -n "${JOB_DENIED:-}" ] && { echo "ERROR: (gcloud.run.jobs.describe) PERMISSION_DENIED: Permission 'run.jobs.get' denied" >&2; exit 1; }
+  [ -n "${JOB_ERR:-}" ] && { echo "$JOB_ERR" >&2; exit 1; }
+  if [ -f "$STUB_DIR/job-$4.json" ]; then cat "$STUB_DIR/job-$4.json"; else echo "ERROR: (gcloud.run.jobs.describe) Cannot find job [$4]" >&2; exit 1; fi
+elif [ "$k" = "run jobs add-iam-policy-binding" ]; then
+  n=$(cat "$STUB_DIR/jobbind.count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STUB_DIR/jobbind.count"
+  if [ "$n" -le "${JOB_BIND_FAIL_N:-0}" ]; then
+    echo "ERROR: Service account nightly-sweep-invoker@example-proj.iam.gserviceaccount.com does not exist." >&2; exit 1
+  fi
+elif [ "$k" = "run jobs get-iam-policy" ]; then
+  if [ -f "$STUB_DIR/jobpol-$4.json" ]; then cat "$STUB_DIR/jobpol-$4.json"; else echo '{"etag": "e"}'; fi
 elif [ "$k" = "artifacts repositories get-iam-policy" ]; then
   if [ -f "$STUB_DIR/gar-$4.json" ]; then cat "$STUB_DIR/gar-$4.json"; else echo '{"etag": "e"}'; fi
 elif [ "$1 $2" = "run deploy" ]; then
@@ -449,7 +460,7 @@ def step_cases():
 
     def writes(r):
         return [c for c in r["calls"] if c[0] == "gcloud" or True]
-    refuse = "::error::refusing %d act-as or caller line(s) that the register does not ask for, or on an account without the marker; nothing applied"
+    refuse = "::error::refusing %d act-as, caller or Job line(s) that the register does not ask for, or on an account without the marker; nothing applied"
     r = ap([act_as, create, dev, inv], owned)
     kinds = [" ".join(c[1:4]) for c in r["calls"]]
     check("16 apply: act-as line, deploy, bindings run in plan order", r["rc"] == 0 and kinds == [
@@ -585,7 +596,224 @@ def s5_cases():
           and not any(a["action"] == "drift" and a["details"].get("would") == "remove-public-invoker" for a in out), out)
 
 
+JOB, STARTER = "nightly-sweep", "nightly-sweep-invoker"
+EXEC, EXEC_OVER = "roles/run.jobsExecutor", "roles/run.jobsExecutorWithOverrides"
+STARTER_M = m(STARTER)
+JOB_LIVE = LIVE + [acct(STARTER, MK + "x")]
+
+
+def job_reg(f=None):
+    """MODE_REG plus one Job with a starter, running as payments-api-run."""
+    def add(r):
+        r["repos"][0]["deploys"].append({"cloud_run_job": JOB, "region": "europe-west1", "runs_as": PAY, "starter": {
+            "attached_by": ["shared-releaser", "payments-api-run"], "overrides": True}})
+        if f:
+            f(r)
+    return reg(add)
+
+
+def job_doc(runs_as="payments-api-run"):
+    return {"spec": {"template": {"spec": {"template": {"spec": {"serviceAccountName": f"{runs_as}@{DOM}"}}}}}}
+
+
+def policy_doc(*bindings):
+    return {"etag": "e", "bindings": list(bindings)}
+
+
+def synced_stubs(job=True, job_extra=(), extra=None):
+    """Every line the register asks for is live, the Job's and its starter's too."""
+    s = fetch_stubs({f"pol-{d}-run.json": policy_doc(pol(SAU, ADM_M, m(f"{d}-deployer"), SH_M)) for d in (PAY, LED)})
+    s[f"svcpol-{PAY}.json"] = policy_doc(pol(DEVR, m("payments-api-deployer")), pol(INV, "allUsers"))
+    s[f"svcpol-{LED}.json"] = policy_doc(pol(DEVR, m("ledger-worker-deployer")), pol(INV, m("payments-api-run")))
+    s[f"pol-{STARTER}.json"] = policy_doc(pol(SAU, SH_M, m("payments-api-run")))
+    if job:
+        s[f"job-{JOB}.json"] = job_doc()
+        s[f"jobpol-{JOB}.json"] = policy_doc(pol(EXEC_OVER, STARTER_M), *job_extra)
+    s.update(extra or {})
+    return s
+
+
+def calls_of(r, *head):
+    return [c for c in r["calls"] if c[1:1 + len(head)] == list(head)]
+
+
+def job_fetch_cases():
+    wf = Workflow()
+
+    def fetch(register, stubs, live=JOB_LIVE, env=None):
+        r = wf.run(FETCH, files={"repos.yaml": register}, live=live, stubs=stubs, env=env)
+        r["state"] = json.loads(r["files"].get("state.json") or "{}")
+        return r
+
+    r = fetch(job_reg(), synced_stubs())
+    describes, pols = calls_of(r, "run", "jobs", "describe"), calls_of(r, "run", "jobs", "get-iam-policy")
+    where = [JOB, "--region", "europe-west1", "--project", PROJECT, "--format=json"]
+    check("job-fetch-reads-describe-and-policy: one describe, one get-iam-policy, no list, the state holds the key",
+          r["rc"] == 0 and [c[4:] for c in describes] == [where] and [c[4:] for c in pols] == [where]
+          and not calls_of(r, "run", "jobs", "list") and r["state"].get("cloud_run_jobs") == {JOB: {
+              "service_account": f"payments-api-run@{DOM}", "iam": [pol(EXEC_OVER, STARTER_M)]}},
+          (r["rc"], r["out"][-300:], r["state"].get("cloud_run_jobs")))
+    check("job-fetch: the starter is read as <d>-run is, the summary line counts the Jobs",
+          r["state"].get("service_accounts", {}).get(STARTER) == {
+              "exists": True, "description": MK + "x", "iam": [pol(SAU, SH_M, m("payments-api-run"))]}
+          and ", 1 Cloud Run job(s)" in r["out"], (r["state"].get("service_accounts", {}).get(STARTER), r["out"][-300:]))
+
+    def only_attached(x):
+        for repo in x["repos"]:
+            repo["deploys"][0].pop("also_deployed_by")
+    register = job_reg(only_attached)
+    r = fetch(register, synced_stubs())
+    shared = r["state"].get("service_accounts", {}).get("shared-releaser", {})
+    r2 = wf.run(PLAN, files={"repos.yaml": register, "state.json": r["state"]})
+    check("job-fetch-reads-attached-accounts: an account named only in attached_by is in the state, the plan exits 0",
+          r["rc"] == 0 and shared.get("exists") is True and r2["rc"] == 0, (r["rc"], shared, r2["rc"], r2["out"][-300:]))
+
+    r = fetch(job_reg(), synced_stubs(job=False))
+    r2 = wf.run(PLAN, files={"repos.yaml": job_reg(), "state.json": r["state"]})
+    plan_ = json.loads(r2["files"].get("plan.json") or "[]")
+    check("job-fetch-missing-job: no key for the Job, no policy read, the plan has job-missing, exit 0",
+          r["rc"] == 0 and r["state"].get("cloud_run_jobs") == {} and not calls_of(r, "run", "jobs", "get-iam-policy")
+          and r2["rc"] == 0 and [a["details"]["job"] for a in plan_ if a["action"] == "job-missing"] == [JOB],
+          (r["rc"], r["out"][-300:], r2["rc"], plan_))
+
+    r = fetch(job_reg(), synced_stubs(), env={"JOB_DENIED": "1"})
+    check("job-fetch-describe-denied-fails: exit 1 with the text, nothing written", r["rc"] == 1 and (
+        f"error: register: gcloud run jobs describe {JOB} failed: ERROR: (gcloud.run.jobs.describe) PERMISSION_DENIED"
+    ) in r["out"] and "state.json" not in r["files"], (r["rc"], r["out"][-300:]))
+    other = "ERROR: (gcloud.run.jobs.describe) NOT_FOUND: Resource 'projects/example-proj' was not found"
+    r = fetch(job_reg(), synced_stubs(), env={"JOB_ERR": other})
+    check("job-fetch: another 'not found' text is an error, not a missing Job", r["rc"] == 1 and (
+        f"error: register: gcloud run jobs describe {JOB} failed: {other}") in r["out"]
+        and "state.json" not in r["files"], (r["rc"], r["out"][-300:]))
+    for label, answer in (("empty", ""), ("not JSON", "x"), ("a list", "[]"), ("no account", {"spec": {"template": {}}})):
+        r = fetch(job_reg(), synced_stubs(extra={f"job-{JOB}.json": answer}))
+        check(f"job-fetch: a describe answer that is {label} is a failed read", r["rc"] == 1 and (
+            f"error: register: gcloud run jobs describe {JOB} gave no readable answer; nothing was changed") in r["out"]
+            and "state.json" not in r["files"] and "Traceback" not in r["out"], (r["rc"], r["out"][-300:]))
+    for label, answer in (("{}", {}), ("empty", "")):
+        r = fetch(job_reg(), synced_stubs(extra={f"jobpol-{JOB}.json": answer}))
+        check(f"job-fetch: a Job policy {label} is a failed read", r["rc"] == 1 and (
+            f"error: register: gcloud run jobs get-iam-policy {JOB} gave no readable policy") in r["out"]
+            and "state.json" not in r["files"], (r["rc"], r["out"][-300:]))
+
+    cond = {"role": EXEC, "members": [STARTER_M], "condition": {"title": "t", "expression": "true"}}
+    for label, name, stub in (("the Job's policy", JOB, f"jobpol-{JOB}.json"),
+                              ("the starter's policy", STARTER, f"pol-{STARTER}.json")):
+        r = fetch(job_reg(), synced_stubs(extra={stub: policy_doc(cond)}))
+        check(f"job-fetch-condition-stops: {label}", r["rc"] == 1 and (
+            f"error: {name}: the policy carries an IAM condition; repos-deploy-scope cannot manage conditional bindings, "
+            "nothing was changed") in r["out"] and "state.json" not in r["files"], (r["rc"], r["out"][-300:]))
+
+    r = fetch(MODE_REG, synced_stubs(), live=LIVE)
+    check("no-job-entry-no-new-call: no run jobs call, no cloud_run_jobs key, today's summary line",
+          r["rc"] == 0 and not calls_of(r, "run", "jobs") and "cloud_run_jobs" not in r["state"]
+          and "Cloud Run job" not in r["out"], (r["rc"], r["out"][-300:]))
+
+
+def job_line(role=EXEC_OVER, member=STARTER_M, rtype="run.job"):
+    return {"feature": "deploy-scope", "repo": PAY, "action": "add-resource-binding", "details": {
+        "resource_type": rtype, "resource": JOB, "region": "europe-west1", "role": role, "member": member}}
+
+
+def job_state(job=True):
+    """The service side is finished; the Job is live with no line, its starter has none."""
+    s = finished()
+    s["service_accounts"][STARTER] = {"exists": True, "description": MK + "x", "iam": []}
+    if job:
+        s["cloud_run_jobs"] = {JOB: {"service_account": f"payments-api-run@{DOM}", "iam": []}}
+    else:
+        s["cloud_run_jobs"] = {}
+    return s
+
+
+def job_apply_cases():
+    wf = Workflow()
+    r = wf.run(PLAN, files={"repos.yaml": job_reg(), "state.json": job_state()})
+    files = {n: r["files"].get(n, "") for n in ("plan.json", "owned.json", "public.json")}
+    owned = json.loads(files["owned.json"] or "{}")
+    r = wf.run(APPLY, files=files)
+    act_as = [["iam", "service-accounts", "add-iam-policy-binding", f"{STARTER}@{DOM}", f"--member={who}", f"--role={SAU}",
+               f"--project={PROJECT}", "--quiet"] for who in (SH_M, m("payments-api-run"))]
+    bound = ["run", "jobs", "add-iam-policy-binding", JOB, "--region=europe-west1", f"--member={STARTER_M}",
+             f"--role={EXEC_OVER}", f"--project={PROJECT}", "--quiet"]
+    check("job-apply-writes-both-lines-in-order: the act-as lines on the starter, then the line on the Job",
+          r["rc"] == 0 and [c[1:] for c in r["calls"]] == act_as + [bound], (r["rc"], r["calls"], r["out"][-300:]))
+
+    def ap(plan_, own=owned):
+        f = {"plan.json": json.dumps(plan_), "public.json": "[]"}
+        if own is not None:
+            f["owned.json"] = json.dumps(own)
+        return wf.run(APPLY, files=f)
+    refuse = ("::error::refusing 1 act-as, caller or Job line(s) that the register does not ask for, or on an account "
+              "without the marker; nothing applied")
+    r = wf.run(APPLY, files=files, env={"JOB_BIND_FAIL_N": "2"})
+    check("job-apply-waits-for-the-starter: a member not known yet is retried on the Job line",
+          r["rc"] == 0 and len(calls_of(r, "run", "jobs", "add-iam-policy-binding")) == 3, (r["rc"], r["out"][-300:]))
+    moved = job_line()
+    moved["details"]["region"] = "us-central1"
+    r = ap([moved])
+    check("job-apply-refuses-a-line-the-register-does-not-ask-for: another region",
+          r["rc"] == 1 and refuse in r["out"] and not r["calls"], (r["rc"], r["out"][-300:], r["calls"]))
+    other_job = job_line()
+    other_job["details"]["resource"] = "other-job"
+    for label, plan_, own in (("another member", [job_line(member=m("intruder"))], owned),
+                              ("another role", [job_line(EXEC)], owned), ("another Job", [other_job], owned),
+                              ("owned.json without jobs", [job_line()], {"act_as": {}, "invokers": {}}),
+                              ("no owned.json", [job_line()], None)):
+        r = ap(plan_, own)
+        check(f"job-apply-refuses-a-line-the-register-does-not-ask-for: {label}",
+              r["rc"] == 1 and refuse in r["out"] and not r["calls"], (r["rc"], r["out"][-300:], r["calls"]))
+    badbind = "::error::refusing 1 binding(s) outside the role/resource allow-list; nothing applied"
+    bad_region, bad_name = job_line(), job_line()
+    bad_region["details"]["region"] = "--all"
+    bad_name["details"]["resource"] = "--all"
+    for label, line_ in (("roles/run.developer", job_line("roles/run.developer")), ("allUsers", job_line(member="allUsers")),
+                         ("a malformed region", bad_region), ("a malformed name", bad_name)):
+        r = ap([line_])
+        check(f"job-apply-refuses-a-role-outside-the-allow-list: {label}",
+              r["rc"] == 1 and badbind in r["out"] and not r["calls"], (r["rc"], r["out"][-300:], r["calls"]))
+
+    missing = {"feature": "deploy-scope", "repo": PAY, "action": "job-missing",
+               "details": {"job": JOB, "region": "europe-west1", "reason": "r"}}
+    notice = (f"::notice::Cloud Run job {JOB} does not exist yet; its starter line is written by the next run after "
+              "the first deploy")
+    r = ap([missing])
+    check("job-missing writes nothing and prints one notice line", r["rc"] == 0 and not r["calls"]
+          and [l for l in r["out"].splitlines() if l.startswith("::notice")] == [notice], (r["rc"], r["out"][-300:]))
+    for ro in ("false", "true"):
+        r = wf.run(REPORT, files={"plan.json": json.dumps([missing])}, env={"REPORT_ONLY": ro})
+        warning = (f"::warning::{PAY}: Cloud Run job {JOB} was not found in europe-west1; no line is written on it "
+                   "until a run finds it")
+        check(f"Report (report_only={ro}) warns once per missing Job, with its region, and stays green",
+              r["rc"] == 0 and [l for l in r["out"].splitlines() if l.startswith("::warning")] == [warning],
+              (r["rc"], r["out"]))
+        check(f"Report (report_only={ro}) names the number of missing Jobs",
+              r["rc"] == 0 and "**1** Cloud Run job(s) do not exist yet." in r["summary"], (r["rc"], r["summary"]))
+
+    def report_only(stubs):
+        files, calls = {"repos.yaml": job_reg()}, []
+        for step in (FETCH, PLAN, REPORT, LAST):
+            r = wf.run(step, files=files, live=JOB_LIVE, stubs=stubs, env={"REPORT_ONLY": "true"})
+            calls += r["calls"]
+            files.update({n: v for n, v in r["files"].items() if n.endswith(".json") or n == "repos.yaml"})
+            if r["rc"] != 0:
+                break
+        writes = [c for c in calls if any(a.startswith("add-") or a == "deploy" for a in c)]
+        return step, r, writes, json.loads(files.get("plan.json") or "[]")
+
+    step, r, writes, _ = report_only(synced_stubs(job_extra=[pol("roles/run.invoker", m("someone-else"))]))
+    check("job-report-only-fails-on-an-extra-line: no write call, the last step exits 1 and names 1 extra",
+          step == LAST and r["rc"] == 1 and "0 difference(s), 1 extra" in r["out"] and not writes,
+          (step, r["rc"], r["out"][-300:], writes))
+    step, r, writes, plan_ = report_only(synced_stubs(job=False))
+    check("job-report-only-passes-when-the-job-is-missing: exit 0",
+          step == LAST and r["rc"] == 0 and not writes and any(a["action"] == "job-missing" for a in plan_),
+          (step, r["rc"], r["out"][-300:], plan_))
+
+
 def main():
+    job_apply_cases()
+    job_fetch_cases()
     planner_cases()
     m1_cases()
     s5_cases()

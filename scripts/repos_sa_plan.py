@@ -10,7 +10,8 @@ no verb for deleting an SA, creating a key, or granting any role. A live SA the 
 list gets no action.
 
 In that mode the test sign-in accounts of `repos_derive.derive` are planned too (section 13). A retired
-one gets no write verb, only `retired-account` while it exists.
+one gets no write verb, only `retired-account` while it exists. So are the starter accounts of
+`repos_derive.derive_starters` (`<job>-invoker`), which have no retired state.
 """
 
 import argparse
@@ -123,6 +124,7 @@ def main(argv=None):
     deployables = {dep["cloud_run"] for r in reg["repos"] if isinstance(r.get("deploys"), list)
                    for dep in r["deploys"] if isinstance(dep, dict) and isinstance(dep.get("cloud_run"), str)}
     derived = repos_derive.derive(reg)   # [] outside the mode
+    starters = repos_derive.derive_starters(reg)   # [] outside the mode
     errors = []
     entries = validate(reg, errors, deployables if on else None, {t["service"] for t in derived})
     for name, *_ in ([] if on else entries):
@@ -136,9 +138,20 @@ def main(argv=None):
         return 1
 
     live = {s.get("name"): s for s in state.get("service_accounts") or []}
+    if not on:
+        # outside the mode the wanted description has no marker: planning it would undo a hand-over
+        for name, *_ in entries:
+            if name in live and repos_protected.is_marked(live[name].get("description")):
+                errors.append((name, "the live account is marked [project-owned] but the register does not set "
+                                     "defaults.accounts: project-owned: F6 does not remove the marker. Set the key, "
+                                     "or have the access-provisioning side withdraw the hand-over"))
+        if errors:
+            for who, why in dict.fromkeys(errors):
+                print("error: %s: %s" % (who, why), file=sys.stderr)
+            return 1
     if on:
         # F6 never adopts an account: a registered name held by an unmarked one refuses the whole run
-        for name in [e[0] for e in entries] + [t["name"] for t in derived]:   # a retired tester too
+        for name in [e[0] for e in entries] + [t["name"] for t in derived + starters]:   # a retired tester too
             if name in live and not repos_protected.is_marked(live[name].get("description")):
                 errors.append((name, "an account of this name already exists and is not marked [project-owned]: "
                                      "F6 never adopts an account. Rename the service in the register, have the "
@@ -148,8 +161,8 @@ def main(argv=None):
                 print("error: %s: %s" % (who, why), file=sys.stderr)
             return 1
     marker = repos_protected.PROJECT_OWNED_MARKER if on else ""
-    # a live tester is planned like a listed entry: no display_name, the mode of the repo that declares it
-    entries += [(t["name"], t["description"], None, t["mode"]) for t in derived]
+    # a live tester or a starter is planned like a listed entry: no display_name, the mode of the repo that declares it
+    entries += [(t["name"], t["description"], None, t["mode"]) for t in derived + starters]
     retired = {t["name"] for t in derived if t["retired"]}
     out = []
     for name, desc, dn, mode in entries:
@@ -181,7 +194,7 @@ def main(argv=None):
     if on:
         # a marked account the register does not list: reported in both modes, never changed
         registered = {e["name"] for e in reg.get("service_accounts") or [] if isinstance(e, dict)}
-        registered |= {t["name"] for t in derived}
+        registered |= {t["name"] for t in derived + starters}
         for name in sorted(n for n, s in live.items() if isinstance(n, str) and n not in registered
                            and repos_protected.is_marked(s.get("description"))):
             out.append(act("unregistered-account", {"service_account": name, "description": live[name]["description"]}))

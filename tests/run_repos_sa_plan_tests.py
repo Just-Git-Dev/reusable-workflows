@@ -22,6 +22,7 @@ Registers are written as JSON (valid YAML 1.2).
 Usage:  python3 tests/run_repos_sa_plan_tests.py
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -377,6 +378,115 @@ def tester_checks():
           "rc=%d out=%r err=%r" % (rc, out[:300], err[:300]))
 
 
+STARTER = "nightly-sweep-invoker"
+SD = "Starter account of Cloud Run job nightly-sweep (standard kind starter; derived by the register, do not edit)"
+
+
+def job_register(mode="enforce", starter=True, job="nightly-sweep", **extra):
+    """mode_register with one `cloud_run_job` entry on payments-api."""
+    reg = mode_register(mode, **extra)
+    e = {"cloud_run_job": job, "region": "europe-west1", "runs_as": "payments-api"}
+    if starter:
+        e["starter"] = {"attached_by": ["payments-api-run"]}
+    reg["repos"][0]["deploys"].append(e)
+    return reg
+
+
+def with_starter(marked=True):
+    return state(*(full_state()["service_accounts"] + [live(STARTER, MK + SD if marked else SD, STARTER)]))
+
+
+def starter_checks():
+    four = [insync()] * 4
+    expect("starter-created-marked", job_register(), full_state(),
+           four + [act("create-service-account", name=STARTER, display_name=STARTER, description=MK + SD)])
+    expect("starter-report-is-drift", job_register("report"), full_state(),
+           four + [drift("create-service-account", name=STARTER, display_name=STARTER, description=MK + SD)])
+    expect("starter-live-marked-in-sync", job_register(), with_starter(), four + [insync()])
+    for mode in ("enforce", "report"):
+        expect_error("starter-live-unmarked-refused (%s)" % mode, job_register(mode), with_starter(marked=False),
+                     "%s: an account of this name already exists and is not marked [project-owned]: F6 never adopts "
+                     "an account" % STARTER)
+    expect("starter-key-removed-reports-unregistered-account", job_register(starter=False), with_starter(),
+           four + [act("unregistered-account", service_account=STARTER, description=MK + SD)])
+
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures-handover" / "handover-cases.json"
+FIXTURE_SHA256 = "b15ec2bc3590eac8e936e3a66fa68111af7373bd5310a9390c9402c4373442a4"
+
+
+def fixture_register(case):
+    """A mode register in enforce whose one service gives the case's account name, the entry carrying its texts."""
+    d = case["name"].rsplit("-", 1)[0]
+    sas = [{"name": n, "description": "the other account of " + d} for n in (d + "-run", d + "-deployer")]
+    for e in sas:
+        if e["name"] == case["name"]:
+            e["description"] = case["description"]
+            if case["display_name"] is not None:
+                e["display_name"] = case["display_name"]
+    reg = mode_register(service_accounts=sas)
+    reg["repos"] = [{"name": d, "deploys": [{"cloud_run": d, "region": "europe-west1"}]}]
+    return reg
+
+
+def fixture_state(case):
+    """Both accounts of the service live and marked, the case's one with the fixture's live texts."""
+    d = case["name"].rsplit("-", 1)[0]
+    mine = live(case["name"], case.get("live_description"), case.get("live_display_name") or "anything")
+    other = [mlive(n, "the other account of " + d) for n in (d + "-run", d + "-deployer") if n != case["name"]]
+    return state(mine, *other)
+
+
+def fixture_checks():
+    try:
+        raw = FIXTURE.read_bytes()
+    except OSError as e:
+        check("handover-fixture-checksum", False, str(e))
+        return
+    check("handover-fixture-checksum", hashlib.sha256(raw).hexdigest() == FIXTURE_SHA256,
+          hashlib.sha256(raw).hexdigest())
+    cases = json.loads(raw)["cases"]
+    seen = set()
+    for c in cases:
+        name = "handover-fixture-%s" % c["id"]
+        if "refused_bytes" in c:
+            seen.add("refused")
+            expect_error(name + "-refused", fixture_register(c), state(),
+                         "description is %d bytes, the limit is 240" % c["refused_bytes"])
+        elif c["handover"] == "withdrawn":
+            seen.add("withdrawn")
+            expect(name + "-in-sync", register([entry(c["name"], c["description"], display_name=c["display_name"])]),
+                   fixture_state(c), [insync()])
+        elif "job" in c:
+            seen.add("job")
+            reg = job_register(job=c["job"])
+            st = state(*(full_state()["service_accounts"] + [live(c["name"], c["live_description"], c["name"])]))
+            expect(name + "-in-sync", reg, st, [insync()] * 5)
+        else:
+            seen.add("plain")
+            expect(name + "-in-sync", fixture_register(c), fixture_state(c), [insync()] * 2)
+    check("handover-fixture-every-kind-of-case", len(cases) == 8 and seen == {"plain", "job", "refused", "withdrawn"},
+          "%d cases, %s" % (len(cases), sorted(seen)))
+
+
+def outside_mode_checks():
+    """A register without the mode never strips the marker from a live account."""
+    reg = register([entry("payments-api-deployer"), entry("ledger-api-deployer")])
+    marked = state(live("payments-api-deployer", MK + DESC), live("ledger-api-deployer"))
+    msg = ("error: payments-api-deployer: the live account is marked [project-owned] but the register does not set "
+           "defaults.accounts: project-owned: F6 does not remove the marker. Set the key, or have the "
+           "access-provisioning side withdraw the hand-over")
+    for how, r, extra in (("enforce", reg, ()), ("report", dict(reg, defaults={"mode": "report"}), ()),
+                          ("report-only", reg, ("--report-only",))):
+        with tempfile.TemporaryDirectory() as t:
+            rc, out, err = run(r, marked, t, extra=extra)
+        check("marked-deployer-outside-the-mode-refused (%s)" % how, rc == 1 and out == "" and err.strip() == msg,
+              "rc=%d out=%r err=%r" % (rc, out[:120], err[:200]))
+    expect("unmarked-deployer-outside-the-mode-unchanged", reg,
+           state(live("payments-api-deployer", "old text"), live("ledger-api-deployer")),
+           [update("payments-api-deployer", "description", "old text", DESC), insync()])
+
+
 def main():
     N = "payments-api-deployer"
 
@@ -544,6 +654,9 @@ def main():
 
     mode_checks()
     tester_checks()
+    starter_checks()
+    fixture_checks()
+    outside_mode_checks()
 
     print("repos_sa_plan: %d checks, %d failed" % (COUNT[0], len(FAILURES)))
     for f in FAILURES:

@@ -2,8 +2,9 @@
 
 ## Index
 
-228 entries total — 94 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+229 entries total — 95 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-29` — [A register may say who starts a Cloud Run job (cloud_run_job, derived starter), and F6 never strips a marker outside the mode (minor)](#2026-12-29--a-register-may-say-who-starts-a-cloud-run-job-cloud_run_job-derived-starter-and-f6-never-strips-a-marker-outside-the-mode-minor)
 - `2026-12-29` — [distribute-env-secrets: a repository secret as an explicit second target kind](#2026-12-29--distribute-env-secrets-a-repository-secret-as-an-explicit-second-target-kind)
 - `2026-12-26` — [Land Dependabot #296: rotate-external-secret mints with 3.5.0 (patch, v8.8.2)](#2026-12-26--land-dependabot-296-rotate-external-secret-mints-with-350-patch-v882)
 - `2026-12-26` — [Land Dependabot #294: auth 3.1.0 closes a debug-log advisory; Dependabot now reads actions/* (RCA, patch)](#2026-12-26--land-dependabot-294-auth-310-closes-a-debug-log-advisory-dependabot-now-reads-actions-rca-patch)
@@ -248,6 +249,18 @@
 - **Not superseded:** ruling Q2 (2026-10-21) and ensure-turnstile T1/T2 (2026-12-04).
 - **Rejected:** an organisation secret limited to selected repos.
 - **Release:** the owner's separate decision.
+
+## 2026-12-29 — A register may say who starts a Cloud Run job (cloud_run_job, derived starter), and F6 never strips a marker outside the mode (minor)
+
+**What.** In `accounts: project-owned` a `deploys` entry may be a `cloud_run_job` (`region`, `runs_as`, optional `starter`). The register derives `<job>-invoker`: F6 creates and marks it, F7 writes who may attach it (`roles/iam.serviceAccountUser`) and the one executor role it holds on the Job. F7 never creates the Job (`job-missing` until the project's deploy has), writes nothing for a Job that runs as another account than `<runs_as>-run`, and removes nothing: other lines are `unregistered-binding`. Outside the mode F6 now refuses the whole run when a listed account's live description is marked.
+
+**Why.** Adding a scheduled or queued Job should not need the access-provisioning side. The starter is derived, like the test sign-in account, so a register cannot point the permission at another identity. The refusal: outside the mode the wanted description has no marker, so a routine run planned `update-service-account` and would have undone a hand-over. A refusal and not a skip, so the state is seen.
+
+**Supersedes** docs/repos-register.md section 12.7, "On, for a project that already runs: not supported": it becomes supported through a hand-over by the access side (the text is rewritten in the documentation change of this feature).
+
+**After review.** A register's own starter is refused in `also_deployed_by` and `invokers` (another `-invoker` name is a shared account); a `cloud_run_job` entry is closed to other keys and needs `region`; a missing Job is a `::warning::` in the Report step (the run stays green); the second check also compares the region.
+
+**Not built.** Cloud Tasks queues; a verb that removes a line; a `retired` state for starters (without `starter`, F6 reports the account and F7 its lines, and a person removes them). This kind has not been run against a real project.
 
 ## 2026-12-26 — Land Dependabot #296: rotate-external-secret mints with 3.5.0 (patch, v8.8.2)
 

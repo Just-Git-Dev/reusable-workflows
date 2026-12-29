@@ -1693,6 +1693,249 @@ def writers_item_form():
         expect_lines(with_writers(val), line(shown))
 
 
+# ------------------------------------------------------------------ cloud_run_job: schema
+
+def schema_errors(ref, value):
+    """The errors of `value` against one definition. The validator rules run before the schema and would refuse
+    these registers first, so the schema is asked directly."""
+    import jsonschema
+    defs = json.loads(SCHEMA.read_text())["$defs"]
+    assert ref in defs, f"$defs.{ref} does not exist"
+    return list(jsonschema.Draft202012Validator({"$ref": f"#/$defs/{ref}", "$defs": defs}).iter_errors(value))
+
+
+def job_entry(**over):
+    """A `cloud_run_job` deploys entry; a key set to None is removed."""
+    e = {"cloud_run_job": "nightly-sweep", "region": "europe-west1", "runs_as": "payments-api",
+         "starter": {"overrides": True, "attached_by": ["shared-releaser", "payments-api-run"]}}
+    e.update(over)
+    return {k: v for k, v in e.items() if v is not None}
+
+
+@case
+def schema_job_entry_accepted():
+    assert schema_errors("jobStarter", job_entry()["starter"]) == []
+    assert schema_errors("deploy", job_entry()) == []
+
+
+@case
+def schema_job_and_service_in_one_entry_refused():
+    assert schema_errors("deploy", job_entry()) == []
+    assert schema_errors("deploy", job_entry(cloud_run="payments-api"))
+
+
+@case
+def schema_starter_unknown_key_refused():
+    assert schema_errors("jobStarter", {"attached_by": ["payments-api-run"]}) == []
+    assert schema_errors("jobStarter", {"attached_by": ["payments-api-run"], "extra": 1})
+
+
+@case
+def schema_starter_without_attached_by_refused():
+    assert schema_errors("jobStarter", {"overrides": True, "attached_by": ["payments-api-run"]}) == []
+    assert schema_errors("jobStarter", {"overrides": True})
+
+
+# ------------------------------------------------------------------ cloud_run_job: validator rules J1-J9
+
+def job_reg(*entries, **over):
+    """The example with `entries` (one valid job entry by default) added to payments-api's deploys."""
+    r = mode_reg(**over)
+    r["repos"][0]["deploys"].extend(entries or [job_entry()])
+    return r
+
+
+def job_refused(register, *want):
+    """Exit 1 through the planner, and exactly these lines."""
+    got = refused("register", register).splitlines()
+    assert got == [f"error: {w}" for w in want], f"want {list(want)!r}, got {got!r}"
+
+
+def job_starter(**over):
+    s = {"attached_by": ["payments-api-run"]}
+    s.update(over)
+    return job_entry(starter=s)
+
+
+@case
+def job_valid_register_passes():
+    assert mode_errors(job_reg()) == []
+    plan("register", job_reg())
+    plan("register", job_reg(job_entry(starter=None)))
+
+
+@case
+def job_J1():
+    r = job_reg(defaults={"mode": "enforce"})
+    for entry in (r["repos"][0]["deploys"][0], r["repos"][1]["deploys"][0]):
+        for key in ("also_deployed_by", "invokers"):
+            entry.pop(key, None)
+    job_refused(r, "payments-api: deploys[1].cloud_run_job needs defaults.accounts: project-owned")
+
+
+@case
+def job_J2():
+    for bad in ("Nightly", "nightly-sweep\n", 7):
+        job_refused(job_reg(job_entry(cloud_run_job=bad, starter=None)),
+                    "payments-api: deploys[1].cloud_run_job must be a Cloud Run job name")
+
+
+@case
+def job_J3():
+    r = job_reg()
+    r["repos"][1]["deploys"].append(job_entry(starter=None))
+    job_refused(r, "ledger-worker: cloud_run_job nightly-sweep is also declared by payments-api: a Job belongs to "
+                   "exactly one entry")
+
+
+@case
+def job_J4():
+    for bad, shown in (("reports-api", '"reports-api"'), (["payments-api"], '["payments-api"]')):
+        job_refused(job_reg(job_entry(runs_as=bad)),
+                    f"payments-api: deploys[1].runs_as holds {shown}: want the cloud_run name of a service in this "
+                    "register (the Job runs as its <name>-run account)")
+
+
+@case
+def job_J5():
+    for bad, shown in (("x", '"x"'), ({"attached_by": ["payments-api-run"], "extra": 1},
+                                      '{"attached_by": ["payments-api-run"], "extra": 1}')):
+        job_refused(job_reg(job_entry(starter=bad)),
+                    f"payments-api: deploys[1].starter holds {shown}: want {{attached_by: [...]}} and optionally "
+                    "overrides: true")
+
+
+@case
+def job_J6():
+    for bad in (False, "true", 1):
+        job_refused(job_reg(job_starter(overrides=bad)),
+                    "payments-api: deploys[1].starter.overrides must be true (a plain start omits the key)")
+
+
+@case
+def job_J7():
+    for bad, shown in (([], "[]"), (None, "null"), (["allUsers"], '"allUsers"'),
+                       (["payments-api-run", "payments-api-run"], '"payments-api-run"')):
+        job_refused(job_reg(job_starter(attached_by=bad)),
+                    f"payments-api: deploys[1].starter.attached_by holds {shown}: want a non-empty list of unique "
+                    "short service account names")
+
+
+@case
+def job_J8():
+    for bad in ("repo-admin", "ledger-worker-deployer", "payments-api-tester", "nightly-sweep-invoker"):
+        job_refused(job_reg(job_starter(attached_by=[bad])),
+                    f"payments-api: deploys[1].starter.attached_by holds {bad}: name a <d>-run account of this "
+                    "register or a shared account the access-provisioning side declares")
+
+
+@case
+def job_J8b():
+    job_refused(job_reg(job_starter(attached_by=["reports-api-run"])),
+                "payments-api: deploys[1].starter.attached_by holds reports-api-run, which is not in service_accounts")
+
+
+@case
+def job_J9():
+    job = "a" * 23
+    job_refused(job_reg(job_entry(cloud_run_job=job)),
+                f"payments-api: deploys[1].cloud_run_job {job}: the starter account {job}-invoker is 31 chars, "
+                "must be 6-30")
+    assert mode_errors(job_reg(job_entry(cloud_run_job="a" * 22))) == []
+    assert mode_errors(job_reg(job_entry(cloud_run_job=job, starter=None))) == []
+
+
+@case
+def job_J9b():
+    r = mode_reg()
+    r["repos"][0]["deploys"][0].update(runs_as="payments-api", starter={"attached_by": ["payments-api-run"]})
+    job_refused(r, "payments-api: deploys[0].runs_as belongs to a cloud_run_job entry",
+                "payments-api: deploys[0].starter belongs to a cloud_run_job entry")
+
+
+@case
+def job_rules_reported_in_order():
+    job_refused(job_reg(job_entry(runs_as="reports-api", starter={"attached_by": []})),
+                'payments-api: deploys[1].runs_as holds "reports-api": want the cloud_run name of a service in this '
+                "register (the Job runs as its <name>-run account)",
+                "payments-api: deploys[1].starter.attached_by holds []: want a non-empty list of unique short service "
+                "account names")
+
+
+@case
+def rule8_listed_starter_refused():
+    r = job_reg()
+    r["service_accounts"].append({"name": "nightly-sweep-invoker", "description": "listed by hand"})
+    job_refused(r, "nightly-sweep-invoker: not the runtime or deploy account of a cloud_run in the register")
+
+
+@case
+def owned_names_hold_the_starter():
+    cmd = [sys.executable, str(PLANNER), "--owned-names", "--register", str(_write(job_reg(), ".yaml"))]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert "nightly-sweep-invoker" in json.loads(p.stdout)["names"], p.stdout
+
+
+@case
+def rule18_starter_is_no_deploy_account():
+    r = job_reg()
+    r["repos"][0]["deploys"][0]["also_deployed_by"] = ["nightly-sweep-invoker"]
+    job_refused(r, "payments-api: deploys[0].also_deployed_by holds nightly-sweep-invoker: a starter account starts one "
+                   "Cloud Run job and nothing else")
+
+
+@case
+def rule18_starter_is_no_caller():
+    r = job_reg()
+    r["repos"][1]["deploys"][0]["invokers"] = ["nightly-sweep-invoker"]
+    job_refused(r, "ledger-worker: deploys[0].invokers holds nightly-sweep-invoker: a starter account starts one "
+                   "Cloud Run job and nothing else")
+
+
+@case
+def rule18_shared_invoker_name_passes():
+    for register in (mode_reg(), job_reg()):            # no job entry, and another job's
+        register["repos"][0]["deploys"][0]["also_deployed_by"] = ["scheduler-invoker"]
+        register["repos"][1]["deploys"][0]["invokers"] = ["scheduler-invoker"]
+        assert mode_errors(register) == []
+        plan("register", register)
+
+
+@case
+def job_entry_service_keys_refused():
+    values = {"env_secret": True, "public": True, "image_repository": "europe-west1/example-repo",
+              "runtime_service_account": "payments-api-run", "environment": "stage"}
+    for key, value in values.items():
+        job_refused(job_reg(job_entry(**{key: value})), f"payments-api: deploys[1].{key} belongs to a cloud_run entry")
+
+
+@case
+def job_entry_misspelt_key_refused():
+    bad = job_entry(starter=None, startr={"attached_by": ["payments-api-run"]})
+    assert schema_errors("deploy", job_entry(starter=None)) == []
+    assert schema_errors("deploy", bad)
+    assert "startr" in refused("register", job_reg(bad))
+
+
+@case
+def job_J11_gke_refused():
+    gke = {"cluster": "europe-west1/main", "namespace": "apps", "workload": "nightly-sweep"}
+    job_refused(job_reg(job_entry(gke=gke)), "payments-api: deploys[1].gke belongs to a gke entry")
+
+
+@case
+def job_J12_region_needed():
+    job_refused(job_reg(job_entry(region=None)), "payments-api: deploys[1].cloud_run_job nightly-sweep needs region")
+
+
+@case
+def job_J12_region_shape():
+    for bad in ("--flags-file=x", "europe-west1 ", "Europe-West1", "europe"):
+        assert mode_errors(job_reg(job_entry(region=bad))) == [
+            "error: payments-api: deploys[1].region must look like europe-west1"], bad
+
+
 # ---------------------------------------------------------------- runner
 
 def main():
