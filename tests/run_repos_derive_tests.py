@@ -234,6 +234,54 @@ def main_only_case_table_fact_column():
     assert not wrong, wrong
 
 
+# ------------------------------------------------------------------ derived starters (cloud_run_job)
+
+def starters(reg):
+    import repos_derive
+    return repos_derive.derive_starters(reg)
+
+
+def job_register():
+    """The valid register in the mode, with two Jobs on the first repo that has a cloud_run: one with a starter,
+    one without."""
+    r = valid()
+    r["defaults"]["accounts"] = "project-owned"
+    repo = next(x for x in r["repos"] if x["name"] == "api")
+    repo["deploys"] += [
+        {"cloud_run_job": "nightly-sweep", "region": "europe-west1", "runs_as": "api",
+         "starter": {"overrides": True, "attached_by": ["shared-releaser", "api-run"]}},
+        {"cloud_run_job": "month-close", "region": "europe-west1", "runs_as": "api"}]
+    return r
+
+
+@case
+def starters_empty_outside_the_mode():
+    r = job_register()
+    del r["defaults"]["accounts"]
+    assert starters(r) == []
+
+
+@case
+def starters_one_per_entry_with_starter():
+    r = job_register()
+    assert starters(r) == [
+        {"name": "nightly-sweep-invoker", "job": "nightly-sweep", "region": "europe-west1", "runs_as": "api",
+         "declared_in": "api", "overrides": True, "attached_by": ["shared-releaser", "api-run"], "mode": "enforce",
+         "description": "Starter account of Cloud Run job nightly-sweep (standard kind starter; derived by the "
+                        "register, do not edit)"}]
+    del r["repos"][[x["name"] for x in r["repos"]].index("api")]["deploys"][-2]["starter"]["overrides"]
+    assert starters(r)[0]["overrides"] is False
+
+
+@case
+def derive_unchanged_by_job_entries():
+    with_jobs = job_register()
+    without = copy.deepcopy(with_jobs)
+    for x in without["repos"]:
+        x["deploys"] = [d for d in x.get("deploys") or [] if "cloud_run_job" not in d]
+    assert derive(with_jobs) == derive(without) and derive(without)
+
+
 def main():
     failed = []
     for fn in CASES:

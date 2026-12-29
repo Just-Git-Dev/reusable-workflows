@@ -782,6 +782,7 @@ def main(argv=None):
                          for d in [dep.get("cloud_run")] if isinstance(d, str) for s in ("run", "deployer")}
                 import repos_derive                             # here: repos_derive imports this file
                 names |= {t["name"] for t in repos_derive.derive(reg) if not t["retired"]}
+                names |= {s["name"] for s in repos_derive.derive_starters(reg)}
                 owned = {"names": sorted(names)}
         except PlanError as e:
             for line in e.errors:

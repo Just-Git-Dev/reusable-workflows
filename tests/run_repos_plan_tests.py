@@ -1869,6 +1869,14 @@ def rule8_listed_starter_refused():
     job_refused(r, "nightly-sweep-invoker: not the runtime or deploy account of a cloud_run in the register")
 
 
+@case
+def owned_names_hold_the_starter():
+    cmd = [sys.executable, str(PLANNER), "--owned-names", "--register", str(_write(job_reg(), ".yaml"))]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert "nightly-sweep-invoker" in json.loads(p.stdout)["names"], p.stdout
+
+
 # ---------------------------------------------------------------- runner
 
 def main():
