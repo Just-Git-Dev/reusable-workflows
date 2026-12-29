@@ -282,6 +282,17 @@ def derive_unchanged_by_job_entries():
     assert derive(with_jobs) == derive(without) and derive(without)
 
 
+@case
+def starter_description_is_the_fixtures():
+    fixture = json.loads((FIX.parent / "fixtures-handover" / "handover-cases.json").read_text())
+    want = next(c for c in fixture["cases"] if c["id"] == "derived-starter")
+    r = job_register()
+    repo = next(x for x in r["repos"] if x["name"] == "api")
+    repo["deploys"][-2]["cloud_run_job"] = want["job"]
+    got = starters(r)[0]
+    assert (got["name"], got["description"]) == (want["name"], want["description"])
+
+
 def main():
     failed = []
     for fn in CASES:
