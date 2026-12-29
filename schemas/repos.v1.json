@@ -37,6 +37,15 @@
     },
     "saName": {"type": "string", "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"},
     "saNameList": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/saName"}},
+    "jobStarter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attached_by"],
+      "properties": {
+        "overrides": {"const": true},
+        "attached_by": {"$ref": "#/$defs/saNameList"}
+      }
+    },
     "testSignin": {
       "type": "object",
       "required": ["repo", "environment"],
@@ -91,7 +100,7 @@
       "oneOf": [
         {
           "required": ["cloud_run", "region"],
-          "not": {"required": ["gke"]},
+          "not": {"anyOf": [{"required": ["gke"]}, {"required": ["cloud_run_job"]}]},
           "properties": {
             "cloud_run": {"$ref": "#/$defs/serviceName"},
             "environment": {"$ref": "#/$defs/envName"},
@@ -107,7 +116,7 @@
         },
         {
           "required": ["gke"],
-          "not": {"required": ["cloud_run"]},
+          "not": {"anyOf": [{"required": ["cloud_run"]}, {"required": ["cloud_run_job"]}]},
           "properties": {
             "gke": {
               "type": "object",
@@ -119,6 +128,16 @@
                 "workload": {"$ref": "#/$defs/k8sName"}
               }
             }
+          }
+        },
+        {
+          "required": ["cloud_run_job", "region", "runs_as"],
+          "not": {"anyOf": [{"required": ["cloud_run"]}, {"required": ["gke"]}]},
+          "properties": {
+            "cloud_run_job": {"$ref": "#/$defs/serviceName"},
+            "region": {"$ref": "#/$defs/regionName"},
+            "runs_as": {"$ref": "#/$defs/serviceName"},
+            "starter": {"$ref": "#/$defs/jobStarter"}
           }
         }
       ]

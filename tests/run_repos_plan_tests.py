@@ -1693,6 +1693,49 @@ def writers_item_form():
         expect_lines(with_writers(val), line(shown))
 
 
+# ------------------------------------------------------------------ cloud_run_job: schema
+
+def schema_errors(ref, value):
+    """The errors of `value` against one definition. The validator rules run before the schema and would refuse
+    these registers first, so the schema is asked directly."""
+    import jsonschema
+    defs = json.loads(SCHEMA.read_text())["$defs"]
+    assert ref in defs, f"$defs.{ref} does not exist"
+    return list(jsonschema.Draft202012Validator({"$ref": f"#/$defs/{ref}", "$defs": defs}).iter_errors(value))
+
+
+def job_entry(**over):
+    """A `cloud_run_job` deploys entry; a key set to None is removed."""
+    e = {"cloud_run_job": "nightly-sweep", "region": "europe-west1", "runs_as": "payments-api",
+         "starter": {"overrides": True, "attached_by": ["shared-releaser", "payments-api-run"]}}
+    e.update(over)
+    return {k: v for k, v in e.items() if v is not None}
+
+
+@case
+def schema_job_entry_accepted():
+    assert schema_errors("jobStarter", job_entry()["starter"]) == []
+    assert schema_errors("deploy", job_entry()) == []
+
+
+@case
+def schema_job_and_service_in_one_entry_refused():
+    assert schema_errors("deploy", job_entry()) == []
+    assert schema_errors("deploy", job_entry(cloud_run="payments-api"))
+
+
+@case
+def schema_starter_unknown_key_refused():
+    assert schema_errors("jobStarter", {"attached_by": ["payments-api-run"]}) == []
+    assert schema_errors("jobStarter", {"attached_by": ["payments-api-run"], "extra": 1})
+
+
+@case
+def schema_starter_without_attached_by_refused():
+    assert schema_errors("jobStarter", {"overrides": True, "attached_by": ["payments-api-run"]}) == []
+    assert schema_errors("jobStarter", {"overrides": True})
+
+
 # ---------------------------------------------------------------- runner
 
 def main():
