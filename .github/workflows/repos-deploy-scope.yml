@@ -183,11 +183,28 @@ jobs:
                            "an empty answer is not 'the service is missing'" % svc)
               return True
 
+          def read_job(job, region):
+              # Only `Cannot find job [` says the Job is missing (the project's own deploy creates it); any other
+              # answer must name the account the Job runs as. The region comes from the register, never a list.
+              p = subprocess.run(["gcloud", "run", "jobs", "describe", job, "--region", region,
+                                  "--project", project, "--format=json"], capture_output=True, text=True)
+              if p.returncode != 0:
+                  if "Cannot find job [" in p.stderr:
+                      return None
+                  sys.exit("error: register: gcloud run jobs describe %s failed: %s" % (job, p.stderr.strip()[:300]))
+              try:
+                  account = json.loads(p.stdout)["spec"]["template"]["spec"]["template"]["spec"]["serviceAccountName"]
+              except (ValueError, KeyError, TypeError):
+                  account = None
+              if not isinstance(account, str) or not account:
+                  sys.exit("error: register: gcloud run jobs describe %s gave no readable answer; nothing was changed" % job)
+              return account
+
           def iam(policy):
               return [{"role": b["role"], "members": b.get("members", [])}
                       for b in (policy or {}).get("bindings", [])]
 
-          # Read-only calls only: run services describe/get-iam-policy, SA get-iam-policy, GAR
+          # Read-only calls only: run services and run jobs describe/get-iam-policy, SA get-iam-policy, GAR
           # get-iam-policy. The region always comes from the register (never `run services list`);
           # no project-level IAM and no cluster is read (GKE entries are only reported).
           state = {"project_id": project, "cloud_run_services": {}, "service_accounts": {},
@@ -227,6 +244,9 @@ jobs:
                   sys.exit("error: register: gcloud run services get-iam-policy %s gave no readable policy" % svc)
               return pol
 
+          # the cloud_run_job entries, only in the mode
+          jobs = [d for repo in reg.get("repos") or [] for d in repo.get("deploys") or []
+                  if mode and isinstance(d, dict) and isinstance(d.get("cloud_run_job"), str)]
           found = {}
           if mode:
               # every account the register names for a service; one account list (it must hold repo-admin itself),
@@ -239,6 +259,12 @@ jobs:
                                     *(d.get("also_deployed_by") or []), *(d.get("invokers") or [])]:
                               if n not in wanted:
                                   wanted.append(n)
+              for d in jobs:
+                  if d.get("starter") is not None:
+                      # the starter and every account that may attach it, so that the one list answers for them
+                      for n in [d["cloud_run_job"] + "-invoker", *d["starter"]["attached_by"]]:
+                          if n not in wanted:
+                              wanted.append(n)
               found = repos_wait.wait_for_accounts(project, os.environ["SERVICE_ACCOUNT"], wanted, wait=not ro)
               for n in wanted:
                   if n not in found:
@@ -277,10 +303,29 @@ jobs:
                           print("::warning::%s: the policy carries an IAM condition; repos-deploy-scope reads a "
                                 "conditional line as if it had no condition" % gar)
                       state["gar_repositories"][gar] = {"iam": iam(pol)}
+          if jobs:
+              state["cloud_run_jobs"] = {}
+          for d in jobs:
+              job, region = d["cloud_run_job"], d["region"]
+              account = read_job(job, region)
+              if account is not None:
+                  pol = gcloud("run", "jobs", "get-iam-policy", job, "--region", region)
+                  if not isinstance(pol, dict) or "etag" not in pol:
+                      sys.exit("error: register: gcloud run jobs get-iam-policy %s gave no readable policy" % job)
+                  if conditional(pol):
+                      refuse_condition(job)
+                  state["cloud_run_jobs"][job] = {"service_account": account, "iam": iam(pol)}
+              starter = "%s-invoker" % job
+              if d.get("starter") is not None and starter in found:
+                  pol = read_account_policy(starter)
+                  if conditional(pol):
+                      refuse_condition(starter)
+                  state["service_accounts"][starter]["iam"] = iam(pol)
           json.dump(state, open("state.json", "w"), indent=2)
-          print("live state written: %d service(s), %d runtime SA(s), %d GAR repo(s)" % (
+          print("live state written: %d service(s), %d runtime SA(s), %d GAR repo(s)%s" % (
               len(state["cloud_run_services"]), len(state["service_accounts"]),
-              len(state["gar_repositories"])))
+              len(state["gar_repositories"]),
+              ", %d Cloud Run job(s)" % len(state["cloud_run_jobs"]) if jobs else ""))
           PY
 
       - name: Plan

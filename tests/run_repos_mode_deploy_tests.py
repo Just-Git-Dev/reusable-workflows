@@ -56,6 +56,11 @@ elif [ "$k" = "run services describe" ]; then
   if [ -f "$STUB_DIR/svc-$4.json" ]; then echo '{}'; else echo "ERROR: Cannot find service [$4]" >&2; exit 1; fi
 elif [ "$k" = "run services get-iam-policy" ]; then
   if [ -f "$STUB_DIR/svcpol-$4.json" ]; then cat "$STUB_DIR/svcpol-$4.json"; else echo '{"etag": "e"}'; fi
+elif [ "$k" = "run jobs describe" ]; then
+  [ -n "${JOB_DENIED:-}" ] && { echo "ERROR: (gcloud.run.jobs.describe) PERMISSION_DENIED: Permission 'run.jobs.get' denied" >&2; exit 1; }
+  if [ -f "$STUB_DIR/job-$4.json" ]; then cat "$STUB_DIR/job-$4.json"; else echo "ERROR: (gcloud.run.jobs.describe) Cannot find job [$4]" >&2; exit 1; fi
+elif [ "$k" = "run jobs get-iam-policy" ]; then
+  if [ -f "$STUB_DIR/jobpol-$4.json" ]; then cat "$STUB_DIR/jobpol-$4.json"; else echo '{"etag": "e"}'; fi
 elif [ "$k" = "artifacts repositories get-iam-policy" ]; then
   if [ -f "$STUB_DIR/gar-$4.json" ]; then cat "$STUB_DIR/gar-$4.json"; else echo '{"etag": "e"}'; fi
 elif [ "$1 $2" = "run deploy" ]; then
@@ -585,7 +590,117 @@ def s5_cases():
           and not any(a["action"] == "drift" and a["details"].get("would") == "remove-public-invoker" for a in out), out)
 
 
+JOB, STARTER = "nightly-sweep", "nightly-sweep-invoker"
+EXEC, EXEC_OVER = "roles/run.jobsExecutor", "roles/run.jobsExecutorWithOverrides"
+STARTER_M = m(STARTER)
+JOB_LIVE = LIVE + [acct(STARTER, MK + "x")]
+
+
+def job_reg(f=None):
+    """MODE_REG plus one Job with a starter, running as payments-api-run."""
+    def add(r):
+        r["repos"][0]["deploys"].append({"cloud_run_job": JOB, "region": "europe-west1", "runs_as": PAY, "starter": {
+            "attached_by": ["shared-releaser", "payments-api-run"], "overrides": True}})
+        if f:
+            f(r)
+    return reg(add)
+
+
+def job_doc(runs_as="payments-api-run"):
+    return {"spec": {"template": {"spec": {"template": {"spec": {"serviceAccountName": f"{runs_as}@{DOM}"}}}}}}
+
+
+def policy_doc(*bindings):
+    return {"etag": "e", "bindings": list(bindings)}
+
+
+def synced_stubs(job=True, job_extra=(), extra=None):
+    """Every line the register asks for is live, the Job's and its starter's too."""
+    s = fetch_stubs({f"pol-{d}-run.json": policy_doc(pol(SAU, ADM_M, m(f"{d}-deployer"), SH_M)) for d in (PAY, LED)})
+    s[f"svcpol-{PAY}.json"] = policy_doc(pol(DEVR, m("payments-api-deployer")), pol(INV, "allUsers"))
+    s[f"svcpol-{LED}.json"] = policy_doc(pol(DEVR, m("ledger-worker-deployer")), pol(INV, m("payments-api-run")))
+    s[f"pol-{STARTER}.json"] = policy_doc(pol(SAU, SH_M, m("payments-api-run")))
+    if job:
+        s[f"job-{JOB}.json"] = job_doc()
+        s[f"jobpol-{JOB}.json"] = policy_doc(pol(EXEC_OVER, STARTER_M), *job_extra)
+    s.update(extra or {})
+    return s
+
+
+def calls_of(r, *head):
+    return [c for c in r["calls"] if c[1:1 + len(head)] == list(head)]
+
+
+def job_fetch_cases():
+    wf = Workflow()
+
+    def fetch(register, stubs, live=JOB_LIVE, env=None):
+        r = wf.run(FETCH, files={"repos.yaml": register}, live=live, stubs=stubs, env=env)
+        r["state"] = json.loads(r["files"].get("state.json") or "{}")
+        return r
+
+    r = fetch(job_reg(), synced_stubs())
+    describes, pols = calls_of(r, "run", "jobs", "describe"), calls_of(r, "run", "jobs", "get-iam-policy")
+    where = [JOB, "--region", "europe-west1", "--project", PROJECT, "--format=json"]
+    check("job-fetch-reads-describe-and-policy: one describe, one get-iam-policy, no list, the state holds the key",
+          r["rc"] == 0 and [c[4:] for c in describes] == [where] and [c[4:] for c in pols] == [where]
+          and not calls_of(r, "run", "jobs", "list") and r["state"].get("cloud_run_jobs") == {JOB: {
+              "service_account": f"payments-api-run@{DOM}", "iam": [pol(EXEC_OVER, STARTER_M)]}},
+          (r["rc"], r["out"][-300:], r["state"].get("cloud_run_jobs")))
+    check("job-fetch: the starter is read as <d>-run is, the summary line counts the Jobs",
+          r["state"].get("service_accounts", {}).get(STARTER) == {
+              "exists": True, "description": MK + "x", "iam": [pol(SAU, SH_M, m("payments-api-run"))]}
+          and ", 1 Cloud Run job(s)" in r["out"], (r["state"].get("service_accounts", {}).get(STARTER), r["out"][-300:]))
+
+    def only_attached(x):
+        for repo in x["repos"]:
+            repo["deploys"][0].pop("also_deployed_by")
+    register = job_reg(only_attached)
+    r = fetch(register, synced_stubs())
+    shared = r["state"].get("service_accounts", {}).get("shared-releaser", {})
+    r2 = wf.run(PLAN, files={"repos.yaml": register, "state.json": r["state"]})
+    check("job-fetch-reads-attached-accounts: an account named only in attached_by is in the state, the plan exits 0",
+          r["rc"] == 0 and shared.get("exists") is True and r2["rc"] == 0, (r["rc"], shared, r2["rc"], r2["out"][-300:]))
+
+    r = fetch(job_reg(), synced_stubs(job=False))
+    r2 = wf.run(PLAN, files={"repos.yaml": job_reg(), "state.json": r["state"]})
+    plan_ = json.loads(r2["files"].get("plan.json") or "[]")
+    check("job-fetch-missing-job: no key for the Job, no policy read, the plan has job-missing, exit 0",
+          r["rc"] == 0 and r["state"].get("cloud_run_jobs") == {} and not calls_of(r, "run", "jobs", "get-iam-policy")
+          and r2["rc"] == 0 and [a["details"]["job"] for a in plan_ if a["action"] == "job-missing"] == [JOB],
+          (r["rc"], r["out"][-300:], r2["rc"], plan_))
+
+    r = fetch(job_reg(), synced_stubs(), env={"JOB_DENIED": "1"})
+    check("job-fetch-describe-denied-fails: exit 1 with the text, nothing written", r["rc"] == 1 and (
+        f"error: register: gcloud run jobs describe {JOB} failed: ERROR: (gcloud.run.jobs.describe) PERMISSION_DENIED"
+    ) in r["out"] and "state.json" not in r["files"], (r["rc"], r["out"][-300:]))
+    for label, answer in (("empty", ""), ("not JSON", "x"), ("a list", "[]"), ("no account", {"spec": {"template": {}}})):
+        r = fetch(job_reg(), synced_stubs(extra={f"job-{JOB}.json": answer}))
+        check(f"job-fetch: a describe answer that is {label} is a failed read", r["rc"] == 1 and (
+            f"error: register: gcloud run jobs describe {JOB} gave no readable answer; nothing was changed") in r["out"]
+            and "state.json" not in r["files"] and "Traceback" not in r["out"], (r["rc"], r["out"][-300:]))
+    for label, answer in (("{}", {}), ("empty", "")):
+        r = fetch(job_reg(), synced_stubs(extra={f"jobpol-{JOB}.json": answer}))
+        check(f"job-fetch: a Job policy {label} is a failed read", r["rc"] == 1 and (
+            f"error: register: gcloud run jobs get-iam-policy {JOB} gave no readable policy") in r["out"]
+            and "state.json" not in r["files"], (r["rc"], r["out"][-300:]))
+
+    cond = {"role": EXEC, "members": [STARTER_M], "condition": {"title": "t", "expression": "true"}}
+    for label, name, stub in (("the Job's policy", JOB, f"jobpol-{JOB}.json"),
+                              ("the starter's policy", STARTER, f"pol-{STARTER}.json")):
+        r = fetch(job_reg(), synced_stubs(extra={stub: policy_doc(cond)}))
+        check(f"job-fetch-condition-stops: {label}", r["rc"] == 1 and (
+            f"error: {name}: the policy carries an IAM condition; repos-deploy-scope cannot manage conditional bindings, "
+            "nothing was changed") in r["out"] and "state.json" not in r["files"], (r["rc"], r["out"][-300:]))
+
+    r = fetch(MODE_REG, synced_stubs(), live=LIVE)
+    check("no-job-entry-no-new-call: no run jobs call, no cloud_run_jobs key, today's summary line",
+          r["rc"] == 0 and not calls_of(r, "run", "jobs") and "cloud_run_jobs" not in r["state"]
+          and "Cloud Run job" not in r["out"], (r["rc"], r["out"][-300:]))
+
+
 def main():
+    job_fetch_cases()
     planner_cases()
     m1_cases()
     s5_cases()
