@@ -387,10 +387,43 @@ def tester_cases():
     check("tester last step: a retired account alone is not a finding", r["rc"] == 0 and "::error" not in r["out"], r["out"])
 
 
+STARTER = "nightly-sweep-invoker"
+SD = "Starter account of Cloud Run job nightly-sweep (standard kind starter; derived by the register, do not edit)"
+
+
+def starter_reg():
+    """MODE_REG with one Cloud Run job that has a starter, on payments-api."""
+    reg = yaml.safe_load(MODE_REG)
+    reg["repos"][0]["deploys"].append({"cloud_run_job": "nightly-sweep", "region": "europe-west1",
+                                       "runs_as": "payments-api", "starter": {"attached_by": ["payments-api-run"]}})
+    return yaml.safe_dump(reg, sort_keys=False)
+
+
+def starter_cases():
+    reg = starter_reg()
+    st = {"service_accounts": []}
+    r = run_step(PLAN, {"repos.yaml": reg, "state.json": st})
+    owned = json.loads(r["files"].get("owned.json", "null") or "null")
+    plan = json.loads(r["files"].get("plan.json", "null") or "null") or []
+    check("starter plan: owned.json holds the derived starter",
+          r["rc"] == 0 and owned == {"names": sorted(OWNED + [STARTER])}, (r["out"], owned))
+    r2 = run_step(APPLY, {"plan.json": plan, "owned.json": owned})
+    made = [c for c in r2["calls"] if c[4] == STARTER]
+    check("starter apply: the second check lets it through; created marked, with its own name as display name",
+          r2["rc"] == 0 and made == [["gcloud", "iam", "service-accounts", "create", STARTER,
+                                      f"--project={PROJECT}", f"--display-name={STARTER}", f"--description={MK}{SD}",
+                                      "--quiet"]], (r2["rc"], r2["out"], r2["calls"]))
+    for ro, first in (("false", "Examined **5** service account(s); **1** plan entr(ies)."),
+                      ("true", "Examined **5** registered and **0** live service account(s); report_only: **0** difference(s), **0** extra.")):
+        r = run_step(REPORT, {"repos.yaml": reg, "plan.json": [act("in-sync", {})], "state.json": st}, env={"REPORT_ONLY": ro})
+        check(f"starter report (report_only={ro}): N counts the derived starter",
+              r["rc"] == 0 and (r["summary"].splitlines() + ["", "", ""])[2] == first, (r["out"], r["summary"]))
+
+
 def main():
     wiring()
     for fn in (fetch_cases, plan_cases, report_cases, apply_cases, last_cases, owned_and_poison_cases,
-               tester_cases):
+               tester_cases, starter_cases):
         try:
             fn()
         except (SystemExit, Exception) as e:
