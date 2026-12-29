@@ -45,26 +45,92 @@ MAPPING = {"distribute": [
 SOURCES = {"R2_ACCESS_KEY_ID": SECRET_VALUE, "R2_SECRET_ACCESS_KEY": OTHER_VALUE, "UNRELATED": "x"}
 
 GH_STUB = r"""#!/usr/bin/env bash
-# records argv (one line per call); `secret set` stdin goes to stdin.log; GET environment answered
-# from existing-envs.txt ("<repo>/<env>" per line), otherwise HTTP 404.
+# records argv (one line per call) in calls.log, and the token with it in tokens.log. An
+# Environment `secret set` appends stdin to stdin.log; a repository one stores it byte for byte in
+# stdin-<repo>-<NAME>.bin. GET environment is answered from existing-envs.txt, GET repository from
+# repos.txt, GET repository secret from state/<repo>/<NAME> (its updated_at).
 echo "$*" >> "$STUB_DIR/calls.log"
+echo "$GH_TOKEN $*" >> "$STUB_DIR/tokens.log"
 if [ "$1" = "secret" ] && [ "$2" = "set" ]; then
   if [ -n "$FAIL_ON" ] && [ "$3" = "$FAIL_ON" ]; then cat > /dev/null; echo "gh: HTTP 500" >&2; exit 1; fi
-  cat >> "$STUB_DIR/stdin.log"; echo >> "$STUB_DIR/stdin.log"
+  name="$3"; repo=""; has_env=""; prev=""
+  for a in "$@"; do
+    [ "$a" = "--env" ] && has_env=1
+    [ "$prev" = "--repo" ] && repo="${a#*/}"
+    prev="$a"
+  done
+  if [ -n "$has_env" ]; then
+    cat >> "$STUB_DIR/stdin.log"; echo >> "$STUB_DIR/stdin.log"
+    exit 0
+  fi
+  if [ "$FAIL_REPO" = "$repo" ]; then cat > /dev/null; echo "gh: HTTP 500" >&2; exit 1; fi
+  cat > "$STUB_DIR/stdin-$repo-$name.bin"
+  mkdir -p "$STUB_DIR/state/$repo"
+  f="$STUB_DIR/state/$repo/$name"
+  if [ "${READBACK_LAG:-0}" -gt 0 ]; then
+    if [ -f "$f" ]; then cp "$f" "$f.before"; else rm -f "$f.before"; fi
+    echo "$READBACK_LAG" > "$f.lag"
+  fi
+  if [ -n "$HIDE_AFTER_WRITE" ]; then rm -f "$f"
+  elif [ -z "$STALE_READBACK" ]; then echo "2026-01-02T00:00:00Z" > "$f"
+  fi
   exit 0
 fi
 if [ "$1" = "api" ]; then
+  path=""; jqx=""; prev=""
   for a in "$@"; do
-    case "$a" in
-      repos/*/environments/*)
-        rest="${a#repos/*/}"; repo="${rest%%/environments/*}"; env="${rest##*/environments/}"
-        env="${env%%\?*}"
-        if grep -qx "$repo/$env" "$STUB_DIR/existing-envs.txt"; then echo '{}'; exit 0; fi
-        echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
-    esac
+    case "$a" in repos/*) path="$a" ;; esac
+    [ "$prev" = "--jq" ] && jqx="$a"
+    prev="$a"
   done
+  # like real gh: on an HTTP error the raw body goes to stdout and --jq is not applied.
+  fail() {
+    printf '{"message":"%s","status":"%s"}\n' "$2" "$1"
+    echo "gh: $2 (HTTP $1)" >&2
+    exit 1
+  }
+  answer() {
+    if [ -n "$jqx" ]; then printf '%s' "$1" | jq -r "$jqx"; else printf '%s\n' "$1"; fi
+    exit 0
+  }
+  case "$path" in
+    repos/*/environments/*)
+      rest="${path#repos/*/}"; repo="${rest%%/environments/*}"; env="${rest##*/environments/}"
+      env="${env%%\?*}"
+      if grep -qx "$repo/$env" "$STUB_DIR/existing-envs.txt"; then echo '{}'; exit 0; fi
+      echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+    repos/*/*/actions/secrets/*)
+      rest="${path#repos/*/}"; repo="${rest%%/actions/*}"; name="${rest##*/}"
+      [ -z "$DENY_SECRET_READ" ] || fail 403 "Resource not accessible by integration"
+      f="$STUB_DIR/state/$repo/$name"
+      if [ -f "$f.lag" ] && [ "$(cat "$f.lag")" -gt 0 ]; then
+        echo "$(($(cat "$f.lag") - 1))" > "$f.lag"
+        f="$f.before"
+      fi
+      [ -f "$f" ] || fail 404 "Not Found"
+      answer "{\"name\":\"$name\",\"created_at\":\"2025-01-01T00:00:00Z\",\"updated_at\":\"$(cat "$f")\"}" ;;
+    repos/*/*/*) ;;
+    repos/*/*)
+      repo="${path##*/}"
+      if [ -f "$STUB_DIR/repos.txt" ]; then
+        state=$(awk -v r="$repo" '$1 == r { print $2 }' "$STUB_DIR/repos.txt")
+      else
+        state=private
+      fi
+      case "$state" in
+        private) answer '{"private":true,"archived":false}' ;;
+        public) answer '{"private":false,"archived":false}' ;;
+        archived) answer '{"private":true,"archived":true}' ;;
+        *) fail 404 "Not Found" ;;
+      esac ;;
+  esac
 fi
 exit 0
+"""
+
+# Records its arguments and returns at once: no case really sleeps.
+SLEEP_STUB = r"""#!/usr/bin/env bash
+echo "$*" >> "$STUB_DIR/sleeps.log"
 """
 
 
@@ -78,26 +144,40 @@ def step_body(name):
     raise AssertionError("step %r not found in %s:%s" % (name, WORKFLOW.name, JOB))
 
 
-def run_steps(mapping=MAPPING, sources=SOURCES, existing=("api/prod",), dry_run="false", only="", fail_on=""):
-    """Run the steps in order in one temp dir; return (rc, output, calls, stdin_log)."""
+def run_steps_full(mapping=MAPPING, sources=SOURCES, existing=("api/prod",), dry_run="false", only="",
+                   fail_on="", only_repo="", source_value="", repo_state=None, repo_secrets=None,
+                   stale_readback=False, hide_after_write=False, readback_lag=0, deny_secret_read=False,
+                   fail_repo=""):
+    """Run the steps in order in one temp dir; return everything the stubs and the bodies recorded."""
     bodies = [step_body(n) for n in STEPS]
     with tempfile.TemporaryDirectory(dir=str(ROOT / ".scratch") if (ROOT / ".scratch").is_dir() else None) as d:
         d = Path(d)
         stub = d / "bin"
         stub.mkdir()
-        gh = stub / "gh"
-        gh.write_text(GH_STUB)
-        gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
-        (d / "existing-envs.txt").write_text("".join(e + "\n" for e in existing))
-        (stub / "calls.log").write_text("")
-        (stub / "stdin.log").write_text("")
+        for tool, text in (("gh", GH_STUB), ("sleep", SLEEP_STUB)):
+            path = stub / tool
+            path.write_text(text)
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        for log in ("calls.log", "stdin.log", "tokens.log", "sleeps.log"):
+            (stub / log).write_text("")
         (stub / "existing-envs.txt").write_text("".join(e + "\n" for e in existing))
+        if repo_state is not None:
+            (stub / "repos.txt").write_text("".join("%s %s\n" % kv for kv in repo_state.items()))
+        for key, updated_at in (repo_secrets or {}).items():
+            path = stub / "state" / key
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(updated_at + "\n")
         (d / "mapping.yaml").write_text(json.dumps(mapping))
         env = dict(os.environ)
         env.update({
             "PATH": "%s:%s" % (stub, env["PATH"]), "STUB_DIR": str(stub),
             "FAIL_ON": fail_on, "MAPPING_FILE": "mapping.yaml", "DRY_RUN": dry_run, "ONLY": only,
+            "ONLY_REPO": only_repo, "SOURCE_VALUE": source_value,
             "SOURCES_JSON": json.dumps(sources), "ORG": ORG, "GH_TOKEN": "tok-not-a-real-token",
+            "REPO_GH_TOKEN": "tok-repo-not-a-real-token",
+            "FAIL_REPO": fail_repo, "STALE_READBACK": "1" if stale_readback else "",
+            "HIDE_AFTER_WRITE": "1" if hide_after_write else "", "READBACK_LAG": str(readback_lag),
+            "DENY_SECRET_READ": "1" if deny_secret_read else "",
             "GITHUB_REPOSITORY_OWNER": ORG, "GITHUB_OUTPUT": str(d / "out"), "GITHUB_STEP_SUMMARY": str(d / "summary"),
         })
         out, rc = "", 0
@@ -111,9 +191,23 @@ def run_steps(mapping=MAPPING, sources=SOURCES, existing=("api/prod",), dry_run=
         summary = d / "summary"
         if summary.exists():
             out += summary.read_text()
-        calls = (stub / "calls.log").read_text().splitlines()
-        stdin = (stub / "stdin.log").read_text()
-    return rc, out, calls, stdin
+        result = {
+            "rc": rc, "out": out,
+            "calls": (stub / "calls.log").read_text().splitlines(),
+            "stdin": (stub / "stdin.log").read_text(),
+            "stdin_files": {f.name: f.read_bytes() for f in stub.glob("stdin-*.bin")},
+            "tokens": (stub / "tokens.log").read_text().splitlines(),
+            "sleeps": (stub / "sleeps.log").read_text().splitlines(),
+            "github_output": (d / "out").read_text() if (d / "out").exists() else "",
+        }
+    # An HTTP error body used as data would show up here.
+    assert '"message"' not in out, "an API error body reached the output: %s" % out[-300:]
+    return result
+
+
+def run_steps(*args, **kwargs):
+    r = run_steps_full(*args, **kwargs)
+    return r["rc"], r["out"], r["calls"], r["stdin"]
 
 
 def secret_sets(calls):
@@ -270,6 +364,84 @@ def source_absent_from_sources_json_is_refused_like_an_empty_one():
     rc, out, calls, _ = run_steps(sources=src)
     assert rc != 0, "a source the caller did not pass must fail"
     assert secret_sets(calls) == []
+
+
+# Pins of today's behaviour for an Environment-only mapping: exact calls, exact output.
+
+WOULD_CALLS = ["api repos/Example-Org/api/environments/prod"] * 2
+WRITE_CALLS = ["secret set R2_ACCESS_KEY_ID --env prod --repo Example-Org/api",
+               "secret set R2_SECRET_ACCESS_KEY --env prod --repo Example-Org/api"]
+VALIDATED = "validated 2 target(s) in 1 repo(s)\n"
+HEADER_REAL = "### distribute-env-secrets\nExamined 2 target(s); dry_run=false. Names only, no values.\n"
+HEADER_DRY = "### distribute-env-secrets\nExamined 2 target(s); dry_run=true. Names only, no values.\n"
+
+
+@case
+def g1_environment_only_mapping_makes_exactly_todays_calls():
+    calls = run_steps_full()["calls"]
+    assert calls == WOULD_CALLS + WRITE_CALLS, calls
+    calls = run_steps_full(dry_run="true")["calls"]
+    assert calls == WOULD_CALLS, calls
+
+
+@case
+def g2_environment_only_mapping_prints_exactly_todays_output():
+    out = run_steps_full(dry_run="false")["out"]
+    assert out == (VALIDATED
+                   + "set R2_ACCESS_KEY_ID in Example-Org/api environment prod\n"
+                   + "set R2_SECRET_ACCESS_KEY in Example-Org/api environment prod\n"
+                   + "examined 2 target(s)\n" + HEADER_REAL
+                   + "- set `R2_ACCESS_KEY_ID` in `api` / `prod`\n"
+                   + "- set `R2_SECRET_ACCESS_KEY` in `api` / `prod`\n"), repr(out)
+    out = run_steps_full(dry_run="true")["out"]
+    assert out == (VALIDATED
+                   + "would set R2_ACCESS_KEY_ID in Example-Org/api environment prod (from R2_ACCESS_KEY_ID)\n"
+                   + "would set R2_SECRET_ACCESS_KEY in Example-Org/api environment prod (from R2_SECRET_ACCESS_KEY)\n"
+                   + "examined 2 target(s)\n" + HEADER_DRY
+                   + "- would set `R2_ACCESS_KEY_ID` in `api` / `prod`\n"
+                   + "- would set `R2_SECRET_ACCESS_KEY` in `api` / `prod`\n"), repr(out)
+
+
+@case
+def g3_missing_environment_prints_exactly_todays_output():
+    r = run_steps_full(existing=())
+    assert r["rc"] == 1, r["rc"]
+    assert r["out"] == VALIDATED + "::error::missing environment api/prod; run repos-environments first\n", repr(r["out"])
+    assert r["calls"] == WOULD_CALLS, r["calls"]
+
+
+@case
+def g4_failed_write_prints_exactly_todays_output():
+    r = run_steps_full(fail_on="R2_SECRET_ACCESS_KEY")
+    assert r["rc"] == 1, r["rc"]
+    assert r["out"] == (VALIDATED
+                        + "set R2_ACCESS_KEY_ID in Example-Org/api environment prod\n"
+                        + "::error::run failed part-way; already written (names only): api/prod/R2_ACCESS_KEY_ID\n"
+                        + "gh: HTTP 500\n" + HEADER_REAL
+                        + "- set `R2_ACCESS_KEY_ID` in `api` / `prod`\n"), repr(r["out"])
+
+
+@case
+def g5_unmatched_only_prints_exactly_todays_output():
+    r = run_steps_full(only="NO_SUCH_SOURCE")
+    assert r["rc"] == 1, r["rc"]
+    assert r["out"] == "::error::zero targets examined (mapping has 2 entries, only='NO_SUCH_SOURCE')\n", repr(r["out"])
+    assert r["calls"] == [], r["calls"]
+
+
+@case
+def row_without_environment_and_without_scope_keeps_todays_refusal():
+    m = {"distribute": [{"source": "R2_ACCESS_KEY_ID", "repo": "api", "name": "R2_ACCESS_KEY_ID"}]}
+    r = run_steps_full(mapping=m)
+    assert r["rc"] == 1, "rc=%d out=%s" % (r["rc"], r["out"][-300:])
+    assert "entry 0 must have exactly non-empty string keys source, repo, environment, name" in r["out"], r["out"][-300:]
+
+
+@case
+def environment_only_failure_prints_no_not_written_line():
+    r = run_steps_full(fail_on="R2_SECRET_ACCESS_KEY")
+    assert r["rc"] == 1, "rc=%d out=%s" % (r["rc"], r["out"][-300:])
+    assert "already written" in r["out"] and "not written" not in r["out"], r["out"][-300:]
 
 
 def main():
