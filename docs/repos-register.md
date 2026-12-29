@@ -962,6 +962,7 @@ planner repeats the check. The schema states the types too. Names match the whol
 | 16 | the subject `repo:<org>/<repo>:environment:<env>` over 127 bytes | `the sign-in subject is <n> bytes, Google allows 127: shorten the Environment name` |
 | 17 | a name ending `-tester` in `service_accounts` or in a repo's `gcp.service_accounts` | `<name> is a standard account, derived from test_signin; remove this line` |
 | 18 | `also_deployed_by` or `invokers` holding a name that ends `-tester` | `deploys[i].<key> holds <name>: a test sign-in account reads one secret and nothing else` |
+| 18 | `also_deployed_by` or `invokers` holding a name that ends `-invoker` | `deploys[i].<key> holds <name>: a starter account starts one Cloud Run job and nothing else` |
 | 19 | a second `test_signin` for one `cloud_run` name, in any other entry of the register, the same value or not (with two regions, one entry carries the key) | `deploys[i].test_signin is a second one for <d>, which deploys[j] already has: keep the key on one entry` |
 
 Rules 12 to 19 were added in v8.5.0. Rules 2 and 3 cover `test_signin` too:
@@ -1321,6 +1322,10 @@ the three.
      most 240 bytes, and a display name only if the register gives one.
   2. The register turns the mode on.
   3. F6 then finds every account marked and in sync.
+
+  Between step 1 and step 2 the register is still without the mode, so every account-step run that
+  lists a marked deployer exits `1` and plans nothing, the weekly run included. Merge the register
+  change right after the accounts are marked.
 
   F6 itself still never adds the marker. An account that was not handed over is unmarked, so F6
   refuses it by name and changes nothing.
@@ -2405,6 +2410,12 @@ with rule 2. `<i>` is the entry's index, `<v>` is the value as JSON. The error i
 | J8 | an `attached_by` name ends `-run` and is not in `service_accounts` | `deploys[<i>].starter.attached_by holds <name>, which is not in service_accounts` |
 | J9 | `starter` is present and `<job>-invoker` is shorter than 6 or longer than 30 characters | `deploys[<i>].cloud_run_job <job>: the starter account <job>-invoker is <n> chars, must be 6-30` |
 | J9 | an entry with `cloud_run` holds `runs_as` or `starter` | `deploys[<i>].<key> belongs to a cloud_run_job entry` |
+| J10 | a `cloud_run_job` entry holds `env_secret`, `public`, `image_repository` or `runtime_service_account` | `deploys[<i>].<key> belongs to a cloud_run entry` (the account keys and `test_signin` are rule 3, `environment` is E3) |
+| J11 | a `cloud_run_job` entry holds `gke` | `deploys[<i>].gke belongs to a gke entry` |
+| J12 | a `cloud_run_job` entry has no `region` | `deploys[<i>].cloud_run_job <job> needs region` |
+
+The schema also refuses every other key on a `cloud_run_job` entry, so a misspelt `starter` is
+not silently ignored.
 
 Rule 8 of [§12.2](#122-keys-and-validator-rules) refuses a `<job>-invoker` listed under
 `service_accounts`.
@@ -2449,7 +2460,7 @@ The second check before writing (`owned.json`) gains:
    "serviceAccount:shared-releaser@example-proj.iam.gserviceaccount.com",
    "serviceAccount:payments-api-run@example-proj.iam.gserviceaccount.com"]}},
  "jobs": {"nightly-sweep": {"role": "roles/run.jobsExecutorWithOverrides",
-   "member": "serviceAccount:nightly-sweep-invoker@example-proj.iam.gserviceaccount.com"}}}
+   "member": "serviceAccount:nightly-sweep-invoker@example-proj.iam.gserviceaccount.com", "region": "europe-west1"}}}
 ```
 
 `cloud_run_jobs` and `jobs` are written only when the register has a `cloud_run_job` entry. So
@@ -2472,6 +2483,41 @@ F7 then plans the act-as lines and one `job-missing`, and the run prints
 `::notice::Cloud Run job <job> does not exist yet; its starter line is written by the next run after the first deploy`.
 Run `repos-deploy-scope` again after that deploy. The weekly `report_only` runs of F6 and F7
 ([§12.8](#128-report_only-and-the-weekly-run)) are the check afterwards.
+
+**A first nightly job, step by step.** The example is the Job `nightly-sweep` of
+[§15.1](#151-the-keys). The register can give none of the project-level rights named below; the
+access-provisioning side gives them.
+
+1. Add the `cloud_run_job` entry with its `starter` to the register, and merge it.
+2. Run the account step, `repos-service-accounts`. It creates `nightly-sweep-invoker`.
+3. Run the scope step, `repos-deploy-scope`. It writes who may attach the starter and reports that
+   the Job was not found in its region. Run these two in this order: the scope step fails without the
+   starter.
+4. Create the Job with the project's first deploy, running as `payments-api-run` in the entry's
+   region. The account that does this needs the right to create Cloud Run Jobs in the project
+   (`run.jobs.create`, which `roles/run.developer` on the project holds), and must be allowed to act
+   as `payments-api-run`. `repo-admin`, `payments-api-deployer` and each `also_deployed_by` account
+   of `payments-api` may act as it. F7's line for a deployer is on one service, so it does not let
+   that deployer create a Job: use an account that the access-provisioning side gave the right.
+5. Run `repos-deploy-scope` again. It writes the line on the Job that lets the starter start it.
+6. Create the Cloud Scheduler job as one of the `attached_by` accounts, because creating it means
+   attaching the starter. That account also needs the right to create Scheduler jobs
+   (`cloudscheduler.jobs.create`), and the Cloud Scheduler API must be on.
+
+   ```bash
+   gcloud scheduler jobs create http nightly-sweep --location=europe-west1 --schedule='0 2 * * *' \
+     --http-method=POST \
+     --uri=https://run.googleapis.com/v2/projects/example-proj/locations/europe-west1/jobs/nightly-sweep:run \
+     --oauth-service-account-email=nightly-sweep-invoker@example-proj.iam.gserviceaccount.com
+   ```
+
+7. Check that it really runs. Start it once with
+   `gcloud scheduler jobs run nightly-sweep --location=europe-west1`. Then
+   `gcloud scheduler jobs describe nightly-sweep --location=europe-west1` must show a
+   `lastAttemptTime` and no error code under `status`, and
+   `gcloud run jobs executions list --job=nightly-sweep --region=europe-west1` must hold one more
+   execution than before. Count the executions again after the first scheduled time. A green
+   workflow run does not show that the Job runs.
 
 ### 15.6 Taking a starter out
 
@@ -2496,7 +2542,9 @@ Written before the code, each failing first. Names are the contract.
 
 - `schema-job-entry-accepted`, `schema-job-and-service-in-one-entry-refused`,
   `schema-starter-unknown-key-refused`, `schema-starter-without-attached-by-refused`
-- `job-J1` to `job-J9b`, one per rule row; `job-valid-register-passes`,
+- `job-J1` to `job-J11_region_needed`, one per rule row; `job-entry-service-keys-refused`,
+  `job-entry-misspelt-key-refused`, `rule18-starter-is-no-deploy-account`,
+  `rule18-starter-is-no-caller`; `job-valid-register-passes`,
   `job-rules-reported-in-order`, `rule8-listed-starter-refused`, `owned-names-hold-the-starter`
 
 **`tests/run_repos_derive_tests.py`**

@@ -21,6 +21,8 @@ Waiting on someone else: see [Waiting / blocked](#waiting--blocked).
 
 ## Ready — release and stamp gates
 
+- [ ] **A missing or odd `region` of a SERVICE entry reaches the fetch step unchecked** (`repos-deploy-scope.yml`, "Fetch
+      live state"): the accounts-mode rules check `region` on `cloud_run_job` entries only, the schema runs later, in Plan. Size S.
 - [ ] **`dig +short ... | head -1` can fail by timing alone** (exit 141 under pipefail when several records come
       back; same shape as DECISIONS 2026-12-25 "version checks"): `actions/env-up/doctor-gcp.sh`,
       `actions/cloud-run-domain-mapping/check.sh`. Read the output first. Not seen in a run. Size S.

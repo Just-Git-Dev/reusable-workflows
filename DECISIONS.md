@@ -241,6 +241,8 @@
 
 **Supersedes** docs/repos-register.md section 12.7, "On, for a project that already runs: not supported": it becomes supported through a hand-over by the access side (the text is rewritten in the documentation change of this feature).
 
+**After review.** A starter is refused in `also_deployed_by` and `invokers`; a `cloud_run_job` entry is closed to other keys and needs `region`; a missing Job is a `::warning::` in the Report step (the run stays green); the second check also compares the region.
+
 **Not built.** Cloud Tasks queues; a verb that removes a line; a `retired` state for starters (without `starter`, F6 reports the account and F7 its lines, and a person removes them). This kind has not been run against a real project.
 
 ## 2026-12-26 — Land Dependabot #296: rotate-external-secret mints with 3.5.0 (patch, v8.8.2)

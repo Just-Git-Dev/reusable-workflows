@@ -76,7 +76,10 @@ Nothing else, and never a removal. `repo-admin` gets no line on the starter. An 
 `the Job does not exist yet: the project's own deploy creates it; run repos-deploy-scope again afterwards`.
 The apply step writes nothing for it and prints
 `::notice::Cloud Run job <job> does not exist yet; its starter line is written by the next run after the first deploy`.
-It is not a finding, in a `report_only` run too. The job summary counts the missing Jobs.
+It is not a finding, in a `report_only` run too. The job summary counts the missing Jobs, and the
+Report step warns once for each, naming the Job and the region:
+`::warning::<repo>: Cloud Run job <job> was not found in <region>; no line is written on it until a run finds it`.
+The run stays green.
 
 **Extra lines are reported, never removed.** Every line on the Job other than the wanted one, and every
 line on the starter other than `roles/iam.serviceAccountUser` for an `attached_by` account, is an
@@ -178,7 +181,7 @@ nothing is applied:
 No file, `{}`, or a missing key means such a line is never allowed. All of today's checks stay.
 
 Added in v8.9.0 (not released yet): `owned.json` also holds the starter under `act_as`, and
-`jobs.<job>` with the one `role` and `member`. A `run.job` line must have exactly that role and member.
+`jobs.<job>` with the one `role`, `member` and `region`. A `run.job` line must have exactly those.
 The role must be `roles/run.jobsExecutor` or `roles/run.jobsExecutorWithOverrides`, for a
 `serviceAccount:` member.
 
