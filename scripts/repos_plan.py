@@ -336,7 +336,7 @@ def _keys_without_the_mode(reg):
             errs.append(err(r["name"], "writers needs defaults.accounts: project-owned"))
         for who, i, dep in _deploy_entries({"repos": [r]}):
             errs.extend(err(who, f"deploys[{i}].{key} needs defaults.accounts: project-owned")
-                        for key in dep if key in MODE_ENTRY_KEYS)
+                        for key in dep if key in MODE_ENTRY_KEYS + ("cloud_run_job",))     # J1 is the last one
     return errs
 
 
@@ -388,8 +388,65 @@ def _signin_errors(reg, signins):
     return errs
 
 
+def _job_errors(reg, entries, deployables, sa_names):
+    """Rules J2-J9 over the `cloud_run_job` entries, one rule after the other (J1 goes with rule 2)."""
+    errs = []
+    jobs = [(who, i, dep, dep["cloud_run_job"]) for who, i, dep in entries if "cloud_run_job" in dep]
+    named = []                                  # the entries whose Job name passed J2
+    for who, i, dep, job in jobs:                                               # J2
+        if isinstance(job, str) and SERVICE_RE.fullmatch(job):
+            named.append((who, i, dep, job))
+        else:
+            errs.append(err(who, f"deploys[{i}].cloud_run_job must be a Cloud Run job name"))
+    first = {}                                                                  # J3
+    for who, _i, _dep, job in named:
+        if job in first:
+            errs.append(err(who, f"cloud_run_job {job} is also declared by {first[job]}: a Job belongs to exactly "
+                                 "one entry"))
+        else:
+            first[job] = who
+    for who, i, dep, _job in jobs:                                              # J4
+        runs_as = dep.get("runs_as")
+        if not isinstance(runs_as, str) or runs_as not in deployables:
+            errs.append(err(who, f"deploys[{i}].runs_as holds {_json(runs_as)}: want the cloud_run name of a service "
+                                 "in this register (the Job runs as its <name>-run account)"))
+    starters = [(who, i, dep["starter"]) for who, i, dep, _job in jobs if "starter" in dep]
+    for who, i, starter in starters:                                            # J5
+        if not isinstance(starter, dict) or set(starter) - {"attached_by", "overrides"}:
+            errs.append(err(who, f"deploys[{i}].starter holds {_json(starter)}: want {{attached_by: [...]}} and "
+                                 "optionally overrides: true"))
+    starters = [s for s in starters if isinstance(s[2], dict)]
+    for who, i, starter in starters:                                            # J6
+        if "overrides" in starter and starter["overrides"] is not True:
+            errs.append(err(who, f"deploys[{i}].starter.overrides must be true (a plain start omits the key)"))
+    attached = []
+    for who, i, starter in starters:                                            # J7
+        broken, bad = _bad_account_list(starter.get("attached_by"))
+        if broken:
+            errs.append(err(who, f"deploys[{i}].starter.attached_by holds {_json(bad)}: want a non-empty list of "
+                                 "unique short service account names"))
+        else:
+            attached.extend((who, i, name) for name in starter["attached_by"])
+    for who, i, name in attached:                                               # J8
+        if name == "repo-admin" or name.endswith(("-deployer", "-tester", "-invoker")):
+            errs.append(err(who, f"deploys[{i}].starter.attached_by holds {name}: name a <d>-run account of this "
+                                 "register or a shared account the access-provisioning side declares"))
+        elif name.endswith("-run") and name not in sa_names:
+            errs.append(err(who, f"deploys[{i}].starter.attached_by holds {name}, which is not in service_accounts"))
+    for who, i, dep, job in named:                                              # J9
+        n = len(f"{job}-invoker")
+        if "starter" in dep and not 6 <= n <= 30:
+            errs.append(err(who, f"deploys[{i}].cloud_run_job {job}: the starter account {job}-invoker is {n} chars, "
+                                 "must be 6-30"))
+    for who, i, dep in entries:                                                 # J9
+        if "cloud_run" in dep:
+            errs.extend(err(who, f"deploys[{i}].{key} belongs to a cloud_run_job entry")
+                        for key in dep if key in ("runs_as", "starter"))
+    return errs
+
+
 def validate_accounts_mode(reg):
-    """Rules 1-20 of docs/repos-register.md section 12.2 and E1-E4 of section 14.2. Raises PlanError listing every broken rule, in the
+    """Rules 1-20 of docs/repos-register.md section 12.2, the Job rules J1-J9 and E1-E4 of section 14.2. Raises PlanError listing every broken rule, in the
     table's order and, within a rule, in register order. A part with the wrong shape is skipped here."""
     if not isinstance(reg, dict):
         return
@@ -500,6 +557,7 @@ def validate_accounts_mode(reg):
             if broken:
                 errs.append(err(r["name"], f"writers holds {_json(bad)}: want a list of unique GitHub logins and "
                                            "<org>/<team-slug> teams"))
+    errs.extend(_job_errors(reg, entries, deployables, sa_names))               # J2-J9
     if errs:
         raise PlanError(errs)
 
