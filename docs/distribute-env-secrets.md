@@ -30,20 +30,25 @@ A repository secret is asked for per row with `scope: repository`; nothing else 
 public or archived target is refused.
 
 Acceptable only when all hold; the workflow checks only the last, the consumer's review the rest:
+
 - the credential is narrow: it reads one shared library and nothing else (for an App key: Contents read + Metadata read, installed only on the library repos), and writes nothing;
 - everyone with write access to the target repo may hold it: a repository secret has no branch rule and no reviewer gate;
 - no job relies on the name being absent outside an Environment (the silent-fallback case);
 - the target repo is private.
+
 Not acceptable: deploy credentials, cloud keys, tokens that write, database passwords, anything environment-specific. Those stay Environment secrets, the default.
+
 ## When the targets already hold a hand-set secret
 
 The first real run replaces every one of them, and GitHub cannot read an old value back. The workflow enforces none of the steps below: `only_repo` makes a pilot possible, it does not require one.
+
 1. Before any write, prove the source key itself: in a job that names the source Environment, mint a token with it and read the shared library. Red here means the source is wrong; nothing has been overwritten yet.
 2. Confirm every target uses the same App client id for this key. A target that mints with another App would break under this key.
 3. Dry run over all targets. Expect `would overwrite ..., last updated <date>` for each; a `would create` means that repo's hand-set secret has another name: stop and look. A green dry run does not prove the writer App can write (it holds a read-only token).
 4. Real run with `only_repo: <pilot>`, then run that repo's CI job that uses the key. Green there is the only proof of the value.
 5. If the pilot is red: stop. Generate a new private key on the App that repo uses and set it there by hand, from a file on stdin (`gh secret set <name> -R <org>/<repo> < key.pem`). The old value cannot be recovered.
 6. Real run without `only_repo`. Delete the App's old private key only after every target has had a green run. An App may hold up to 25 private keys at once (GitHub docs), so old and new work side by side meanwhile.
+
 The source Environment's branch policy must allow `main`: the job names the Environment and runs from `refs/heads/main` only.
 
 ## What it does not do
@@ -113,13 +118,16 @@ goes through `sources_json` as before. A source held only in the job's Environme
 absent source value(s)` and nothing is written. This limit also applies to today's callers of
 `sources_json`.
 
+One case does not fail: if the Environment lacks the source but a repository or organisation secret
+has the same name, that copy is used without an error. Keep no second copy under that name.
+
 ## What it does
 
 1. Validates the mapping (keys, types, names, uniqueness).
 2. Refuses the run if the job is not in the configured environment or `github.ref` is not
    `refs/heads/main`.
 3. Refuses an **empty** source value (same rule as `strict_values` in
-   [sync-bundle-key](sync-bundle-key.md)).
+   [sync-bundle-key](sync-bundle-key.md)); for a repository row a whitespace-only value is refused too.
 4. In App mode, mints one App installation token per kind of row, each narrowed to that kind's target
    repos: for Environment rows with `environments: write`, `actions: read` and `metadata: read`; for
    repository rows with `secrets: write` (`secrets: read` in a dry run) and `metadata: read`.
@@ -201,7 +209,16 @@ jobs:
       sources_json: ${{ toJSON(secrets) }}
 ```
 
-A second caller, for repository rows whose source is held only in an Environment:
+A second caller, for repository rows whose source is held only in an Environment. `only_repo` and
+`source_value` need the first release after v8.8.2 (not released yet): the tag in this snippet has
+neither. Its mapping file, `.github/distribute-repository-secrets.yaml`, holds repository rows with
+one source:
+
+```yaml
+distribute:
+  - {source: LIB_READER_KEY, repo: service-a, scope: repository, name: LIB_READER_KEY}
+  - {source: LIB_READER_KEY, repo: service-b, scope: repository, name: LIB_READER_KEY}
+```
 
 ```yaml
 name: distribute-repository-secrets
