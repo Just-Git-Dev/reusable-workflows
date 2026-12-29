@@ -377,6 +377,39 @@ def tester_checks():
           "rc=%d out=%r err=%r" % (rc, out[:300], err[:300]))
 
 
+STARTER = "nightly-sweep-invoker"
+SD = "Starter account of Cloud Run job nightly-sweep (standard kind starter; derived by the register, do not edit)"
+
+
+def job_register(mode="enforce", starter=True, job="nightly-sweep", **extra):
+    """mode_register with one `cloud_run_job` entry on payments-api."""
+    reg = mode_register(mode, **extra)
+    e = {"cloud_run_job": job, "region": "europe-west1", "runs_as": "payments-api"}
+    if starter:
+        e["starter"] = {"attached_by": ["payments-api-run"]}
+    reg["repos"][0]["deploys"].append(e)
+    return reg
+
+
+def with_starter(marked=True):
+    return state(*(full_state()["service_accounts"] + [live(STARTER, MK + SD if marked else SD, STARTER)]))
+
+
+def starter_checks():
+    four = [insync()] * 4
+    expect("starter-created-marked", job_register(), full_state(),
+           four + [act("create-service-account", name=STARTER, display_name=STARTER, description=MK + SD)])
+    expect("starter-report-is-drift", job_register("report"), full_state(),
+           four + [drift("create-service-account", name=STARTER, display_name=STARTER, description=MK + SD)])
+    expect("starter-live-marked-in-sync", job_register(), with_starter(), four + [insync()])
+    for mode in ("enforce", "report"):
+        expect_error("starter-live-unmarked-refused (%s)" % mode, job_register(mode), with_starter(marked=False),
+                     "%s: an account of this name already exists and is not marked [project-owned]: F6 never adopts "
+                     "an account" % STARTER)
+    expect("starter-key-removed-reports-unregistered-account", job_register(starter=False), with_starter(),
+           four + [act("unregistered-account", service_account=STARTER, description=MK + SD)])
+
+
 def main():
     N = "payments-api-deployer"
 
@@ -544,6 +577,7 @@ def main():
 
     mode_checks()
     tester_checks()
+    starter_checks()
 
     print("repos_sa_plan: %d checks, %d failed" % (COUNT[0], len(FAILURES)))
     for f in FAILURES:
