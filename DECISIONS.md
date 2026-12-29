@@ -2,8 +2,9 @@
 
 ## Index
 
-227 entries total — 93 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+228 entries total — 94 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-29` — [distribute-env-secrets: a repository secret as an explicit second target kind](#2026-12-29--distribute-env-secrets-a-repository-secret-as-an-explicit-second-target-kind)
 - `2026-12-26` — [Land Dependabot #296: rotate-external-secret mints with 3.5.0 (patch, v8.8.2)](#2026-12-26--land-dependabot-296-rotate-external-secret-mints-with-350-patch-v882)
 - `2026-12-26` — [Land Dependabot #294: auth 3.1.0 closes a debug-log advisory; Dependabot now reads actions/* (RCA, patch)](#2026-12-26--land-dependabot-294-auth-310-closes-a-debug-log-advisory-dependabot-now-reads-actions-rca-patch)
 - `2026-12-25` — [One Environment per deployer and main_only: built (minor, v8.8.0)](#2026-12-25--one-environment-per-deployer-and-main_only-built-minor-v880)
@@ -231,6 +232,22 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-29 — distribute-env-secrets: a repository secret as an explicit second target kind
+
+**Decision.** The owner said yes on 2026-12-29 to a second target kind, on condition that the copied key is narrow (it reads one shared library and writes nothing). The consumer has to prove that; the workflow cannot.
+
+- **Environment secrets stay the default** and existing mappings behave identically; cases that pin today's calls and output hold that.
+- **`scope: repository` per row, no input switch:** the choice is visible in the reviewed mapping, one file can hold both kinds, and no run-time flag can turn an Environment row into a repository write.
+- **`source_value`:** passing an Environment-held secret to a called workflow by name is documented and proven; `toJSON(secrets)` carrying it is neither.
+- **Two tokens, and the Environment mint gated on `repos != ''`:** each token holds only its kind's permission on only its kind's repos, and an empty repositories list would ask for the App's whole installation.
+- **Public targets are refused:** a repository secret there has no branch rule or reviewer gate, in a repo anyone can fork and propose changes to.
+- **No check for an Environment secret of the same name:** it would need the Environments permission on the repository token.
+- **Read-back** proves that the name exists and `updated_at` moved, never the value. It retries (5 reads, 3 s apart) because the read may lag the write.
+- **`only_repo`** makes a pilot possible. It is a tool, not a control: nothing requires it.
+- **Not superseded:** ruling Q2 (2026-10-21) and ensure-turnstile T1/T2 (2026-12-04).
+- **Rejected:** an organisation secret limited to selected repos.
+- **Release:** the owner's separate decision.
 
 ## 2026-12-26 — Land Dependabot #296: rotate-external-secret mints with 3.5.0 (patch, v8.8.2)
 
