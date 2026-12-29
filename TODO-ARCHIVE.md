@@ -638,3 +638,13 @@ its original `TODO.md` section. Text is verbatim.
       example does for `backend_ref`. Doc-only; no input-contract change. Size S.
   Closed 2026-12-08: docs/release-flow.md §Smoke states the rule.
 - [x] **`.githooks/pre-push` advertised `git push --no-verify`** — closed 2026-12-14 by step 6 (`plans/2026-12-14-public-prepush-fast-checks.md`): the hook runs `make prepush` and prints no bypass; `make hooks` and the README no longer mention one.
+
+## Archived 2026-12-30 (promote and rollback in a GitHub Environment)
+
+- [x] **`promote-image` and `rollback-service` cannot run in a GitHub Environment**: add the input `github_environment` to both, and a digest output to `promote-image`. (`.github/workflows/promote-image.yml`, `.github/workflows/rollback-service.yml`)
+  Closed 2026-12-30: both take `github_environment`; `promote-image` has the output `image_digest`. Not released, and not proven by a real run (TODO.md).
+- [x] **No rollback to an existing revision inside an Environment**: `rollback-service`'s second mode moves traffic back together with the revision's settings, and `deploy-cloud-run` does not offer it. (`.github/workflows/rollback-service.yml`)
+  Closed 2026-12-30: `to_revision` is a step of the same job, so the same input puts it in the Environment. Not released, not proven.
+- [x] **`docs/rollback-service.md` "Concurrency" says "once it adopts the same key, normal promotion"**, but the
+      workflow already uses the same key as `promote-image`. Reword. (`docs/rollback-service.md`)
+  Closed 2026-12-30: the "Concurrency" section is reworded.
