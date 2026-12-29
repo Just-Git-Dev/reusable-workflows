@@ -3524,7 +3524,7 @@
       "inputs": {
         "client_id": {
           "default": "",
-          "description": "Client id of the GitHub App that writes the environment secrets. Empty when github-token is used.",
+          "description": "Client id of the GitHub App that writes the secrets. Empty when github-token is used.",
           "required": false,
           "type": "string"
         },
@@ -3551,6 +3551,12 @@
           "description": "Optional: distribute only this source.",
           "required": false,
           "type": "string"
+        },
+        "only_repo": {
+          "default": "",
+          "description": "Optional: distribute only to this repo.",
+          "required": false,
+          "type": "string"
         }
       },
       "jobs": {
@@ -3572,6 +3578,10 @@
         },
         "github-token": {
           "description": "A token to use instead of the App (exactly one credential mode).",
+          "required": false
+        },
+        "source_value": {
+          "description": "Optional: the value of the one selected source, passed by name (for a source held only in the job Environment). Then sources_json must be {}.",
           "required": false
         },
         "sources_json": {
