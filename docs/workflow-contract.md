@@ -19,7 +19,7 @@ must not rely on it.
 |---|---|
 | The contract block in a workflow header, and the `contract` key in `catalog.json` | planned |
 | The `permissions_source` key in `catalog.json` | planned |
-| The helper action `actions/preconditions` | on main, not yet released |
+| The helper action `actions/preconditions` | released in v7.2.0 |
 | The override inputs `precondition_check` and `precondition_check_reason` | planned |
 | The drift gate (`make contract-drift`) | planned |
 | The release gate (`release.yml` runs the catalog and drift checks before it tags) | planned |

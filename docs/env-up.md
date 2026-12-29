@@ -460,7 +460,7 @@ no fix text names the access-provisioning repo:
 V1 and V2 wait as D10 says. An unmarked account is not waited for. An error other than "not found" on
 the policy read is `CANNOT-VERIFY` at once.
 
-A `cloud_run_job` entry (added in v8.9.0, not released yet) is not checked by env-up: the Job is
+A `cloud_run_job` entry (added in v8.9.0) is not checked by env-up: the Job is
 created by the project's first deploy, and the weekly `report_only` runs of F6 and F7 check it
 ([repos-register.md §15.5](repos-register.md#155-what-each-feature-does)).
 

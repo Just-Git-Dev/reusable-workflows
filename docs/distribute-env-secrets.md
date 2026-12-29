@@ -210,8 +210,7 @@ jobs:
 ```
 
 A second caller, for repository rows whose source is held only in an Environment. `only_repo` and
-`source_value` need the first release after v8.8.2 (not released yet): the tag in this snippet has
-neither. Its mapping file, `.github/distribute-repository-secrets.yaml`, holds repository rows with
+`source_value` need v8.9.0 or later. Its mapping file, `.github/distribute-repository-secrets.yaml`, holds repository rows with
 one source:
 
 ```yaml
