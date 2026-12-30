@@ -142,7 +142,7 @@ a pure planner. Contract: [repos-register](docs/repos-register.md).
 | [`bootstrap-cf-service.yml`](docs/bootstrap-cf-service.md) | Give a Cloud Run service a public hostname — Cloud Run domain mapping + DNS-only CNAME, or a proxied CNAME + Origin Rule host override |
 | [`bootstrap-r2-bucket.yml`](docs/bootstrap-r2-bucket.md) | Converge a Cloudflare R2 bucket for public downloads — bucket, custom domain, `r2.dev` off — and prove it with an upload / public-GET / delete probe |
 | [`publish-r2-artifact.yml`](docs/publish-r2-artifact.md) | Publish a build artifact to R2 as an immutable `<prefix>/<version>/` and advance `<prefix>/latest/` forward-only, with sha256 sidecars and a public read-back |
-| [`watch-scheduled.yml`](docs/watch-scheduled.md) | Open one issue per scheduled workflow of the calling repo that failed, was cancelled, timed out, is stuck, is switched off or did not start; comment while it lasts, close when a scheduled run is green again (first release after v8.9.0, not released yet) |
+| [`watch-scheduled.yml`](docs/watch-scheduled.md) | Open one issue per scheduled workflow of the calling repo that failed, was cancelled, timed out, is stuck, is switched off or did not start; comment while it lasts, close when a scheduled run is green again (added in v8.10.0) |
 
 Each workflow has a `docs/<name>.md` page with its full input/secret contract and
 copy-paste caller examples. The **release model** these deploy/promote workflows
@@ -166,7 +166,7 @@ permissions:
 
 jobs:
   ci:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v8.9.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/ci-go.yml@v8.10.0
     with:
       go_version_file: go.mod
       coverage_threshold: 50
@@ -184,7 +184,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.9.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/deploy-cloud-run.yml@v8.10.0
     with:
       gcp_project: my-project
       wif_provider: ${{ vars.GCP_WIF_PROVIDER }}

@@ -19,7 +19,7 @@ rebuild that could drift.
 
 For the build-and-deploy step itself, use `deploy-cloud-run` / `deploy-gke-service`.
 
-> **It can run in a GitHub Environment** (input `github_environment`; needs the first release after v8.9.0, not released yet).
+> **It can run in a GitHub Environment** (input `github_environment`; needs v8.10.0 or later).
 > See [Running in a GitHub Environment](#running-in-a-github-environment).
 
 ## Inputs
@@ -44,7 +44,7 @@ For the build-and-deploy step itself, use `deploy-cloud-run` / `deploy-gke-servi
 | `run_project` / `run_region` / `run_service` | `gar_project` / `gcp_region` / — | Cloud Run target (`deploy_target=cloud-run`) |
 | `commit_sha` | `''` | source commit of the promoted image; stamped as the live commit. Empty ⇒ `github.sha` (the released commit on a tag-triggered promote) |
 | `environment` | `''` | when set, also record a GitHub Deployment marking this env's live commit |
-| `github_environment` | `''` | the calling repo's GitHub Environment the job runs in; empty = none. Not `environment`, which is a label. See [Running in a GitHub Environment](#running-in-a-github-environment). Needs the first release after v8.9.0 (not released yet) |
+| `github_environment` | `''` | the calling repo's GitHub Environment the job runs in; empty = none. Not `environment`, which is a label. See [Running in a GitHub Environment](#running-in-a-github-environment). Needs v8.10.0 or later |
 | `record_github_deployment` | `true` | record the Deployment (needs `environment` + `deployments: write`) |
 | `enforce_forward_only` | `false` | reject an out-of-order (older) release — see below. Requires `environment` |
 | `source_wait_seconds` | `0` | wait up to N seconds for `:source_tag` to appear in GAR before failing — see "Racing the build" below. Must be `< timeout_minutes * 60` |
@@ -58,7 +58,7 @@ For the build-and-deploy step itself, use `deploy-cloud-run` / `deploy-gke-servi
 | Name | Value |
 |---|---|
 | `image` | the promoted image reference, `…:<target_tag>` |
-| `image_digest` | `sha256:<64 hex>` of what the promoted tag points at after the retag; on a dry run, of the source. Needs the first release after v8.9.0, not released yet |
+| `image_digest` | `sha256:<64 hex>` of what the promoted tag points at after the retag; on a dry run, of the source. Needs v8.10.0 or later |
 
 `image_digest` is empty, with a warning, when the registry could not be read within 60 seconds. The run stays
 green, so a job that needs the digest must refuse an empty value ([release-live-check](release-live-check.md)
@@ -130,7 +130,7 @@ permissions:
 
 jobs:
   promote:
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/promote-image.yml@v8.9.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/promote-image.yml@v8.10.0
     with:
       gcp_region: asia-south1
       gar_project: zs-products
@@ -185,7 +185,7 @@ jobs:
         include:
           - { svc: api,             type: deployment }
           - { svc: payment-enquiry, type: cron }
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/promote-image.yml@v8.9.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/promote-image.yml@v8.10.0
     with:
       gcp_region: ${{ vars.CLUSTER_REGION }}
       image_registry: ${{ vars.IMAGE_REGISTRY }}   # exact host stage pushed to
@@ -365,7 +365,7 @@ auth.
 
 ## Running in a GitHub Environment
 
-> **Not released yet**: needs the first release after v8.9.0.
+> Needs v8.10.0 or later.
 
 | Input | What it is |
 |---|---|

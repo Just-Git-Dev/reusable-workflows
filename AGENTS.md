@@ -119,7 +119,7 @@ are `name`, `uses`, `with`, `secrets`, `needs`, `if`, `permissions`, `strategy`,
 directly — marshal them through a preceding job, or commit per-environment config and
 select it in `build_command`. Seven workflows take `github_environment`: `deploy-cloud-run`, `run-db-job`,
 `release-live-check`, `deploy-cloudflare-pages`, `deploy-cloudflare-worker`, `promote-image` and
-`rollback-service` (the last two from the first release after v8.9.0, not released yet). An Environment's *secrets*
+`rollback-service` (the last two from v8.10.0). An Environment's *secrets*
 reach `deploy-cloudflare-pages` and `deploy-cloudflare-worker`, which declare the token they need;
 `deploy-cloud-run` and `run-db-job` declare no secret and use the Environment for the login subject and
 its rules only. `promote-image` and `rollback-service` declare two optional credential secrets, which can
