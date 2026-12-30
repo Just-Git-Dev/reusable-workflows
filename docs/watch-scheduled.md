@@ -22,7 +22,7 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-    uses: Just-Git-Dev/reusable-workflows/.github/workflows/watch-scheduled.yml@v8.9.0
+    uses: Just-Git-Dev/reusable-workflows/.github/workflows/watch-scheduled.yml@v8.10.0
 ```
 
 The tag in the example is the current one and does not hold the workflow yet: pin the first release after it. Twice a day is an example, not a rule.
