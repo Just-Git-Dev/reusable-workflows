@@ -2,9 +2,9 @@
 
 One workflow that a repo schedules to watch its own scheduled workflows. It opens one issue for each scheduled workflow that failed, was cancelled, timed out, is stuck, is switched off or did not start. It comments while the problem lasts and closes the issue when a later scheduled run is green.
 
-## Needs the first release after v8.9.0 (not released yet)
+## Needs v8.10.0 or later
 
-No released tag holds this workflow. Callers pin a release tag, so it cannot be called before the next release. Nothing has run against GitHub yet.
+Older tags do not hold this workflow. It has only been tested against a stand-in for GitHub: it has not run in a real repo yet.
 
 ## Caller example
 
@@ -25,7 +25,7 @@ jobs:
     uses: Just-Git-Dev/reusable-workflows/.github/workflows/watch-scheduled.yml@v8.10.0
 ```
 
-The tag in the example is the current one and does not hold the workflow yet: pin the first release after it. Twice a day is an example, not a rule.
+Twice a day is an example, not a rule.
 
 ## One caller per repository
 

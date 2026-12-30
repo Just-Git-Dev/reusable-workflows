@@ -269,8 +269,8 @@ against the 45 minutes the release waits for the deploy.
 ## Rolling back
 
 A rollback job signs in as the release account, so it starts on the base branch and names the
-Environment. [rollback-service](rollback-service.md) can name the Environment from the
-first release after v8.9.0 (not released yet); before that it cannot, and an old run on a
+Environment. [rollback-service](rollback-service.md) can name the Environment from
+v8.10.0; before that it cannot, and an old run on a
 tag ref cannot be re-run under an Environment that allows only the base branch.
 
 - **To a version released after the move to this form:** start the deploy workflow on the base branch

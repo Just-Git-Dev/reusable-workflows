@@ -10,7 +10,7 @@ artifact move, so mixing the two would corrupt that invariant. This workflow onl
 buys time — **the permanent fix is always `git revert` + a new linear tag through
 `promote-image`.**
 
-> **It can run in a GitHub Environment**, in both modes (input `github_environment`; needs the first release after v8.9.0, not released yet).
+> **It can run in a GitHub Environment**, in both modes (input `github_environment`; needs v8.10.0 or later).
 > See [Running in a GitHub Environment](#running-in-a-github-environment).
 
 ## Two modes
@@ -102,7 +102,7 @@ on:
 | `commit_sha` | `''` | source commit of the rolled-to image; stamped + recorded so forward-only stays accurate. Strongly recommended; empty ⇒ no stamp/record |
 | `reason` | `''` | incident ref, shown in summary + Deployment |
 | `environment` | `production` | GitHub Deployment environment name |
-| `github_environment` | `''` | the calling repo's GitHub Environment the job runs in; empty = none. Not `environment`, which is a label. See [Running in a GitHub Environment](#running-in-a-github-environment). Needs the first release after v8.9.0 (not released yet) |
+| `github_environment` | `''` | the calling repo's GitHub Environment the job runs in; empty = none. Not `environment`, which is a label. See [Running in a GitHub Environment](#running-in-a-github-environment). Needs v8.10.0 or later |
 | `record_github_deployment` | `true` | record a Deployment (+success) as the env's live-commit marker; needs `deployments: write` + a `commit_sha` |
 | `deploy_target` | (req) | `gke` \| `cloud-run` — no `none`, a rollback must roll |
 | `wif_provider` / `service_account` | `''` | keyless WIF; empty `wif_provider` ⇒ key-based auth |
@@ -292,7 +292,7 @@ mutating workflow has a safe plan mode.
 
 ## Running in a GitHub Environment
 
-> **Not released yet**: needs the first release after v8.9.0.
+> Needs v8.10.0 or later.
 
 | Input | What it is |
 |---|---|
