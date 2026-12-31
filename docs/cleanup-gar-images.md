@@ -673,7 +673,7 @@ between the sweep and an image you still need.
 
 ## Example caller
 
-Real deletions daily, with a dry-run preview on the 1st of the month.
+Real deletions weekly, with a dry-run preview on the 1st of the month.
 
 ```yaml
 name: Cleanup GAR images
