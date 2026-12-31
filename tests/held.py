@@ -18,7 +18,7 @@ body propagates out of the harness as it does for any other test.
 lists, so the `check(name, cond, detail="", held=None)` signature is the same everywhere.
 """
 
-OPEN_UNITS = ("group-0", "I4")
+OPEN_UNITS = ()
 
 
 def record(name, cond, detail, held, failures, helds, emit=print, open_units=OPEN_UNITS):

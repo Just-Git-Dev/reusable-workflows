@@ -675,80 +675,10 @@ def test_checker_catches_a_retyped_step():
             raise AssertionError(f"make_list accepted the empty or undefined variable {name}")
 
 
-RELEASE_YML = os.path.join(ROOT, ".github", "workflows", "release.yml")
-
-
-def target_recipe(text, target):
-    """The recipe lines of one Makefile target (up to the next unindented line)."""
-    m = re.search(rf"^{re.escape(target)}\s*:[^\n]*\n((?:\t[^\n]*\n|[ \t]*\n)*)", text, re.M)
-    assert m, f"no Makefile target {target!r}"
-    return m.group(1)
-
-
-def checks_run_file(path):
-    """True when a target listed in CHECKS runs `path` (the file's name appears in its recipe)."""
-    text = makefile_text()
-    return any(path in target_recipe(text, t) for t in checks())
-
-
-def workflow_make_calls(path):
-    with open(path, encoding="utf-8") as fh:
-        wf = yaml.safe_load(fh)
-    return [m.group(1) for job in wf["jobs"].values() for s in job.get("steps", []) if "run" in s
-            for m in MAKE_STEP.finditer(s["run"])]
-
-
 def test_checks_and_ci_yml_run_catalog_pin():
     """Pin, green today (R5): `catalog` is a target of CHECKS, and ci.yml runs it."""
     assert "catalog" in checks(), "CHECKS does not list catalog"
     assert "catalog" in targets_called(), "ci.yml does not run `make catalog`"
-
-
-def test_preconditions_tests_run_under_a_target_of_checks():
-    """R5, unheld (C9, 1): red until PR-5's Makefile line, green with it."""
-    assert checks_run_file("tests/run_preconditions_tests.py"), \
-        "no target of CHECKS runs tests/run_preconditions_tests.py"
-
-
-@held_marker.held("I4")
-def test_checks_ci_yml_and_release_yml_each_run_catalog_and_contract_drift():
-    """R5, held until I4: contract-drift exists nowhere yet and release.yml runs neither target."""
-    ci = checks()
-    for t in ("catalog", "contract-drift"):
-        assert t in ci, f"CHECKS does not list {t}"
-        assert t in targets_called(), f"ci.yml does not run `make {t}`"
-        assert t in workflow_make_calls(RELEASE_YML), f"release.yml does not run `make {t}`"
-
-
-@held_marker.held("I4")
-def test_contract_drift_tests_are_in_checks():
-    """R5, held until I4: the drift test file comes with R3 (C1)."""
-    assert checks_run_file("tests/run_contract_drift_tests.py"), \
-        "no target of CHECKS runs tests/run_contract_drift_tests.py"
-
-
-@held_marker.held("I4")
-def test_ci_yml_has_the_preconditions_selftest_job():
-    """R5, held until I4: the job runs the helper in mode inputs and in mode one and asserts the answers."""
-    with open(CI_YML, encoding="utf-8") as fh:
-        wf = yaml.safe_load(fh)
-    job = wf["jobs"].get("preconditions-selftest")
-    assert job, "ci.yml has no job `preconditions-selftest`"
-    steps = job["steps"]
-    uses = [(i, s) for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("./actions/preconditions")]
-
-    def later(i, sid, *needles):
-        return any(all(n in (str(s.get("run", "")) + str(s.get("if", ""))) for n in (f"steps.{sid}.outputs", *needles))
-                   for s in steps[i + 1:])
-
-    inp = [(i, s) for i, s in uses if (s.get("with") or {}).get("mode") == "inputs"]
-    one = [(i, s) for i, s in uses if (s.get("with") or {}).get("mode") == "one"]
-    assert inp and one, "the job must run ./actions/preconditions in mode inputs and in mode one"
-    i, s = inp[0]
-    assert later(i, s["id"], "results", "examined"), "no later step asserts examined >= 1 from the inputs step"
-    i, s = one[0]
-    assert later(i, s["id"], ".result", "skipped") and later(i, s["id"], ".http"), \
-        "no later step asserts result == skipped and an empty http from the one step"
 
 
 def test_held_marker_counts_held_red_and_fails_green_and_expired():

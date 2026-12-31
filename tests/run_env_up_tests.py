@@ -14,6 +14,7 @@ Usage:  python3 tests/run_env_up_tests.py
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1686,7 +1687,46 @@ def deployer_cases():
         fn()
 
 
+def probe_cases():
+    """probe_permissions, the testIamPermissions probe under `testperms`, sourced from a copy of
+    actions/env-up alone: the doctor needs no other action beside it."""
+    curl = ('#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> "$LOG"\n'
+            '[ -z "${FAIL:-}" ] || exit 7\nprintf "%s\\n%s" "$BODY" "$CODE"\n')
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        shutil.copytree(ACT, tmp / "env-up")
+        (tmp / "curl").write_text(curl)
+        (tmp / "curl").chmod(0o755)
+
+        def probe(body="{}", code="200", fail=""):
+            log = tmp / "curl.log"
+            log.write_text("")
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", LOG=str(log), BODY=body, CODE=code, FAIL=fail)
+            p = subprocess.run(["bash", "-c", '. "$1"; rc=0; probe_permissions tok https://x.invalid/p a.get b.get >"$2" || rc=$?\n'
+                                'echo "$rc|$TP_HTTP|$TP_ERR"', "-", str(tmp / "env-up" / "lib.sh"), str(tmp / "out")],
+                               capture_output=True, text=True, env=env)
+            out = tmp / "out"
+            return p.stdout.strip(), out.read_text().strip() if out.exists() else "", log.read_text(), p.stderr
+
+        st, missing, log, err = probe('{"permissions": ["a.get"]}')
+        check("probe: a 200 prints the permissions not granted", (st, missing) == ("0|200|", "b.get"), (st, missing, err))
+        check("probe: it POSTs the permissions, with the token as a bearer header",
+              all(s in log for s in ("-X\nPOST", "Authorization: Bearer tok", '{"permissions":["a.get","b.get"]}')), log)
+        st, missing, _, err = probe('{"permissions": ["a.get", "b.get"]}')
+        check("probe: all granted prints nothing", (st, missing) == ("0|200|", ""), (st, missing, err))
+        st, _, _, err = probe('{"error": "a.get b.get"}', "403")
+        check("probe: a non-200 returns 1 with the status and the body as the reason",
+              st == '1|403|HTTP 403: {"error": "a.get b.get"}', (st, err))
+        st, _, _, err = probe(fail="1")
+        check("probe: a curl failure returns 2 with no status", st == "2||curl failed", (st, err))
+        for body in ("<html>", "[]", '{"permissions": "a.get"}'):
+            st, _, _, err = probe(body)
+            check(f"probe: a 200 that is not the expected JSON ({body}) returns 1",
+                  st == "1|200|HTTP 200: the answer is not the expected JSON", (st, err))
+
+
 def main():
+    probe_cases()
     doctor_cases()
     two_register_cases()
     verdict_cases()

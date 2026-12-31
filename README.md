@@ -29,8 +29,6 @@ lands everywhere.
 > running, and the eleven principles + adoption scorecard that follow from fixing them.
 > It **follows** the `testing` skill, which is the source of truth for the general rules;
 > this document is their umbrella-repo application.
->
-> **What does a workflow need from its login?** Read the [workflow contract](docs/workflow-contract.md) — the planned fixed-shape contract each workflow will declare, checked in CI and (later) at run time; its status table says what has shipped.
 
 > **Coming from v3?** v4.0.0 (released) flipped three defaults (bundle
 > pinning on, `strict_values: true`; v5.0.0 made `sync-bundle-key` merge-only) and added env-file deploys, revision labels
@@ -65,7 +63,6 @@ Composite actions under `actions/`, used as a **step** (`uses: Just-Git-Dev/reus
 
 | Action | Purpose |
 |---|---|
-| [`preconditions`](docs/preconditions.md) | Run-time helper of the [workflow contract](docs/workflow-contract.md): after a login, asks Google whether the identity holds the permissions the workflow's contract lists, and warns or stops before anything is written. No workflow uses it yet |
 | [`release-source`](docs/release-source.md) | **Read-only** first job of a deploy workflow that the release flow starts on the base branch: before any sign-in, the tag exists, is annotated, is the `commit` it was started for and is on the base branch. A push to the base branch is a build run. Fails closed |
 | [`check-release-gate`](docs/check-release-gate.md) | **Read-only** root-release gate: for each service, the tag still points at the listed commit and the newest GitHub Actions `release-gate` check on it succeeded. It never waits and reports every service before failing |
 | [`ci-verdict`](docs/ci-verdict.md) | **Read-only**, for a service's `release-gate`: did CI already pass on this exact code (same commit, or a PR head with the identical git tree)? Outputs `reuse`, so the gate skips only the steps it marks as CI duplicates. Any doubt means `reuse=false` and the full suite runs |
@@ -206,7 +203,7 @@ change your production ops behind your back. **Never use `@main`.**
   changed default, or a behaviour change on a destructive path is a major bump.
   Read the [DECISIONS.md](DECISIONS.md) entry for a release before upgrading.
   A release in which any workflow starts needing a permission it did not need before is also a
-  major bump (see [workflow-contract](docs/workflow-contract.md)).
+  major bump.
 - **Let [Dependabot](AGENTS.md#then-let-dependabot-hold-it-for-you) keep the pin
   current** — it has updated reusable-workflow refs since March 2023. This repo is
   public and most callers are private, so nobody here can see that you are behind;
@@ -384,7 +381,7 @@ check is still a bug to fix. `ci.yml` calls the same make targets as the hook, s
   characters. The scan fails closed when it cannot run.
 - What CI runs, each one a make target you can run on demand: `tools` (local shellcheck and actionlint must equal CI's pinned versions, else it
   prints the install hint), `actionlint`, `canary`, `shellcheck`, `preflight` (vendored workflow-preflight), `zizmor` (workflow security audit, policy `zizmor.yml`), `venv` (`.venv` built from
-  `requirements-ci.txt`, the same file CI installs), the catalog, docs, version-sweep, v1-alias and
+  `requirements-ci.txt`, the same file CI installs), the catalog, docs, version-sweep and
   doc-example checks, the fixture and step-body test suites, `tools-promtool` (promtool must be the
   pinned 3.13.1, the alertgen oracle), `alertgen`, the gate's own tests, then the
   laptop-only `names` and `secrets` (below).
