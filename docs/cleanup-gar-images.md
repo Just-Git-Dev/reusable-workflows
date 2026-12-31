@@ -684,7 +684,7 @@ on:
         type: boolean
         default: true
   schedule:
-    - cron: '0 4 * * *'
+    - cron: '0 4 * * 0'
 
 permissions:
   contents: read
