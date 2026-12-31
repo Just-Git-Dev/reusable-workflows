@@ -351,19 +351,7 @@ tag-push CI run still fires as belt-and-braces.
   tag would be a supply-chain event. CI enforces this on every PR.
   A caller's first-party ref may be an exact tag (exempt from the SHA rule;
   semver here tracks the *input contract*) or a SHA with a `# vX.Y.Z` comment (see
-  What a pin covers). This repo's own inner refs are always SHA-stamped. To check that exemption in a consumer repo, run the gate rather
-  than grepping for it:
-
-  ```bash
-  scripts/pin_gate_behaviour.sh ../../<consumer-repo>/<service> ../../<consumer-B-repo>/ui   # any repo paths
-  scripts/pin_gate_behaviour.sh --self-test                           # prove it goes red
-  ```
-
-  It executes each repo's own `Reject mutable action refs` step under GNU grep in
-  a container and asserts all four cases, including that the exemption has not
-  widened into an org-wide hole. Not wired to CI: its subjects are sibling repos
-  absent from this checkout, so a job here would find nothing and go green. See
-  [DECISIONS.md](DECISIONS.md#2026-09-05--the-pin-gate-is-verified-by-running-it-not-by-grepping-for-it).
+  What a pin covers). This repo's own inner refs are always SHA-stamped.
 - **Every `run:` declares `shell: bash`.** GitHub's implicit default is `bash -e`
   — errexit on, but **`pipefail` off** — which masks a failing head-of-pipe. An
   explicit `shell: bash` runs with `-eo pipefail`.
