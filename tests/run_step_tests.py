@@ -2866,24 +2866,6 @@ def _gar_step(workflow, job, step_id):
     return next((s for s in job_steps(workflow, job) if s.get("id") == step_id), None)
 
 
-def _probe_steps(workflow, job):
-    """Steps that run the preconditions helper in `mode: one` (none exist before group 0)."""
-    return [s for s in job_steps(workflow, job)
-            if str(s.get("uses", "")).split("@")[0].endswith("actions/preconditions")
-            and (s.get("with") or {}).get("mode") == "one"]
-
-
-def _with_result(step: dict, result: str) -> str:
-    """The perm step's body, run as if the helper step before it answered `result`.
-
-    Every env entry of the step that reads a step's `outputs.result` is exported with the stubbed
-    value, whatever the variable is called; when the step reads none (today) the body is
-    returned unchanged, so a test of the new behaviour fails on its own assertion."""
-    exports = "".join(f"export {k}={shlex.quote(result)}\n" for k, v in (step.get("env") or {}).items()
-                      if re.search(r"steps\.\w+\.outputs\.result", str(v)))
-    return exports + step["run"]
-
-
 def _gh_if(expr: str, *, immutable: str, policy: str, dry_run: bool = False) -> bool:
     """Evaluate the small `if:` subset the perm steps use (outputs compared with == '...')."""
     py = " ".join(expr.split())
@@ -3011,38 +2993,6 @@ def gar_probe_cases():
     check("positive control: perm runs for a locked repository, and for unlocked + enforce",
           _gh_if(perm_if, immutable="true", policy="unlock") is True
           and _gh_if(perm_if, immutable="false", policy="enforce") is True)
-
-    print("\nGAR probe · each probe is a helper step (HELD until group-0)")
-    g = "group-0"
-    check("cleanup has two mode: one helper steps (locked, unlocked + enforce)",
-          len(_probe_steps(GAR, "cleanup")) == 2, len(_probe_steps(GAR, "cleanup")), held=g)
-    check("retire has one mode: one helper step",
-          len(_probe_steps(RETIRE, "retire")) == 1, len(_probe_steps(RETIRE, "retire")), held=g)
-    cstep, rstep = _gar_step(GAR, "cleanup", "perm"), _gar_step(RETIRE, "retire", "perm")
-    reads_result = lambda s: any(re.search(r"steps\.\w+\.outputs\.result", str(v))
-                                 for v in (s.get("env") or {}).values())
-    check("cleanup perm reads a helper step's outputs.result", reads_result(cstep), held=g)
-    check("retire perm reads a helper step's outputs.result", reads_result(rstep), held=g)
-    for label, step, started in (("cleanup locked", cstep, "true"),
-                                 ("cleanup unlocked + enforce", cstep, "false"),
-                                 ("retire", rstep, "true")):
-        for res in ("no-transport", "no-such-answer"):
-            r = run_perm_step(_with_result(step, res), started=started, granted=True)
-            # an intended refusal, not a crash: bash's own failure codes and messages do not count
-            check(f"{label} · result {res} makes perm exit non-zero, by its own refusal",
-                  r["rc"] not in (0, 2, 126, 127) and "command not found" not in r["out"]
-                  and "syntax error" not in r["out"], (r["rc"], r["out"]), held=g)
-        r = run_perm_step(_with_result(step, "granted"), started=started, granted=False)
-        check(f"{label} · result granted still sets can_update=true",
-              "can_update=true" in r["output"], r["output"], held=g)
-        for res in ("missing", "bad-answer"):
-            r = run_perm_step(_with_result(step, res), started=started, granted=True)
-            check(f"{label} · result {res} still sets can_update=false",
-                  "can_update=false" in r["output"], r["output"], held=g)
-    r = run_perm_step(_with_result(cstep, "missing"), started="true", granted=True)
-    check("cleanup locked · result missing still sets degraded=true",
-          "degraded=true" in r["output"], r["output"], held=g)
-
 
 def main():
     body = extract_step(PROMOTE, "promote", "Wait for source image")

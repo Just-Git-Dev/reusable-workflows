@@ -47,10 +47,6 @@
       "waiver": "ci-only",
       "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make version-sweep`, `make stamp-tests`."
     },
-    "ci.yml:v1-alias-frozen": {
-      "waiver": "ci-only",
-      "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make v1-frozen`, `make v1-selftest`."
-    },
     "ci.yml:doc-examples": {
       "waiver": "ci-only",
       "reason": "A test suite or repo check, so it runs in GitHub CI only (owner rule 2026-12-14), not in the pre-push hook; run it on demand with `make doc-examples`."

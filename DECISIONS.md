@@ -2,8 +2,9 @@
 
 ## Index
 
-231 entries total — 97 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
+232 entries total — 98 here, 134 in [`DECISIONS-ARCHIVE.md`](DECISIONS-ARCHIVE.md). Newest first; archived entries link across to that file.
 
+- `2026-12-31` — [Removed the unused preconditions action and contract block, the v1-frozen check and the pin-gate scripts (BREAKING, not released)](#2026-12-31--removed-the-unused-preconditions-action-and-contract-block-the-v1-frozen-check-and-the-pin-gate-scripts-breaking-not-released)
 - `2026-12-30` — [watch-scheduled: one issue per scheduled workflow that failed or never started (not released)](#2026-12-30--watch-scheduled-one-issue-per-scheduled-workflow-that-failed-or-never-started-not-released)
 - `2026-12-30` — [github_environment on promote-image and rollback-service; image_digest on promote-image (not released)](#2026-12-30--github_environment-on-promote-image-and-rollback-service-image_digest-on-promote-image-not-released)
 - `2026-12-29` — [A register may say who starts a Cloud Run job (cloud_run_job, derived starter), and F6 never strips a marker outside the mode (minor)](#2026-12-29--a-register-may-say-who-starts-a-cloud-run-job-cloud_run_job-derived-starter-and-f6-never-strips-a-marker-outside-the-mode-minor)
@@ -235,6 +236,18 @@
 - `2026-07-10` — [Make the library genuinely public: de-brand, harden, release properly](DECISIONS-ARCHIVE.md#2026-07-10--make-the-library-genuinely-public-de-brand-harden-release-properly)
 - `2026-07-10` — [`sync-bundle-key`: never disable a version a live service still reads](DECISIONS-ARCHIVE.md#2026-07-10--sync-bundle-key-never-disable-a-version-a-live-service-still-reads)
 - `2026-07-01` — [Create shared cross-org reusable-workflows host](DECISIONS-ARCHIVE.md#2026-07-01--create-shared-cross-org-reusable-workflows-host)
+
+## 2026-12-31 — Removed the unused preconditions action and contract block, the v1-frozen check and the pin-gate scripts (BREAKING, not released)
+
+BREAKING (next release is a major): the released action `actions/preconditions` is removed, with the contract block it read (`scripts/contract_block.py`, `actions/preconditions/contracts.json`, `docs/preconditions.md`, `docs/workflow-contract.md`) and the `catalog.json` keys `contract`, `probe_types`, `contract_checks` and `actions.preconditions`. `key_recipients` and every other catalog key stay. Callers already pinned to a release tag are not affected.
+
+Why: unused (owner yes, 2026-12-31). No workflow ran the action outside its own tests, no workflow carried a contract block (every `contract` was null, `probe_types` empty), and the self-test job was never added to `ci.yml`. The one real user was env-up, which sourced its permission probe: `probe_permissions` now lives in `actions/env-up/lib.sh`, unchanged, with its own tests in `tests/run_env_up_tests.py`. Its held tests went with it, so `tests/held.py` has no open unit; its TODO items and owner questions (PR5-Q1, PR5-Q2) are closed by removal. The rule that a release needing a new permission is a major stays.
+
+Also removed: `scripts/check_v1_frozen.py`, its two make targets and the `v1-alias-frozen` CI job. Evidence: the tag ruleset "release tags are immutable" (id 29344566, active, `refs/tags/v*`) blocks deletion, update and non-fast-forward with no bypass actor, so GitHub already refuses to move or delete `v1`.
+
+Also removed, in its own commit: `scripts/pin_gate_behaviour.sh` and `scripts/pin_gate_extract.py`. They tested the hand-written pin check in consumer repos' `workflow-hygiene.yml`, were run by hand only, and workflow-preflight's lint now does that check.
+
+Bring back: restore from commit `d0ccc6a`, the one before the removal.
 
 ## 2026-12-30 — watch-scheduled: one issue per scheduled workflow that failed or never started (not released)
 

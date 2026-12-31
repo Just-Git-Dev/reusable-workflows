@@ -24,8 +24,8 @@ LOCAL_CHECKS := names secrets
 # 2026-12-14: a public repo runs its test suites in GitHub CI). Each must carry a
 # `"waiver": "ci-only"` naming its target in .workflow-preflight.json (tests/run_ci_make_tests.py).
 # version-sweep is also reached from the hook, as preflight's configured verifier.
-CI_ONLY_CHECKS := venv catalog docs-coverage doc-anchors version-sweep stamp-tests v1-frozen \
-  v1-selftest doc-examples plan-fixtures secret-plan-fixtures repos-plan-fixtures \
+CI_ONLY_CHECKS := venv catalog docs-coverage doc-anchors version-sweep stamp-tests \
+  doc-examples plan-fixtures secret-plan-fixtures repos-plan-fixtures \
   concurrency-groups step-bodies step-bodies-ops release-gate refresh-api-spec release-flow release-source release-live-check image-identity \
   compile-actions tools-promtool alertgen alert-catalog ci-gate-tests preflight-suite \
   needs-green secrets-selftest k8s-live buildx-live hub-refuse hub-outage-live
@@ -171,13 +171,6 @@ release-stamp: venv
 stamp-tests: venv
 	$(PY) tests/run_stamp_tests.py
 
-# `v1` is a frozen legacy alias; needs the tag resolvable (CI checks out with fetch-depth 0).
-v1-frozen: venv
-	$(PY) scripts/check_v1_frozen.py
-
-v1-selftest: venv
-	$(PY) scripts/check_v1_frozen.py --self-test
-
 # Every complete ```yaml workflow example in docs/ is extracted and linted (a copy-paste example once
 # failed at startup for everyone who used it). The examples go in a mktemp dir OUTSIDE the repo:
 # actionlint resolves `./.github/workflows/x.yml` refs against the enclosing git repo.
@@ -231,7 +224,6 @@ step-bodies: venv
 	$(PY) tests/run_env_up_tests.py
 	$(PY) tests/run_cloud_run_domain_mapping_tests.py
 	$(PY) tests/run_ensure_turnstile_tests.py
-	$(PY) tests/run_preconditions_tests.py
 	$(PY) tests/run_action_steps_tests.py
 	$(PY) tests/run_roll_k8s_workload_tests.py
 	$(PY) tests/run_deployment_status_tests.py
