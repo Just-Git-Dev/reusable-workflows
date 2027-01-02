@@ -258,6 +258,12 @@ reads this section (`.next-up.json`) and writes a decision deferred with "later"
       first tagged provider release that removes something.
 
 **On demand (build when a caller needs it)**
+- [ ] **Probe GitHub's own version reference** (`$/` in `uses:`, and `job.workflow_sha`). It could replace
+      the inner version pins and the source checkouts in 19 files, and so most of the two-round release
+      stamping. Waits on actionlint: 1.7.12, the latest on 2027-01-02, rejects `$/`. Probe only, no
+      migration: a caller in another organisation, a nested reusable call, a composite action, and a
+      caller pinned by SHA. Documentation pins and `WORKFLOW_VERSION` stay. If `job.workflow_sha` works,
+      correct `TODO.md:"when they are on an old version"`, which says no such value exists. Size S.
 - [ ] `.github/workflows/release-{plan,drafts,publish}.yml` — fall back to
       `vars.RELEASE_APP_CLIENT_ID` inside the environment-scoped mint jobs when `client-id` is
       empty, so the Client ID can sit beside `RELEASE_APP_KEY` on the environment. Since v6 an
